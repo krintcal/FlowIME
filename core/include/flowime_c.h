@@ -45,6 +45,8 @@ typedef enum {
     FLOW_KEY_TOGGLE_EXPAND_GRID = 18,
     FLOW_KEY_CARET_LEFT = 19,
     FLOW_KEY_CARET_RIGHT = 20,
+    FLOW_KEY_SEGMENT_LEFT = 21,
+    FLOW_KEY_SEGMENT_RIGHT = 22,
 } FlowKeyCode;
 
 typedef struct {
@@ -62,6 +64,9 @@ typedef struct {
     uint32_t shift_mode;
     bool clipboard_enabled;
     bool reranker_enabled;
+    bool next_word_prediction;
+    bool esc_auto_english;
+    bool aux_code_enabled;
 } FlowConfigC;
 
 typedef struct {
@@ -73,6 +78,7 @@ typedef struct {
 typedef struct {
     bool consumed;
     bool composing;
+    bool prediction_mode;
     bool chinese_mode;
     const char* commit_text;
     uint32_t delete_backward;

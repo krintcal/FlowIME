@@ -60,6 +60,8 @@ enum class KeyCode : uint32_t {
     ToggleExpandGrid,
     CaretLeft,
     CaretRight,
+    SegmentLeft,
+    SegmentRight,
 };
 
 enum class CandidateSource : uint32_t {
@@ -74,6 +76,14 @@ enum class CandidateSource : uint32_t {
     ExtensionU = 8,
     Raw = 9,
     Clipboard = 10,
+    Prediction = 11,
+};
+
+struct LockedSpan {
+    size_t start = 0;
+    size_t end = 0;
+    std::string word;
+    std::string pinyin_key;
 };
 
 struct KeyEvent {
@@ -97,6 +107,9 @@ struct EngineConfig {
     uint32_t shift_mode = 0;        // 0=Both Shifts, 1=Left Shift only, 2=Right Shift only, 3=Disabled
     bool clipboard_enabled = false; // Conservative default: OFF until opted in
     bool reranker_enabled = true;   // Pluggable on-device long-sentence reranker
+    bool next_word_prediction = true; // v3.0: Next-word prediction after commit (85w Bigram + personal Bigram)
+    bool esc_auto_english = true;     // v3.0: Auto-switch to English on Esc in Vim/Terminals
+    bool aux_code_enabled = true;     // v3.0: Semicolon radical auxiliary code filter (e.g. li;m -> 李)
 };
 
 struct CandidateItem {
@@ -128,6 +141,7 @@ struct CandidatePage {
 struct EngineResponse {
     bool consumed = false;
     bool composing = false;
+    bool prediction_mode = false;          // True when showing post-commit next-word predictions (no markedText)
     bool chinese_mode = true;
     std::optional<std::string> commit_text;
     uint32_t delete_backward = 0;

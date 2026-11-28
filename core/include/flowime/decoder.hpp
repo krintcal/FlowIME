@@ -19,12 +19,14 @@ public:
     void set_reranker(std::shared_ptr<IReranker> reranker);
     void invalidate_cache();
 
-    // Decode a SyllableDAG into ranked Top-K candidates using Incremental Trigram/Bigram Beam Search
+    // Decode a SyllableDAG into ranked Top-K candidates using Incremental Trigram/Bigram Beam Search.
+    // Optional `locked_spans` pins specific syllable spans (McBopomofo-style) while Trigram re-optimizes the rest!
     std::vector<CandidateItem> decode(
         std::string_view raw_input,
         const SyllableDAG& dag,
         const EngineConfig& config,
-        std::string_view prev_context_char = ""
+        std::string_view prev_context_char = "",
+        const std::vector<LockedSpan>& locked_spans = {}
     ) const;
 
 private:

@@ -62,6 +62,7 @@ FlowResponseC* to_c_response(const EngineResponse& r) {
     auto* c = static_cast<FlowResponseC*>(std::calloc(1, sizeof(FlowResponseC)));
     c->consumed = r.consumed;
     c->composing = r.composing;
+    c->prediction_mode = r.prediction_mode;
     c->chinese_mode = r.chinese_mode;
     c->delete_backward = r.delete_backward;
 
@@ -185,6 +186,9 @@ FlowConfigC flow_engine_get_config(FlowEngineHandle* h) {
     out.shift_mode = cfg.shift_mode;
     out.clipboard_enabled = cfg.clipboard_enabled;
     out.reranker_enabled = cfg.reranker_enabled;
+    out.next_word_prediction = cfg.next_word_prediction;
+    out.esc_auto_english = cfg.esc_auto_english;
+    out.aux_code_enabled = cfg.aux_code_enabled;
     return out;
 }
 
@@ -205,6 +209,9 @@ void flow_engine_set_config(FlowEngineHandle* h, FlowConfigC c) {
     cfg.shift_mode = c.shift_mode;
     cfg.clipboard_enabled = c.clipboard_enabled;
     cfg.reranker_enabled = c.reranker_enabled;
+    cfg.next_word_prediction = c.next_word_prediction;
+    cfg.esc_auto_english = c.esc_auto_english;
+    cfg.aux_code_enabled = c.aux_code_enabled;
     h->engine.set_config(cfg);
 }
 

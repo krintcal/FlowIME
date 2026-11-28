@@ -10,6 +10,44 @@ final class FlowInputController: IMKInputController {
     private var currentClient: (any IMKTextInput)?
     private var lastValidCaretRect: NSRect = NSRect(x: 400, y: 400, width: 2, height: 18)
 
+    // v3.0 McBopomofo-inspired macOS Complex Client Compatibility Matrix
+    private static let vimTerminalBundleIds: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.Warp-Stable",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "io.alacritty",
+        "com.mitchellh.ghostty",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",
+        "com.qvacua.VimR",
+        "org.vim.MacVim",
+        "com.neovide.neovide",
+    ]
+
+    private static let electronWebBundleIds: Set<String> = [
+        "com.google.Chrome",
+        "com.brave.Browser",
+        "com.microsoft.edgemac",
+        "org.chromium.Chromium",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",
+        "com.tinyspeck.slackmacgap",
+        "md.obsidian",
+        "notion.id",
+    ]
+
+    private func isVimOrTerminalClient(_ bundleId: String) -> Bool {
+        if Self.vimTerminalBundleIds.contains(bundleId) { return true }
+        return bundleId.hasPrefix("com.jetbrains.")
+    }
+
+    private func isElectronOrWebClient(_ bundleId: String) -> Bool {
+        if Self.electronWebBundleIds.contains(bundleId) { return true }
+        return bundleId.hasPrefix("com.jetbrains.")
+    }
+
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
         let client = sender as? any IMKTextInput
@@ -101,6 +139,17 @@ final class FlowInputController: IMKInputController {
 
         let resp = EngineBridge.shared.handleKey(code: keyCode, modifiers: modifiers, text: text)
         applyResponse(resp, client: client)
+
+        // v3.0 Vim/Terminal Esc Auto-English: when pressing Esc outside composition in Vim/Terminal/IDE,
+        // auto-switch to English so Normal-mode motions (jj/dd/yy/:wq) never get trapped in Chinese!
+        if keyCode == FLOW_KEY_ESCAPE && !resp.consumed {
+            let bundleId = client?.bundleIdentifier() ?? ""
+            let cfg = EngineBridge.shared.getConfig()
+            if cfg.esc_auto_english && cfg.chinese_mode && isVimOrTerminalClient(bundleId) {
+                EngineBridge.shared.setChineseMode(false, rememberForApp: false)
+                ModeIndicatorWindow.shared.flash(badge: "EN", near: resolveCaretRect(for: client))
+            }
+        }
         return resp.consumed
     }
 
@@ -252,13 +301,26 @@ final class FlowInputController: IMKInputController {
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
             CandidatePanel.shared.show(response: resp, caretRect: resolveCaretRect(for: client))
+        } else if resp.predictionMode && !resp.candidates.isEmpty {
+            // Post-commit Next-Word Prediction: show floating candidates WITHOUT underlined markedText
+            CandidatePanel.shared.show(response: resp, caretRect: resolveCaretRect(for: client))
         } else {
-            if resp.consumed && resp.commitText == nil {
+            let bundleId = client?.bundleIdentifier() ?? ""
+            if resp.consumed && resp.commitText == nil && !isElectronOrWebClient(bundleId) {
                 client?.setMarkedText(
                     "",
                     selectionRange: NSRange(location: 0, length: 0),
                     replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
                 )
+            } else if resp.consumed && resp.commitText == nil {
+                let marked = client?.markedRange() ?? NSRange(location: NSNotFound, length: 0)
+                if marked.location != NSNotFound && marked.length > 0 {
+                    client?.setMarkedText(
+                        "",
+                        selectionRange: NSRange(location: 0, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                    )
+                }
             }
             CandidatePanel.shared.hidePanel()
         }

@@ -590,6 +590,75 @@ bool BinaryDictionary::lookup_word_pinyin(std::string_view word, std::string& ou
     return false;
 }
 
+void BinaryDictionary::predict_next_words(
+    std::string_view prev_word,
+    size_t max_results,
+    std::vector<std::pair<std::string, float>>& out
+) const {
+    if (!mapped_data_ || bigram_count_ == 0 || reverse_count_ == 0 || prev_word.empty() || max_results == 0) {
+        return;
+    }
+    uint64_t ph = fnv1a_64(prev_word);
+    const auto* keys = reinterpret_cast<const HashPairKey*>(bigram_keys_ptr_);
+    const auto* vals = reinterpret_cast<const QuantLPBow*>(bigram_vals_ptr_);
+
+    size_t lo = 0, hi = static_cast<size_t>(bigram_count_);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (keys[mid].k1 < ph) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= static_cast<size_t>(bigram_count_) || keys[lo].k1 != ph) return;
+
+    struct CandHash {
+        uint64_t k2;
+        float lp;
+    };
+    std::vector<CandHash> bucket;
+    for (size_t i = lo; i < static_cast<size_t>(bigram_count_) && keys[i].k1 == ph; ++i) {
+        bucket.push_back(CandHash{keys[i].k2, dequantize_f16(vals[i].lp_q)});
+        if (bucket.size() >= 256) break;
+    }
+    if (bucket.empty()) return;
+
+    const auto* rev = reinterpret_cast<const FDictReverse*>(reverse_ptr_);
+    const auto* entries = reinterpret_cast<const FDictEntry*>(entries_ptr_);
+
+    std::unordered_set<std::string> seen;
+    std::vector<std::pair<std::string, float>> resolved;
+    size_t scan_lim = std::min<size_t>(bucket.size(), max_results * 6);
+    std::partial_sort(bucket.begin(), bucket.begin() + static_cast<ptrdiff_t>(scan_lim), bucket.end(),
+                      [](const CandHash& a, const CandHash& b) { return a.lp > b.lp; });
+
+    for (size_t i = 0; i < scan_lim && resolved.size() < max_results * 3; ++i) {
+        uint64_t wh = bucket[i].k2;
+        size_t rlo = 0, rhi = static_cast<size_t>(reverse_count_);
+        while (rlo < rhi) {
+            size_t mid = rlo + (rhi - rlo) / 2;
+            if (rev[mid].word_hash < wh) rlo = mid + 1;
+            else rhi = mid;
+        }
+        if (rlo < static_cast<size_t>(reverse_count_) && rev[rlo].word_hash == wh) {
+            const auto& e = entries[rev[rlo].entry_index];
+            auto wsv = pool_sv(string_pool_, e.word_off, e.word_len);
+            if (wsv.empty() || wsv == "<s>" || wsv == "</s>" || wsv == prev_word) continue;
+            if (wsv.size() == 1 && static_cast<unsigned char>(wsv[0]) < 128) continue;
+            std::string w(wsv);
+            if (seen.insert(w).second) {
+                // Favor meaningful 2+ char phrases (e.g. 上午/下午/天气) over bare 1-char particles (的/是/在)
+                float adj_lp = bucket[i].lp + (w.size() >= 6 ? 0.75f : 0.0f);
+                resolved.emplace_back(std::move(w), adj_lp);
+            }
+        }
+    }
+    std::sort(resolved.begin(), resolved.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+    for (size_t i = 0; i < std::min(resolved.size(), max_results); ++i) {
+        out.push_back(std::move(resolved[i]));
+    }
+}
+
 bool BinaryDictionary::compile_to_file(
     const std::string& output_path,
     std::vector<RawDictEntry> entries,
@@ -1162,6 +1231,11 @@ NgramScoreResult CompositeLexicon::score_ngram(std::string_view prev2_word, std:
     std::shared_lock lk(mu_);
     return system_dict_ ? system_dict_->score_ngram(prev2_word, prev1_word, curr_word, fallback_unigram)
                         : NgramScoreResult{fallback_unigram, NgramHitLevel::Fallback};
+}
+
+void CompositeLexicon::predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, float>>& out) const {
+    std::shared_lock lk(mu_);
+    if (system_dict_) system_dict_->predict_next_words(prev_word, max_results, out);
 }
 
 std::string CompositeLexicon::annotate_pinyin(std::string_view chinese_text) const {

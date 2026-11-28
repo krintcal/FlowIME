@@ -1,4 +1,4 @@
-# FlowIME `v0.2.0-beta`
+# FlowIME `v0.3.0-beta`
 
 一款面向**多端通用架构**设计的现代中文输入法，基于 **C++20 + 纯 C-ABI** 跨平台核心，现已提供 **macOS（IMKit + AppKit/CALayer + SwiftUI）** 与 **Windows（TSF COM + Win32 原生设置面板 + Inno Setup）** 双端工程与自动化打包发布流水线。
 

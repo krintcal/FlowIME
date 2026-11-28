@@ -355,6 +355,31 @@ double UserDatabase::lookup_user_bigram_boost(std::string_view prev_word, std::s
     return std::min(boost, 2.8);
 }
 
+void UserDatabase::predict_next_words(
+    std::string_view prev_word,
+    size_t max_results,
+    std::vector<std::pair<std::string, double>>& out,
+    int64_t now_sec
+) const {
+    if (prev_word.empty() || max_results == 0) return;
+    std::shared_lock lk(cache_mu_);
+    constexpr double kLambda = 0.693147 / (30.0 * 86400.0);
+    std::vector<std::pair<std::string, double>> matches;
+    for (const auto& [k, bg] : user_bigrams_) {
+        if (bg.prev_word == prev_word && !bg.curr_word.empty() && bg.curr_word != prev_word) {
+            double dt = static_cast<double>(std::max<int64_t>(0, now_sec - bg.last_used));
+            double sc = bg.freq * std::exp(-kLambda * dt);
+            matches.emplace_back(bg.curr_word, sc);
+        }
+    }
+    std::sort(matches.begin(), matches.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+    for (size_t i = 0; i < std::min(matches.size(), max_results); ++i) {
+        out.push_back(std::move(matches[i]));
+    }
+}
+
 void UserDatabase::record_commit(const std::string& raw_pinyin, const std::string& word) {
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (py.empty() || word.empty()) return;

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -87,6 +88,13 @@ void FlowEngine::clear_session() {
     page_index_ = 0;
     highlighted_in_page_ = 0;
     grid_expanded_ = false;
+    prediction_mode_ = false;
+    active_aux_hint_.clear();
+    locked_spans_.clear();
+    segment_edit_mode_ = false;
+    edit_seg_index_ = 0;
+    edit_seg_start_ = 0;
+    edit_seg_end_ = 0;
 }
 
 void FlowEngine::set_context(const std::string& app_bundle_id, const std::string& surrounding_before) {
@@ -135,6 +143,8 @@ void FlowEngine::recompute_candidates() {
     all_candidates_.clear();
     page_index_ = 0;
     highlighted_in_page_ = 0;
+    prediction_mode_ = false;
+    active_aux_hint_.clear();
 
     if (raw_buffer_.empty()) return;
 
@@ -166,13 +176,67 @@ void FlowEngine::recompute_candidates() {
         return;
     }
 
+    // 2b. Mid-sentence segment-level locking edit mode (McBopomofo-style)
+    if (segment_edit_mode_ && edit_seg_start_ < edit_seg_end_ && edit_seg_end_ <= raw_buffer_.size()) {
+        std::string seg_raw = raw_buffer_.substr(edit_seg_start_, edit_seg_end_ - edit_seg_start_);
+        SyllableDAG seg_dag = pinyin_.build_dag(seg_raw, config_);
+        auto seg_cands = decoder_->decode(seg_raw, seg_dag, config_, "");
+        for (auto& c : seg_cands) {
+            c.consumed_chars = seg_raw.size();
+            all_candidates_.push_back(std::move(c));
+        }
+        active_aux_hint_ = "句内锁词 [" + seg_raw + "] · 选词锁定后自动重算整句";
+        return;
+    }
+
+    // 2c. Semicolon radical auxiliary code split (e.g. "li;m" -> pinyin="li", aux="m")
+    std::string decode_raw = raw_buffer_;
+    std::string aux_filter;
+    bool has_aux_semi = false;
+    bool is_dp_semi_schema = (config_.schema == InputSchema::DoublePinyinMicrosoft ||
+                              config_.schema == InputSchema::DoublePinyinSogou);
+    if (config_.aux_code_enabled && !is_dp_semi_schema) {
+        size_t semi = raw_buffer_.find(';');
+        if (semi != std::string::npos && semi > 0) {
+            has_aux_semi = true;
+            decode_raw = raw_buffer_.substr(0, semi);
+            aux_filter = raw_buffer_.substr(semi + 1);
+        }
+    }
+
     // 3. Normal Pinyin / Double Pinyin decoding via SyllableDAG + Incremental LatticeDecoder
-    SyllableDAG dag = pinyin_.build_dag(raw_buffer_, config_);
+    SyllableDAG dag = pinyin_.build_dag(decode_raw, config_);
     std::string prev_ctx = !last_segment_word_.empty()
                                ? last_segment_word_
                                : (!last_committed_word_.empty() ? last_committed_word_ : last_utf8_char(surrounding_before_));
 
-    auto decoded = decoder_->decode(raw_buffer_, dag, config_, prev_ctx);
+    auto decoded = decoder_->decode(decode_raw, dag, config_, prev_ctx, locked_spans_);
+
+    // Apply semicolon auxiliary code filter & boost (rime-wanxiang style zero-paging disambiguation)
+    if (has_aux_semi) {
+        if (!aux_filter.empty()) {
+            std::vector<CandidateItem> matched;
+            std::vector<CandidateItem> rest;
+            for (auto& c : decoded) {
+                c.consumed_chars = raw_buffer_.size();
+                if (aux_code_.matches_aux(c.text, aux_filter)) {
+                    if (c.comment.empty()) c.comment = "形:" + aux_filter;
+                    matched.push_back(std::move(c));
+                } else {
+                    rest.push_back(std::move(c));
+                }
+            }
+            decoded.clear();
+            for (auto& c : matched) decoded.push_back(std::move(c));
+            for (auto& c : rest) decoded.push_back(std::move(c));
+            active_aux_hint_ = "辅助码 ;" + aux_filter + " (" + aux_code_.describe_code(aux_filter) + ")";
+        } else {
+            for (auto& c : decoded) c.consumed_chars = raw_buffer_.size();
+            active_aux_hint_ = "输入偏旁首字母筛选（m木 s水 h火 t土 r人 k口 c草 y言）";
+        }
+    } else if (!locked_spans_.empty()) {
+        active_aux_hint_ = "已锁定 " + std::to_string(locked_spans_.size()) + " 处词段 · 空格上屏 / Shift+←→ 继续调词";
+    }
 
     // 4. Custom Snippets recall
     std::vector<SnippetItem> snips;
@@ -192,7 +256,7 @@ void FlowEngine::recompute_candidates() {
     for (auto& c : decoded) all_candidates_.push_back(std::move(c));
 
     // 5. Emoji semantic recall
-    if (config_.emoji_suggestions && !all_candidates_.empty()) {
+    if (config_.emoji_suggestions && !has_aux_semi && !all_candidates_.empty()) {
         std::string top_py = all_candidates_[0].pinyin_key;
         if (!top_py.empty()) {
             auto emojis = extensions_.lookup_emoji(top_py);
@@ -203,6 +267,72 @@ void FlowEngine::recompute_candidates() {
             }
         }
     }
+}
+
+void FlowEngine::populate_predictions(const std::string& prev_word) {
+    all_candidates_.clear();
+    page_index_ = 0;
+    highlighted_in_page_ = 0;
+    grid_expanded_ = false;
+    prediction_mode_ = false;
+
+    if (prev_word.empty() || !config_.next_word_prediction || !config_.chinese_mode) return;
+
+    int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+
+    std::unordered_set<std::string> seen;
+    // 1. Personal Bigram predictions first (learns user's own habits!)
+    std::vector<std::pair<std::string, double>> user_next;
+    user_db_.predict_next_words(prev_word, 5, user_next, now_sec);
+    for (const auto& [w, sc] : user_next) {
+        if (seen.insert(w).second) {
+            all_candidates_.push_back(CandidateItem{
+                w, w, "", "", 10.0 + sc, 0, CandidateSource::Prediction
+            });
+        }
+    }
+
+    // 2. System FDICT003 850k Bigram predictions
+    std::vector<std::pair<std::string, float>> sys_next;
+    lexicon_.predict_next_words(prev_word, 10, sys_next);
+    for (const auto& [w, lp] : sys_next) {
+        if (seen.insert(w).second) {
+            all_candidates_.push_back(CandidateItem{
+                w, w, "", "", static_cast<double>(lp), 0, CandidateSource::Prediction
+            });
+            if (all_candidates_.size() >= 10) break;
+        }
+    }
+
+    if (!all_candidates_.empty()) {
+        prediction_mode_ = true;
+    }
+}
+
+EngineResponse FlowEngine::build_prediction_response(bool consumed) const {
+    EngineResponse resp;
+    resp.consumed = consumed;
+    resp.composing = false;
+    resp.prediction_mode = prediction_mode_ && !all_candidates_.empty();
+    resp.chinese_mode = config_.chinese_mode;
+    if (!resp.prediction_mode) return resp;
+
+    const size_t psize = effective_page_size();
+    CandidatePage page;
+    page.total_candidates = all_candidates_.size();
+    page.page_index = page_index_;
+    page.expanded_grid = false;
+    size_t start = page_index_ * psize;
+    size_t end = std::min(all_candidates_.size(), start + psize);
+    for (size_t i = start; i < end; ++i) page.items.push_back(all_candidates_[i]);
+    page.highlighted_index = page.items.empty() ? 0 : std::min(highlighted_in_page_, page.items.size() - 1);
+    page.has_prev_page = page_index_ > 0;
+    page.has_next_page = end < all_candidates_.size();
+    resp.candidates = std::move(page);
+    resp.aux_hint = "联想预测 · 数字选词 / Tab 上屏";
+    return resp;
 }
 
 EngineResponse FlowEngine::build_composing_response(bool consumed) const {
@@ -227,11 +357,29 @@ EngineResponse FlowEngine::build_composing_response(bool consumed) const {
         resp.aux_hint = "U模式 · 拆字查读音";
         pre.caret_pos = committed_prefix_text_.size() + raw_caret_pos_;
     } else {
-        SyllableDAG dag = pinyin_.build_dag(raw_buffer_, config_);
-        std::string seg = pinyin_.format_preedit(raw_buffer_, dag);
+        std::string seg_source = raw_buffer_;
+        std::string aux_suffix;
+        bool is_dp_semi_schema = (config_.schema == InputSchema::DoublePinyinMicrosoft ||
+                                  config_.schema == InputSchema::DoublePinyinSogou);
+        if (config_.aux_code_enabled && !is_dp_semi_schema) {
+            size_t semi = raw_buffer_.find(';');
+            if (semi != std::string::npos && semi > 0) {
+                seg_source = raw_buffer_.substr(0, semi);
+                aux_suffix = raw_buffer_.substr(semi);
+            }
+        }
+        SyllableDAG dag = pinyin_.build_dag(seg_source, config_);
+        std::string seg = pinyin_.format_preedit(seg_source, dag) + aux_suffix;
+        // Highlight active segment when in mid-sentence locking mode
+        if (segment_edit_mode_ && edit_seg_start_ < edit_seg_end_ && edit_seg_end_ <= seg_source.size()) {
+            std::string before = seg_source.substr(0, edit_seg_start_);
+            std::string active = seg_source.substr(edit_seg_start_, edit_seg_end_ - edit_seg_start_);
+            std::string after = seg_source.substr(edit_seg_end_);
+            seg = before + "[" + active + "]" + after;
+        }
         // Compute visual caret offset in segmented display string when editing mid-buffer
         size_t visual_caret = seg.size();
-        if (raw_caret_pos_ < raw_buffer_.size()) {
+        if (!segment_edit_mode_ && raw_caret_pos_ < raw_buffer_.size()) {
             size_t raw_seen = 0;
             visual_caret = 0;
             for (size_t i = 0; i < seg.size(); ++i) {
@@ -243,6 +391,9 @@ EngineResponse FlowEngine::build_composing_response(bool consumed) const {
         }
         pre.display_text = committed_prefix_text_.empty() ? seg : (committed_prefix_text_ + " " + seg);
         pre.caret_pos = committed_prefix_text_.empty() ? visual_caret : (committed_prefix_text_.size() + 1 + visual_caret);
+        if (!active_aux_hint_.empty()) {
+            resp.aux_hint = active_aux_hint_;
+        }
     }
     resp.preedit = std::move(pre);
 
@@ -295,6 +446,7 @@ EngineResponse FlowEngine::finalize_commit(
         surrounding_before_ = surrounding_before_.substr(surrounding_before_.size() - 64);
     }
 
+    std::string pred_anchor = last_committed_word_;
     clear_session();
 
     EngineResponse resp;
@@ -302,6 +454,21 @@ EngineResponse FlowEngine::finalize_commit(
     resp.composing = false;
     resp.chinese_mode = config_.chinese_mode;
     resp.commit_text = final_text;
+
+    // v3.0 Post-commit Next-Word Prediction (reuses 850k Bigram + personal Bigrams)
+    if (apply_spacing && config_.next_word_prediction && config_.chinese_mode && !pred_anchor.empty()) {
+        // Only trigger predictions after Chinese words
+        uint32_t last_cp = ExtensionEngine::last_utf8_codepoint(pred_anchor);
+        if (ExtensionEngine::is_cjk_codepoint(last_cp)) {
+            populate_predictions(pred_anchor);
+            if (prediction_mode_ && !all_candidates_.empty()) {
+                auto pred_resp = build_prediction_response(true);
+                resp.prediction_mode = true;
+                resp.candidates = std::move(pred_resp.candidates);
+                resp.aux_hint = std::move(pred_resp.aux_hint);
+            }
+        }
+    }
     return resp;
 }
 
@@ -338,6 +505,31 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
     }
 
     const CandidateItem chosen = all_candidates_[global_idx];
+
+    // v3.0 Prediction mode commit: commit predicted word & chain into next prediction!
+    if (prediction_mode_) {
+        if (!last_committed_word_.empty()) {
+            user_db_.record_bigram(last_committed_word_, chosen.commit_text);
+        }
+        return finalize_commit(chosen.commit_text, "", "", true);
+    }
+
+    // v3.0 Mid-sentence segment lock commit: lock [edit_seg_start_, edit_seg_end_) and re-decode full sentence!
+    if (segment_edit_mode_) {
+        locked_spans_.erase(
+            std::remove_if(locked_spans_.begin(), locked_spans_.end(), [&](const LockedSpan& ls) {
+                return ls.start < edit_seg_end_ && ls.end > edit_seg_start_;
+            }),
+            locked_spans_.end()
+        );
+        locked_spans_.push_back(LockedSpan{
+            edit_seg_start_, edit_seg_end_, chosen.commit_text, chosen.pinyin_key
+        });
+        segment_edit_mode_ = false;
+        recompute_candidates();
+        return build_composing_response(true);
+    }
+
     size_t consumed = chosen.consumed_chars == 0 ? raw_buffer_.size() : std::min(chosen.consumed_chars, raw_buffer_.size());
 
     std::string next_prefix_text = committed_prefix_text_ + chosen.commit_text;
@@ -394,7 +586,9 @@ EngineResponse FlowEngine::handle_bracket_select(bool select_first_char) {
 }
 
 EngineResponse FlowEngine::page_delta(int32_t delta) {
-    if (all_candidates_.empty()) return build_composing_response(true);
+    if (all_candidates_.empty()) {
+        return prediction_mode_ ? build_prediction_response(true) : build_composing_response(true);
+    }
     const size_t psize = effective_page_size();
     size_t total_pages = (all_candidates_.size() + psize - 1) / psize;
     int64_t next_p = static_cast<int64_t>(page_index_) + delta;
@@ -402,6 +596,26 @@ EngineResponse FlowEngine::page_delta(int32_t delta) {
     if (next_p >= static_cast<int64_t>(total_pages)) next_p = static_cast<int64_t>(total_pages - 1);
     page_index_ = static_cast<size_t>(next_p);
     highlighted_in_page_ = 0;
+    return prediction_mode_ ? build_prediction_response(true) : build_composing_response(true);
+}
+
+EngineResponse FlowEngine::handle_segment_step(int delta) {
+    if (raw_buffer_.empty()) return build_composing_response(true);
+    SyllableDAG dag = pinyin_.build_dag(raw_buffer_, config_);
+    if (dag.best_segments.size() < 2) return build_composing_response(true);
+
+    if (!segment_edit_mode_) {
+        segment_edit_mode_ = true;
+        edit_seg_index_ = (delta < 0) ? (dag.best_segments.size() - 1) : 0;
+    } else {
+        int64_t next_idx = static_cast<int64_t>(edit_seg_index_) + delta;
+        if (next_idx < 0) next_idx = static_cast<int64_t>(dag.best_segments.size()) - 1;
+        if (next_idx >= static_cast<int64_t>(dag.best_segments.size())) next_idx = 0;
+        edit_seg_index_ = static_cast<size_t>(next_idx);
+    }
+    edit_seg_start_ = dag.best_segments[edit_seg_index_].first;
+    edit_seg_end_ = dag.best_segments[edit_seg_index_].second;
+    recompute_candidates();
     return build_composing_response(true);
 }
 
@@ -447,6 +661,52 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
 
     const bool composing = !raw_buffer_.empty() || !committed_prefix_text_.empty();
 
+    // v3.0 Post-commit Next-Word Prediction mode handling (lightweight, non-intrusive)
+    if (prediction_mode_ && !composing) {
+        if (ev.code == KeyCode::Char && ev.text.size() == 1) {
+            char ch = ev.text[0];
+            if (ch >= '1' && ch <= '9') {
+                size_t idx = static_cast<size_t>(ch - '1');
+                if (idx < effective_page_size() && (page_index_ * effective_page_size() + idx) < all_candidates_.size()) {
+                    return select_candidate(idx);
+                }
+            }
+            if (ch == '-' || ch == '=') {
+                return page_delta(ch == '-' ? -1 : 1);
+            }
+        }
+        if (ev.code == KeyCode::Tab && !all_candidates_.empty()) {
+            return select_candidate(highlighted_in_page_);
+        }
+        if (ev.code == KeyCode::Left) {
+            if (highlighted_in_page_ > 0) --highlighted_in_page_;
+            else if (page_index_ > 0) { --page_index_; highlighted_in_page_ = effective_page_size() - 1; }
+            return build_prediction_response(true);
+        }
+        if (ev.code == KeyCode::Right) {
+            const size_t psize = effective_page_size();
+            const size_t start = page_index_ * psize;
+            const size_t in_page = std::min<size_t>(psize, all_candidates_.size() > start ? all_candidates_.size() - start : 0);
+            if (highlighted_in_page_ + 1 < in_page) ++highlighted_in_page_;
+            else if (start + psize < all_candidates_.size()) { ++page_index_; highlighted_in_page_ = 0; }
+            return build_prediction_response(true);
+        }
+        if (ev.code == KeyCode::PageUp) return page_delta(-1);
+        if (ev.code == KeyCode::PageDown) return page_delta(1);
+        if (ev.code == KeyCode::Escape) {
+            clear_session();
+            EngineResponse r;
+            r.consumed = true;
+            r.composing = false;
+            r.prediction_mode = false;
+            r.chinese_mode = config_.chinese_mode;
+            return r;
+        }
+        // Any other key (letters, Space, Enter, Backspace, punctuation) dismisses prediction panel and proceeds normally!
+        prediction_mode_ = false;
+        all_candidates_.clear();
+    }
+
     // Undo commit (when not currently composing)
     if (ev.code == KeyCode::UndoCommit && !composing) {
         return handle_undo_commit();
@@ -485,11 +745,19 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         }
 
         // In-preedit caret movement (Option+Left/Right or CaretLeft/CaretRight or Home/End)
+        if (ev.code == KeyCode::SegmentLeft || (ev.code == KeyCode::Left && (ev.modifiers & MOD_SHIFT) != 0)) {
+            return handle_segment_step(-1);
+        }
+        if (ev.code == KeyCode::SegmentRight || (ev.code == KeyCode::Right && (ev.modifiers & MOD_SHIFT) != 0)) {
+            return handle_segment_step(1);
+        }
         if (ev.code == KeyCode::CaretLeft || (ev.code == KeyCode::Left && (ev.modifiers & MOD_ALT) != 0)) {
+            segment_edit_mode_ = false;
             if (raw_caret_pos_ > 0) --raw_caret_pos_;
             return build_composing_response(true);
         }
         if (ev.code == KeyCode::CaretRight || (ev.code == KeyCode::Right && (ev.modifiers & MOD_ALT) != 0)) {
+            segment_edit_mode_ = false;
             if (raw_caret_pos_ < raw_buffer_.size()) ++raw_caret_pos_;
             return build_composing_response(true);
         }
@@ -627,10 +895,22 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         }
 
         bool is_dp_semi = (ch == ';' && (config_.schema == InputSchema::DoublePinyinMicrosoft || config_.schema == InputSchema::DoublePinyinSogou));
-        if (std::isalpha(static_cast<unsigned char>(ch)) || (composing && ch == '\'') || (composing && is_dp_semi)) {
+        bool is_aux_semi = (ch == ';' && composing && config_.aux_code_enabled && !is_dp_semi &&
+                            !raw_buffer_.empty() && raw_buffer_.find(';') == std::string::npos);
+        if (std::isalpha(static_cast<unsigned char>(ch)) || (composing && ch == '\'') || (composing && is_dp_semi) || is_aux_semi) {
+            segment_edit_mode_ = false;
             if (raw_caret_pos_ > raw_buffer_.size()) raw_caret_pos_ = raw_buffer_.size();
             raw_buffer_.insert(raw_caret_pos_, 1, ch);
             ++raw_caret_pos_;
+            // Drop any locked spans overlapping or after the edited caret position
+            if (!locked_spans_.empty()) {
+                locked_spans_.erase(
+                    std::remove_if(locked_spans_.begin(), locked_spans_.end(), [&](const LockedSpan& ls) {
+                        return ls.end >= raw_caret_pos_;
+                    }),
+                    locked_spans_.end()
+                );
+            }
             recompute_candidates();
             return build_composing_response(true);
         }
@@ -864,6 +1144,9 @@ void FlowEngine::load_config_file() {
             else if (k == "shift_mode") config_.shift_mode = static_cast<uint32_t>(std::stoul(v));
             else if (k == "clipboard_enabled") config_.clipboard_enabled = (v == "1");
             else if (k == "reranker_enabled") config_.reranker_enabled = (v == "1");
+            else if (k == "next_word_prediction") config_.next_word_prediction = (v == "1");
+            else if (k == "esc_auto_english") config_.esc_auto_english = (v == "1");
+            else if (k == "aux_code_enabled") config_.aux_code_enabled = (v == "1");
         } catch (...) {}
     }
 }
@@ -885,7 +1168,10 @@ void FlowEngine::save_config_file() const {
         << "bracket_select=" << (config_.bracket_select ? 1 : 0) << "\n"
         << "shift_mode=" << config_.shift_mode << "\n"
         << "clipboard_enabled=" << (config_.clipboard_enabled ? 1 : 0) << "\n"
-        << "reranker_enabled=" << (config_.reranker_enabled ? 1 : 0) << "\n";
+        << "reranker_enabled=" << (config_.reranker_enabled ? 1 : 0) << "\n"
+        << "next_word_prediction=" << (config_.next_word_prediction ? 1 : 0) << "\n"
+        << "esc_auto_english=" << (config_.esc_auto_english ? 1 : 0) << "\n"
+        << "aux_code_enabled=" << (config_.aux_code_enabled ? 1 : 0) << "\n";
 }
 
 } // namespace flowime

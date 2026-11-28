@@ -16,6 +16,7 @@ echo "==> [2/7] Compiling C++20 cross-platform core (libflowime.a)..."
 CXX_FLAGS=(-std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter "-I$ROOT_DIR/core/include" -isysroot "$SDK_PATH")
 CORE_SRCS=(
     "$ROOT_DIR/core/src/pinyin.cpp"
+    "$ROOT_DIR/core/src/aux_code.cpp"
     "$ROOT_DIR/core/src/lexicon.cpp"
     "$ROOT_DIR/core/src/user_db.cpp"
     "$ROOT_DIR/core/src/reranker.cpp"
@@ -163,7 +164,7 @@ codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"
 echo ""
-echo "✅ FlowIME v0.2.0-beta Build succeeded!"
+echo "✅ FlowIME v0.3.0-beta Build succeeded!"
 echo "   Input Method:   $APP_BUNDLE"
 echo "   Companion App:  $SETTINGS_BUNDLE"
 echo "   Desktop Dict:   $BASE_FDICT"

@@ -351,6 +351,58 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Test 10: v3.0 Features — Next-Word Prediction, Semicolon Aux-Code, and Mid-Sentence Segment Locking
+    {
+        engine.reset();
+        // 10a. Next-Word Prediction from 850k Bigram after committing "今天"
+        auto rjt = type_string(engine, "jintian");
+        assert(rjt.candidates.has_value() && !rjt.candidates->items.empty());
+        assert(rjt.candidates->items[0].text == "今天");
+        auto committed = engine.select_candidate(0);
+        assert(committed.commit_text.has_value() && *committed.commit_text == "今天");
+        assert(committed.prediction_mode && committed.candidates.has_value() && !committed.candidates->items.empty());
+        std::cout << "    [v3-predict] 今天 -> top predictions: ";
+        for (size_t i = 0; i < std::min<size_t>(4, committed.candidates->items.size()); ++i) {
+            std::cout << committed.candidates->items[i].text << " ";
+        }
+        std::cout << "\n";
+
+        // Pressing Space in prediction mode must dismiss predictions and pass through (consumed=false)!
+        auto sp = engine.handle_key(KeyEvent{KeyCode::Space, 0, ""});
+        assert(!sp.consumed && !sp.prediction_mode);
+
+        // 10b. Semicolon radical auxiliary code (li;m -> 李, he;s -> 河)
+        engine.reset();
+        auto rlim = type_string(engine, "li;m");
+        assert(rlim.candidates.has_value() && !rlim.candidates->items.empty());
+        assert(rlim.candidates->items[0].text == "李" || has_candidate(rlim, "李"));
+        std::cout << "    [v3-aux] li;m -> #1 " << rlim.candidates->items[0].text << "\n";
+        engine.reset();
+
+        auto rhes = type_string(engine, "he;s");
+        assert(rhes.candidates.has_value() && !rhes.candidates->items.empty());
+        assert(rhes.candidates->items[0].text == "河" || has_candidate(rhes, "河"));
+        std::cout << "    [v3-aux] he;s -> #1 " << rhes.candidates->items[0].text << "\n";
+        engine.reset();
+
+        // 10c. Mid-Sentence Segment-Level Locking & Trigram Re-decoding
+        auto rsent = type_string(engine, "woxiangqubeijing");
+        assert(rsent.candidates.has_value() && rsent.candidates->items[0].text == "我想去北京");
+        // Press Shift+Right to enter segment edit mode on first segment ("wo")
+        auto rseg = engine.handle_key(KeyEvent{KeyCode::SegmentRight, 0, ""});
+        assert(rseg.composing && rseg.candidates.has_value() && !rseg.candidates->items.empty());
+        assert(rseg.aux_hint.has_value());
+        // Pick candidate #1 (second homophone of "wo", e.g., 握/卧/窝) to lock it and verify Trigram re-decodes full sentence!
+        std::string locked_char = rseg.candidates->items[rseg.candidates->items.size() > 1 ? 1 : 0].text;
+        auto rlocked = engine.select_candidate(rseg.candidates->items.size() > 1 ? 1 : 0);
+        assert(rlocked.composing && rlocked.candidates.has_value() && !rlocked.candidates->items.empty());
+        assert(rlocked.candidates->items[0].text.rfind(locked_char, 0) == 0);
+        std::cout << "    [v3-lock] locked '" << locked_char << "' -> re-decoded: " << rlocked.candidates->items[0].text << "\n";
+        engine.reset();
+
+        std::cout << "[PASS] Test 10: v3.0 Next-Word Prediction, Semicolon Aux-Code & Mid-Sentence Segment Locking\n";
+    }
+
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams
     {
         const std::vector<std::string> phrases = {

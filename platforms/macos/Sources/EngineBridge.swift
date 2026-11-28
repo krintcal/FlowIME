@@ -11,6 +11,7 @@ struct FlowCandidateItem: Identifiable {
 struct FlowResponse {
     let consumed: Bool
     let composing: Bool
+    let predictionMode: Bool
     let chineseMode: Bool
     let commitText: String?
     let deleteBackward: UInt32
@@ -152,7 +153,7 @@ final class EngineBridge: @unchecked Sendable {
     private func convertResponse(_ ptr: UnsafeMutablePointer<FlowResponseC>?) -> FlowResponse {
         guard let ptr = ptr else {
             return FlowResponse(
-                consumed: false, composing: false, chineseMode: true,
+                consumed: false, composing: false, predictionMode: false, chineseMode: true,
                 commitText: nil, deleteBackward: 0,
                 preeditDisplay: nil, preeditRaw: nil, preeditCaret: 0,
                 modeBadge: nil, auxHint: nil,
@@ -177,6 +178,7 @@ final class EngineBridge: @unchecked Sendable {
         return FlowResponse(
             consumed: r.consumed,
             composing: r.composing,
+            predictionMode: r.prediction_mode,
             chineseMode: r.chinese_mode,
             commitText: r.commit_text != nil ? String(cString: r.commit_text!) : nil,
             deleteBackward: r.delete_backward,

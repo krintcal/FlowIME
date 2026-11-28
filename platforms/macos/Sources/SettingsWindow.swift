@@ -20,6 +20,9 @@ final class SettingsViewModel: ObservableObject {
     @Published var bracketSelect: Bool = true
     @Published var clipboardEnabled: Bool = false
     @Published var rerankerEnabled: Bool = true
+    @Published var nextWordPrediction: Bool = true
+    @Published var escAutoEnglish: Bool = true
+    @Published var auxCodeEnabled: Bool = true
     @Published var fuzzyFlags: UInt32 = 0
     @Published var showDoublePinyinMap: Bool = false
 
@@ -96,6 +99,9 @@ final class SettingsViewModel: ObservableObject {
         bracketSelect = cfg.bracket_select
         clipboardEnabled = cfg.clipboard_enabled
         rerankerEnabled = cfg.reranker_enabled
+        nextWordPrediction = cfg.next_word_prediction
+        escAutoEnglish = cfg.esc_auto_english
+        auxCodeEnabled = cfg.aux_code_enabled
         fuzzyFlags = cfg.fuzzy_flags
 
         stats = EngineBridge.shared.getStats()
@@ -134,6 +140,9 @@ final class SettingsViewModel: ObservableObject {
         cfg.bracket_select = bracketSelect
         cfg.clipboard_enabled = clipboardEnabled
         cfg.reranker_enabled = rerankerEnabled
+        cfg.next_word_prediction = nextWordPrediction
+        cfg.esc_auto_english = escAutoEnglish
+        cfg.aux_code_enabled = auxCodeEnabled
         cfg.fuzzy_flags = fuzzyFlags
         EngineBridge.shared.setConfig(cfg)
         ClipboardManager.shared.syncEnabledState(clipboardEnabled)
@@ -358,7 +367,7 @@ struct SettingsRootView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 14.5, weight: .semibold))
-                        Text("v0.2.0-beta").font(.system(size: 11)).foregroundColor(.secondary)
+                        Text("v0.3.0-beta").font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -854,12 +863,16 @@ struct SettingsRootView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: vm.shiftMode) { vm.pushConfig() }
-                Text("其他内置快捷键：Ctrl+Z 撤销上屏 · Option+←/→ 句内移动光标改字 · Option+↓ 展开 5×5 多行候选网格 · [ / ] 以词定字")
+                Text("快捷键：Ctrl+Z 撤销上屏 · Option+←/→ 改字 · Shift+←/→ 句内锁词重算 · Option+↓ 5×5 网格 · [ / ] 以词定字")
                     .font(.caption).foregroundColor(.secondary)
             }
 
             settingsCard(title: "文本输入强相关增强") {
                 VStack(alignment: .leading, spacing: 10) {
+                    Toggle("上屏后下一词智能预测（复用 85 万 Bigram + 个人习惯，数字/Tab 连打）", isOn: $vm.nextWordPrediction).onChange(of: vm.nextWordPrediction) { vm.pushConfig() }
+                    Toggle("声形辅助码（全拼/双拼后输入 ;偏旁，如 li;m → 李、he;s → 河）", isOn: $vm.auxCodeEnabled).onChange(of: vm.auxCodeEnabled) { vm.pushConfig() }
+                    Toggle("Vim / 终端 / IDE 按 Esc 自动切回英文模式", isOn: $vm.escAutoEnglish).onChange(of: vm.escAutoEnglish) { vm.pushConfig() }
+                    Divider()
                     Toggle("中英文智能自动空格（含句中中英混输自动空格）", isOn: $vm.autoSpace).onChange(of: vm.autoSpace) { vm.pushConfig() }
                     Toggle("句中中英混输与 2.2 万英文词联想", isOn: $vm.englishMixed).onChange(of: vm.englishMixed) { vm.pushConfig() }
                     Toggle("智能标点（数字后小数点自动输出半角 .）", isOn: $vm.smartPunctuation).onChange(of: vm.smartPunctuation) { vm.pushConfig() }

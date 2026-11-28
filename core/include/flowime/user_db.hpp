@@ -62,6 +62,7 @@ public:
     // Personal Bigram learning & lookup
     void record_bigram(const std::string& prev_word, const std::string& curr_word);
     double lookup_user_bigram_boost(std::string_view prev_word, std::string_view curr_word, int64_t now_sec) const;
+    void predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, double>>& out, int64_t now_sec) const;
 
     // Async learning / mutation
     void record_commit(const std::string& pinyin, const std::string& word);

@@ -487,16 +487,19 @@ final class CandidateCanvasView: NSView {
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
         if showHeader {
             let preText = resp.preeditDisplay ?? ""
-            preText.draw(at: NSPoint(x: 13, y: 7), withAttributes: [
-                .font: preeditFont,
-                .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.72)
-            ])
+            if !preText.isEmpty {
+                preText.draw(at: NSPoint(x: 13, y: 7), withAttributes: [
+                    .font: preeditFont,
+                    .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.72)
+                ])
+            }
 
             let hintText = resp.auxHint ?? (resp.expandedGrid ? "多行选字网格 · Esc 收起" : nil)
             if let hint = hintText {
                 let attrs: [NSAttributedString.Key: Any] = [.font: commentFont, .foregroundColor: accent]
                 let hs = hint.size(withAttributes: attrs)
-                hint.draw(at: NSPoint(x: bounds.width - hs.width - 12, y: 8), withAttributes: attrs)
+                let hx = preText.isEmpty ? 13 : (bounds.width - hs.width - 12)
+                hint.draw(at: NSPoint(x: hx, y: 8), withAttributes: attrs)
             }
 
             let sepColor = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.07)

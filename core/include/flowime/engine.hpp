@@ -1,5 +1,6 @@
 #pragma once
 
+#include "flowime/aux_code.hpp"
 #include "flowime/decoder.hpp"
 #include "flowime/extensions.hpp"
 #include "flowime/lexicon.hpp"
@@ -81,6 +82,7 @@ private:
     UserDatabase user_db_;
     std::unique_ptr<LatticeDecoder> decoder_;
     ExtensionEngine extensions_;
+    AuxCodeTable aux_code_;
 
     // Active session state
     std::string raw_buffer_;
@@ -92,6 +94,15 @@ private:
     size_t page_index_ = 0;
     size_t highlighted_in_page_ = 0;
     bool grid_expanded_ = false;
+    bool prediction_mode_ = false;
+    std::string active_aux_hint_;
+
+    // v3.0 Mid-sentence segment-level locking (McBopomofo-style)
+    std::vector<LockedSpan> locked_spans_;
+    bool segment_edit_mode_ = false;
+    size_t edit_seg_index_ = 0;
+    size_t edit_seg_start_ = 0;
+    size_t edit_seg_end_ = 0;
 
     // Context & cross-commit bigram state
     std::string current_app_id_;
@@ -111,10 +122,13 @@ private:
 
     size_t effective_page_size() const { return grid_expanded_ ? 25 : config_.page_size; }
     void recompute_candidates();
+    void populate_predictions(const std::string& prev_word);
     EngineResponse build_composing_response(bool consumed = true) const;
+    EngineResponse build_prediction_response(bool consumed = true) const;
     EngineResponse finalize_commit(const std::string& text, const std::string& learn_pinyin, const std::string& learn_word, bool apply_spacing = true);
     EngineResponse handle_bracket_select(bool select_first_char);
     EngineResponse handle_undo_commit();
+    EngineResponse handle_segment_step(int delta);
     void clear_session();
     void load_config_file();
     void save_config_file() const;

@@ -135,7 +135,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     std::string_view raw_input,
     const SyllableDAG& dag,
     const EngineConfig& config,
-    std::string_view prev_context_char
+    std::string_view prev_context_char,
+    const std::vector<LockedSpan>& locked_spans
 ) const {
     const size_t n = dag.length;
     if (n == 0) return {};
@@ -146,12 +147,13 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
     // Step 0: Determine reusable prefix from Incremental Session Cache
     // Lookback of 36 bytes covers up to 8-syllable phrases (e.g. 急性肺血栓栓塞症 = 30 chars)
-    // so long multi-character medical/domain terms are NEVER skipped during incremental typing!
+    // Bypass cache when mid-sentence locked spans are active so Trigram re-optimizes the whole sentence!
     constexpr size_t kSafetyLookback = 36;
     size_t reuse_lattice_until = 0;
     size_t reuse_beam_until = 0;
 
-    if (!cache_.raw_input.empty() &&
+    if (locked_spans.empty() &&
+        !cache_.raw_input.empty() &&
         cache_.config_sig == cfg_sig &&
         cache_.prev_context == init_ctx &&
         cache_.lattice_from.size() > cache_.raw_input.size()) {
@@ -372,6 +374,26 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     }
 
+    // Step 1c: Enforce McBopomofo-style Mid-Sentence Locked Spans so Trigram re-optimizes around locked words
+    if (!locked_spans.empty()) {
+        for (const auto& ls : locked_spans) {
+            if (ls.start >= ls.end || ls.end > n || ls.word.empty()) continue;
+            // Remove any lattice node overlapping [ls.start, ls.end)
+            for (size_t pos = 0; pos < ls.end; ++pos) {
+                auto& nodes = lattice_from[pos];
+                nodes.erase(
+                    std::remove_if(nodes.begin(), nodes.end(), [&](const LatticeNode& nd) {
+                        return nd.start < ls.end && nd.end > ls.start;
+                    }),
+                    nodes.end()
+                );
+            }
+            lattice_from[ls.start].push_back(LatticeNode{
+                ls.start, ls.end, ls.word, ls.pinyin_key, -1.0, 25.0, CandidateSource::UserLearned
+            });
+        }
+    }
+
     // Step 2: Top-K Trigram/Bigram Beam Search with Personal Bigram Boost + Incremental Prefix Reuse
     constexpr size_t kBeamWidth = 16;
     std::vector<std::vector<BeamState>> beams(n + 1);
@@ -459,12 +481,14 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     }
 
-    // Update incremental session cache
-    cache_.raw_input = std::string(raw_input);
-    cache_.prev_context = init_ctx;
-    cache_.config_sig = cfg_sig;
-    cache_.lattice_from = lattice_from;
-    cache_.beams = beams;
+    // Update incremental session cache (only when unlocked so locked constraints don't leak into cache)
+    if (locked_spans.empty()) {
+        cache_.raw_input = std::string(raw_input);
+        cache_.prev_context = init_ctx;
+        cache_.config_sig = cfg_sig;
+        cache_.lattice_from = lattice_from;
+        cache_.beams = beams;
+    }
 
     // Step 3: Collect, Rerank & Fuse Multi-Source Candidates
     std::vector<CandidateItem> results;
