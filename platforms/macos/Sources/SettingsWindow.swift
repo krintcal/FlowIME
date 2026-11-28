@@ -428,7 +428,7 @@ final class SettingsViewModel: ObservableObject {
         updateStatusText = "正在检查最新版本..."
         latestReleaseURL = nil
 
-        guard let url = URL(string: "https://api.github.com/repos/flowime/FlowIME/releases/latest") else {
+        guard let url = URL(string: "https://api.github.com/repos/krintcal/FlowIME/releases/latest") else {
             isCheckingUpdate = false
             updateStatusText = "更新地址无效"
             return
