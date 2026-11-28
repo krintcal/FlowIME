@@ -1,0 +1,570 @@
+#include "flowime/lexicon.hpp"
+#include "flowime/pinyin.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace flowime;
+
+namespace {
+
+std::string trim(std::string_view s) {
+    size_t b = 0;
+    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+    size_t e = s.size();
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+    return std::string(s.substr(b, e - b));
+}
+
+bool contains_cjk(std::string_view s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 0xE4 && c <= 0xE9 && i + 2 < s.size()) return true;
+    }
+    return false;
+}
+
+bool is_ascii_pinyin(std::string_view s) {
+    if (s.empty()) return false;
+    bool alpha = false;
+    for (char c : s) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isalpha(uc)) alpha = true;
+        else if (c != ' ' && c != '\'' && c != '-') return false;
+    }
+    return alpha;
+}
+
+std::vector<std::string> split_utf8_chars(std::string_view text) {
+    std::vector<std::string> chars;
+    for (size_t i = 0; i < text.size(); ) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > text.size()) break;
+        chars.emplace_back(text.substr(i, len));
+        i += len;
+    }
+    return chars;
+}
+
+float freq_to_log10(double freq) {
+    if (freq <= 0.0) return -6.8f;
+    double lp = std::log10((freq + 1.0) / 5.0e8);
+    if (lp < -8.5) lp = -8.5;
+    if (lp > -1.2) lp = -1.2;
+    return static_cast<float>(lp);
+}
+
+void print_usage() {
+    std::cout << "FlowIME Lexicon & Language Model Compiler (dict_compiler)\n"
+              << "Usage:\n"
+              << "  dict_compiler build <entries.tsv> <bigrams.tsv> <english.tsv> <output.fdict>\n"
+              << "  dict_compiler build-full --rime-dir <dir> [--extra-entries <tsv>] [--extra-english <tsv>]\n"
+              << "                           [--arpa <lm_sc.arpa>] [--max-bigrams N] [--max-trigrams N] --out <base.fdict>\n"
+              << "  dict_compiler import <base.fdict> <source(.txt|.tsv|.dict.yaml|.scel)> <output.fpack>\n"
+              << "  dict_compiler inspect <dict.fdict> [pinyin_query]\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        print_usage();
+        return 1;
+    }
+    std::string cmd = argv[1];
+
+    if (cmd == "build" && argc == 6) {
+        std::string entries_path = argv[2];
+        std::string bigrams_path = argv[3];
+        std::string english_path = argv[4];
+        std::string out_path = argv[5];
+
+        std::vector<RawDictEntry> entries;
+        std::vector<RawBigramEntry> bigrams;
+        std::vector<std::pair<std::string, float>> english;
+
+        {
+            std::ifstream ifs(entries_path);
+            if (!ifs.is_open()) {
+                std::cerr << "Failed to open entries: " << entries_path << "\n";
+                return 1;
+            }
+            std::string line;
+            while (std::getline(ifs, line)) {
+                if (line.empty() || line[0] == '#') continue;
+                std::stringstream ss(line);
+                std::string word, py, ws;
+                if (std::getline(ss, word, '\t') && std::getline(ss, py, '\t')) {
+                    float w = -3.0f;
+                    if (std::getline(ss, ws, '\t') && !ws.empty()) {
+                        try { w = std::stof(ws); } catch (...) {}
+                    }
+                    entries.push_back(RawDictEntry{word, py, w});
+                }
+            }
+        }
+
+        if (bigrams_path != "-") {
+            std::ifstream ifs(bigrams_path);
+            std::string line;
+            while (std::getline(ifs, line)) {
+                if (line.empty() || line[0] == '#') continue;
+                std::stringstream ss(line);
+                std::string p, c, ws;
+                if (std::getline(ss, p, '\t') && std::getline(ss, c, '\t') && std::getline(ss, ws, '\t')) {
+                    try {
+                        bigrams.push_back(RawBigramEntry{p, c, std::stof(ws), 0.0f});
+                    } catch (...) {}
+                }
+            }
+        }
+
+        if (english_path != "-") {
+            std::ifstream ifs(english_path);
+            std::string line;
+            while (std::getline(ifs, line)) {
+                if (line.empty() || line[0] == '#') continue;
+                std::stringstream ss(line);
+                std::string word, ws;
+                if (std::getline(ss, word, '\t')) {
+                    float w = -2.0f;
+                    if (std::getline(ss, ws, '\t') && !ws.empty()) {
+                        try { w = std::stof(ws); } catch (...) {}
+                    }
+                    english.emplace_back(word, w);
+                }
+            }
+        }
+
+        if (!BinaryDictionary::compile_to_file(out_path, std::move(entries), std::move(bigrams), std::move(english))) {
+            std::cerr << "Compilation failed!\n";
+            return 1;
+        }
+        BinaryDictionary verify;
+        verify.load(out_path, true);
+        std::cout << "Built " << out_path << " successfully: "
+                  << verify.entry_count() << " entries, "
+                  << verify.bigram_count() << " bigrams.\n";
+        return 0;
+    }
+
+    if (cmd == "build-full") {
+        std::string rime_dir, extra_entries, extra_english, arpa_path, out_path;
+        std::string profile = "desktop";
+        size_t max_bigrams = 850000;
+        size_t max_trigrams = 400000;
+        size_t max_initials = 450000;
+        bool explicit_bg = false, explicit_tg = false;
+
+        for (int i = 2; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--rime-dir" && i + 1 < argc) rime_dir = argv[++i];
+            else if (arg == "--extra-entries" && i + 1 < argc) extra_entries = argv[++i];
+            else if (arg == "--extra-english" && i + 1 < argc) extra_english = argv[++i];
+            else if (arg == "--arpa" && i + 1 < argc) arpa_path = argv[++i];
+            else if (arg == "--profile" && i + 1 < argc) profile = argv[++i];
+            else if (arg == "--max-bigrams" && i + 1 < argc) { max_bigrams = std::stoull(argv[++i]); explicit_bg = true; }
+            else if (arg == "--max-trigrams" && i + 1 < argc) { max_trigrams = std::stoull(argv[++i]); explicit_tg = true; }
+            else if (arg == "--out" && i + 1 < argc) out_path = argv[++i];
+        }
+
+        const bool is_mobile = (profile == "mobile");
+        if (is_mobile) {
+            if (!explicit_bg) max_bigrams = 320000;
+            if (!explicit_tg) max_trigrams = 120000;
+            max_initials = 160000;
+        }
+
+        if (rime_dir.empty() || out_path.empty()) {
+            print_usage();
+            return 1;
+        }
+
+        auto t_start = std::chrono::steady_clock::now();
+
+        // In-memory G2P lookup table (word/char -> (best_pinyin, best_weight))
+        std::unordered_map<std::string, std::pair<std::string, float>> g2p_table;
+        g2p_table.reserve(150000);
+
+        std::vector<RawDictEntry> entries;
+        entries.reserve(450000);
+        std::unordered_set<std::string> vocab_words;
+        vocab_words.reserve(450000);
+        vocab_words.insert("<s>");
+        vocab_words.insert("</s>");
+
+        auto register_g2p = [&](const std::string& w, const std::string& py, float score) {
+            auto it = g2p_table.find(w);
+            if (it == g2p_table.end() || score > it->second.second) {
+                g2p_table[w] = {py, score};
+            }
+        };
+
+        auto annotate_word = [&](std::string_view word) -> std::string {
+            auto it_whole = g2p_table.find(std::string(word));
+            if (it_whole != g2p_table.end()) return it_whole->second.first;
+            auto chars = split_utf8_chars(word);
+            if (chars.empty()) return "";
+            std::string res;
+            size_t i = 0;
+            while (i < chars.size()) {
+                bool ok = false;
+                size_t max_w = std::min<size_t>(4, chars.size() - i);
+                for (size_t wlen = max_w; wlen >= 1; --wlen) {
+                    std::string sub;
+                    for (size_t k = 0; k < wlen; ++k) sub += chars[i + k];
+                    auto it = g2p_table.find(sub);
+                    if (it != g2p_table.end()) {
+                        if (!res.empty()) res.push_back(' ');
+                        res += it->second.first;
+                        i += wlen;
+                        ok = true;
+                        break;
+                    }
+                }
+                if (!ok) return "";
+            }
+            return res;
+        };
+
+        auto load_rime_yaml = [&](const std::string& file_path, float default_weight, bool allow_g2p) {
+            std::ifstream ifs(file_path);
+            if (!ifs.is_open()) {
+                std::cout << "  [skip] not found: " << file_path << "\n";
+                return;
+            }
+            bool in_header = true;
+            std::string line;
+            size_t loaded = 0, annotated = 0;
+            while (std::getline(ifs, line)) {
+                std::string t = trim(line);
+                if (t.empty() || t[0] == '#') continue;
+                if (in_header) {
+                    if (t == "...") in_header = false;
+                    continue;
+                }
+                std::vector<std::string> cols;
+                size_t start = 0;
+                while (true) {
+                    size_t tab = t.find('\t', start);
+                    if (tab == std::string::npos) {
+                        cols.push_back(trim(std::string_view(t).substr(start)));
+                        break;
+                    }
+                    cols.push_back(trim(std::string_view(t).substr(start, tab - start)));
+                    start = tab + 1;
+                }
+                if (cols.empty() || !contains_cjk(cols[0])) continue;
+
+                std::string word = cols[0];
+                std::string py;
+                float weight = default_weight;
+
+                if (cols.size() >= 2 && is_ascii_pinyin(cols[1])) {
+                    py = PinyinProcessor::normalize_pinyin(cols[1]);
+                    if (cols.size() >= 3 && !cols[2].empty()) {
+                        try { weight = freq_to_log10(std::stod(cols[2])); } catch (...) {}
+                    }
+                } else {
+                    if (!allow_g2p) continue;
+                    py = annotate_word(word);
+                    if (py.empty()) continue;
+                    ++annotated;
+                    if (cols.size() >= 2 && !cols[1].empty()) {
+                        try { weight = freq_to_log10(std::stod(cols[1])); } catch (...) {}
+                    }
+                }
+
+                if (!py.empty()) {
+                    entries.push_back(RawDictEntry{word, py, weight});
+                    vocab_words.insert(word);
+                    if (!allow_g2p) register_g2p(word, py, weight);
+                    ++loaded;
+                }
+            }
+            std::cout << "  [rime] " << fs::path(file_path).filename().string()
+                      << ": +" << loaded << " entries (auto-annotated: " << annotated << ")\n";
+        };
+
+        std::cout << "==> Loading Rime-Ice dictionaries (profile=" << profile << ") from " << rime_dir << "...\n";
+        load_rime_yaml(rime_dir + "/cn_dicts/8105.dict.yaml", -5.2f, false);
+        load_rime_yaml(rime_dir + "/cn_dicts/base.dict.yaml", -4.8f, false);
+        if (!is_mobile) {
+            load_rime_yaml(rime_dir + "/cn_dicts/ext.dict.yaml", -5.8f, true);
+            load_rime_yaml(rime_dir + "/cn_dicts/tencent.dict.yaml", -6.5f, true);
+        } else {
+            // Mobile profile: prune base.dict to top 320k highest-frequency entries for <35MB total footprint
+            if (entries.size() > 320000) {
+                std::nth_element(entries.begin(), entries.begin() + 320000, entries.end(),
+                                 [](const RawDictEntry& a, const RawDictEntry& b) { return a.weight > b.weight; });
+                entries.resize(320000);
+                vocab_words.clear();
+                vocab_words.insert("<s>");
+                vocab_words.insert("</s>");
+                for (const auto& e : entries) vocab_words.insert(e.word);
+            }
+        }
+
+        // Optional curated starter entries (keeps FlowIME custom entries high quality)
+        if (!extra_entries.empty() && fs::exists(extra_entries)) {
+            std::ifstream ifs(extra_entries);
+            std::string line;
+            size_t c = 0;
+            while (std::getline(ifs, line)) {
+                if (line.empty() || line[0] == '#') continue;
+                std::stringstream ss(line);
+                std::string word, py, ws;
+                if (std::getline(ss, word, '\t') && std::getline(ss, py, '\t')) {
+                    float w = -4.5f;
+                    if (std::getline(ss, ws, '\t') && !ws.empty()) {
+                        try { w = std::stof(ws); } catch (...) {}
+                    }
+                    // Keep starter weight conservative so Rime-Ice frequencies govern ranking
+                    w = std::min(w, -3.5f);
+                    entries.push_back(RawDictEntry{word, PinyinProcessor::normalize_pinyin(py), w});
+                    vocab_words.insert(word);
+                    ++c;
+                }
+            }
+            std::cout << "  [extra] merged " << c << " curated entries.\n";
+        }
+
+        // Load English vocabulary (Rime-Ice en_dicts + curated tech terms)
+        std::vector<std::pair<std::string, float>> english;
+        auto load_en_yaml = [&](const std::string& file_path) {
+            std::ifstream ifs(file_path);
+            if (!ifs.is_open()) return;
+            bool in_header = true;
+            std::string line;
+            size_t loaded = 0;
+            while (std::getline(ifs, line)) {
+                std::string t = trim(line);
+                if (t.empty() || t[0] == '#') continue;
+                if (in_header) {
+                    if (t == "...") in_header = false;
+                    continue;
+                }
+                size_t tab = t.find('\t');
+                std::string word = (tab == std::string::npos) ? t : trim(std::string_view(t).substr(0, tab));
+                if (word.size() < 2 || word.size() > 32) continue;
+                bool pure_ascii = true;
+                for (unsigned char ch : word) {
+                    if (ch >= 128 || ch == ' ') { pure_ascii = false; break; }
+                }
+                if (!pure_ascii) continue;
+                english.emplace_back(word, -3.5f);
+                ++loaded;
+            }
+            std::cout << "  [en] " << fs::path(file_path).filename().string() << ": +" << loaded << " words\n";
+        };
+        load_en_yaml(rime_dir + "/en_dicts/en.dict.yaml");
+        load_en_yaml(rime_dir + "/en_dicts/en_ext.dict.yaml");
+        if (!extra_english.empty() && fs::exists(extra_english)) {
+            std::ifstream ifs(extra_english);
+            std::string line;
+            while (std::getline(ifs, line)) {
+                if (line.empty() || line[0] == '#') continue;
+                std::stringstream ss(line);
+                std::string w, ws;
+                if (std::getline(ss, w, '\t')) {
+                    float sc = -1.5f;
+                    if (std::getline(ss, ws, '\t') && !ws.empty()) {
+                        try { sc = std::stof(ws); } catch (...) {}
+                    }
+                    english.emplace_back(w, sc);
+                }
+            }
+        }
+
+        // Stream ARPA Bigram / Trigram language model
+        std::vector<RawUnigramLM> unigram_lms;
+        std::vector<RawBigramEntry> bigrams;
+        std::vector<RawTrigramEntry> trigrams;
+        std::unordered_map<std::string, float> arpa_unigram_scores;
+
+        if (!arpa_path.empty() && fs::exists(arpa_path)) {
+            std::cout << "==> Streaming ARPA language model: " << arpa_path << "...\n";
+            std::ifstream ifs(arpa_path);
+            std::string line;
+            int section = 0; // 1=1-grams, 2=2-grams, 3=3-grams
+            unigram_lms.reserve(250000);
+            bigrams.reserve(std::min<size_t>(max_bigrams * 2, 2000000));
+            trigrams.reserve(std::min<size_t>(max_trigrams * 2, 1200000));
+
+            while (std::getline(ifs, line)) {
+                if (line.empty()) continue;
+                if (line[0] == '\\') {
+                    if (line.rfind("\\1-grams:", 0) == 0) section = 1;
+                    else if (line.rfind("\\2-grams:", 0) == 0) section = 2;
+                    else if (line.rfind("\\3-grams:", 0) == 0) section = 3;
+                    else if (line.rfind("\\end\\", 0) == 0) break;
+                    else section = 0;
+                    continue;
+                }
+                if (section == 0) continue;
+
+                // Fast tab/space tokenization
+                const char* p = line.c_str();
+                char* endptr = nullptr;
+                float lp = std::strtof(p, &endptr);
+                if (endptr == p) continue;
+                while (*endptr == '\t' || *endptr == ' ') ++endptr;
+
+                // Split ngram tokens before optional tab+bow
+                const char* tab2 = std::strchr(endptr, '\t');
+                std::string_view ngram_sv = tab2 ? std::string_view(endptr, static_cast<size_t>(tab2 - endptr))
+                                                 : std::string_view(endptr);
+                while (!ngram_sv.empty() && (ngram_sv.back() == '\r' || ngram_sv.back() == '\n' || ngram_sv.back() == ' ')) {
+                    ngram_sv.remove_suffix(1);
+                }
+                float bow = 0.0f;
+                if (tab2) {
+                    bow = std::strtof(tab2 + 1, nullptr);
+                }
+
+                if (section == 1) {
+                    std::string w(ngram_sv);
+                    if (vocab_words.find(w) != vocab_words.end()) {
+                        unigram_lms.push_back(RawUnigramLM{w, lp, bow});
+                        arpa_unigram_scores[w] = lp;
+                    }
+                } else if (section == 2) {
+                    size_t sp = ngram_sv.find(' ');
+                    if (sp == std::string_view::npos) continue;
+                    std::string w1(ngram_sv.substr(0, sp));
+                    std::string w2(ngram_sv.substr(sp + 1));
+                    if (vocab_words.find(w1) != vocab_words.end() && vocab_words.find(w2) != vocab_words.end()) {
+                        bigrams.push_back(RawBigramEntry{std::move(w1), std::move(w2), lp, bow});
+                    }
+                } else if (section == 3) {
+                    size_t sp1 = ngram_sv.find(' ');
+                    if (sp1 == std::string_view::npos) continue;
+                    size_t sp2 = ngram_sv.find(' ', sp1 + 1);
+                    if (sp2 == std::string_view::npos) continue;
+                    std::string w1(ngram_sv.substr(0, sp1));
+                    std::string w2(ngram_sv.substr(sp1 + 1, sp2 - sp1 - 1));
+                    std::string w3(ngram_sv.substr(sp2 + 1));
+                    if (vocab_words.find(w1) != vocab_words.end() &&
+                        vocab_words.find(w2) != vocab_words.end() &&
+                        vocab_words.find(w3) != vocab_words.end()) {
+                        trigrams.push_back(RawTrigramEntry{std::move(w1), std::move(w2), std::move(w3), lp});
+                    }
+                }
+            }
+
+            std::cout << "  [arpa] raw matched: " << unigram_lms.size() << " unigrams, "
+                      << bigrams.size() << " bigrams, " << trigrams.size() << " trigrams\n";
+
+            // Prune tail if exceeding target budget (keep highest conditional log_prob N-grams)
+            if (bigrams.size() > max_bigrams) {
+                std::nth_element(bigrams.begin(), bigrams.begin() + static_cast<ptrdiff_t>(max_bigrams), bigrams.end(),
+                                 [](const RawBigramEntry& a, const RawBigramEntry& b) { return a.log_prob > b.log_prob; });
+                bigrams.resize(max_bigrams);
+            }
+            if (trigrams.size() > max_trigrams) {
+                std::nth_element(trigrams.begin(), trigrams.begin() + static_cast<ptrdiff_t>(max_trigrams), trigrams.end(),
+                                 [](const RawTrigramEntry& a, const RawTrigramEntry& b) { return a.log_prob > b.log_prob; });
+                trigrams.resize(max_trigrams);
+            }
+
+            // Enrich low-default entries (e.g., tencent) with ARPA unigram probabilities where available
+            for (auto& e : entries) {
+                if (e.weight <= -6.4f) {
+                    auto it = arpa_unigram_scores.find(e.word);
+                    if (it != arpa_unigram_scores.end() && it->second > e.weight) {
+                        e.weight = it->second;
+                    }
+                }
+            }
+        }
+
+        std::cout << "==> Compiling FDICT003 quantized binary package (" << profile << ") -> " << out_path << "...\n";
+        CompileOptions copts;
+        copts.max_initials_entries = max_initials;
+        copts.build_reverse_index = !is_mobile; // Save ~8MB on mobile while preserving full lookup
+        if (!BinaryDictionary::compile_to_file(
+                out_path, std::move(entries), std::move(bigrams),
+                std::move(english), std::move(unigram_lms), std::move(trigrams), copts)) {
+            std::cerr << "Failed to compile FDICT003!\n";
+            return 1;
+        }
+
+        BinaryDictionary verify;
+        verify.load(out_path, true);
+        auto t_end = std::chrono::steady_clock::now();
+        double sec = std::chrono::duration<double>(t_end - t_start).count();
+        auto fsize_mb = static_cast<double>(fs::file_size(out_path)) / (1024.0 * 1024.0);
+        std::cout << "✅ Built " << out_path << " [" << profile << "] in " << sec << "s (" << fsize_mb << " MB):\n"
+                  << "   Entries:    " << verify.entry_count() << " (initials idx: " << verify.initials_count() << ")\n"
+                  << "   Unigram LM: " << verify.unigram_lm_count() << "\n"
+                  << "   Bigrams:    " << verify.bigram_count() << "\n"
+                  << "   Trigrams:   " << verify.trigram_count() << "\n"
+                  << "   English:    " << verify.english_count() << "\n";
+        return 0;
+    }
+
+    if (cmd == "import" && argc == 5) {
+        std::string base_path = argv[2];
+        std::string src_path = argv[3];
+        std::string out_path = argv[4];
+
+        auto base = std::make_shared<BinaryDictionary>();
+        base->load(base_path, true);
+        std::vector<std::shared_ptr<BinaryDictionary>> dicts = {base};
+        PinyinAnnotator annotator(dicts);
+
+        std::vector<RawDictEntry> entries;
+        uint64_t auto_ann = 0, skipped = 0;
+        std::string err;
+        if (!LexiconImporter::parse_file(src_path, annotator, entries, auto_ann, skipped, err)) {
+            std::cerr << "Import failed: " << err << "\n";
+            return 1;
+        }
+        if (!BinaryDictionary::compile_to_file(out_path, entries, {})) {
+            std::cerr << "Failed to write pack: " << out_path << "\n";
+            return 1;
+        }
+        std::cout << "Imported " << entries.size() << " entries (auto-annotated: "
+                  << auto_ann << ", skipped: " << skipped << ") -> " << out_path << "\n";
+        return 0;
+    }
+
+    if (cmd == "inspect" && argc >= 3) {
+        BinaryDictionary dict;
+        if (!dict.load(argv[2], true)) {
+            std::cerr << "Failed to load: " << argv[2] << "\n";
+            return 1;
+        }
+        std::cout << "Dictionary (FDICT002): " << argv[2] << "\n"
+                  << "  Entries:    " << dict.entry_count() << "\n"
+                  << "  Unigram LM: " << dict.unigram_lm_count() << "\n"
+                  << "  Bigrams:    " << dict.bigram_count() << "\n"
+                  << "  Trigrams:   " << dict.trigram_count() << "\n"
+                  << "  English:    " << dict.english_count() << "\n";
+        if (argc >= 4) {
+            std::vector<LexiconEntry> res;
+            dict.lookup_exact(PinyinProcessor::normalize_pinyin(argv[3]), 15, res);
+            std::cout << "Query [" << argv[3] << "] (" << res.size() << " results):\n";
+            for (const auto& e : res) {
+                std::cout << "  " << e.word << " (" << e.pinyin << ") score=" << e.weight << "\n";
+            }
+        }
+        return 0;
+    }
+
+    print_usage();
+    return 1;
+}

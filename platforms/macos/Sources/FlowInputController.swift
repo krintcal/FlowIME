@@ -1,0 +1,352 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import InputMethodKit
+
+@objc(FlowInputController)
+final class FlowInputController: IMKInputController {
+    private var shiftDownSolo = false
+    private var shiftDownKeyCode: UInt16 = 0
+    private var currentClient: (any IMKTextInput)?
+    private var lastValidCaretRect: NSRect = NSRect(x: 400, y: 400, width: 2, height: 18)
+
+    override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        let client = sender as? any IMKTextInput
+        currentClient = client
+        syncClientContext(client)
+        bindPanelCallbacks()
+        let cfg = EngineBridge.shared.getConfig()
+        ClipboardManager.shared.syncEnabledState(cfg.clipboard_enabled)
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        let client = sender as? any IMKTextInput
+        let resp = EngineBridge.shared.commitRaw()
+        if let text = resp.commitText, !text.isEmpty {
+            client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        }
+        CandidatePanel.shared.hidePanel()
+        super.deactivateServer(sender)
+    }
+
+    override func commitComposition(_ sender: Any!) {
+        let client = sender as? any IMKTextInput
+        let resp = EngineBridge.shared.commitRaw()
+        if let text = resp.commitText, !text.isEmpty {
+            client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        }
+        CandidatePanel.shared.hidePanel()
+    }
+
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        return Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
+    }
+
+    override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event = event else { return false }
+        let client = sender as? any IMKTextInput
+        currentClient = client
+        bindPanelCallbacks()
+
+        // 1. Shift tap language toggle respecting shift_mode (0=Both, 1=Left, 2=Right, 3=Disabled)
+        if event.type == .flagsChanged {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let kc = event.keyCode
+            let isLeftShift = (kc == 56)
+            let isRightShift = (kc == 60)
+            let shiftMode = EngineBridge.shared.getConfig().shift_mode
+            let allowed = (shiftMode == 0 && (isLeftShift || isRightShift)) ||
+                          (shiftMode == 1 && isLeftShift) ||
+                          (shiftMode == 2 && isRightShift)
+
+            if allowed {
+                if flags == .shift {
+                    shiftDownSolo = true
+                    shiftDownKeyCode = kc
+                } else if flags.isEmpty && shiftDownSolo && kc == shiftDownKeyCode {
+                    shiftDownSolo = false
+                    let resp = EngineBridge.shared.handleKey(code: FLOW_KEY_SHIFT_TOGGLE, modifiers: 0, text: nil)
+                    applyResponse(resp, client: client)
+                    return true
+                } else {
+                    shiftDownSolo = false
+                }
+            } else {
+                shiftDownSolo = false
+            }
+            return false
+        }
+
+        guard event.type == .keyDown else { return false }
+        shiftDownSolo = false
+
+        syncClientContext(client)
+
+        let modifiers = mapModifiers(event.modifierFlags)
+        // Always pass Command shortcuts through
+        if (modifiers & (1 << 3)) != 0 { return false }
+
+        // Ctrl+Z triggers Undo Commit (re-edit last committed phrase back into candidate bar)
+        if (modifiers & (1 << 1)) != 0 && event.charactersIgnoringModifiers?.lowercased() == "z" {
+            let resp = EngineBridge.shared.handleKey(code: FLOW_KEY_UNDO_COMMIT, modifiers: 0, text: nil)
+            if resp.consumed {
+                applyResponse(resp, client: client)
+                return true
+            }
+        }
+
+        let (keyCode, text) = mapKeyEvent(event)
+        if keyCode == FLOW_KEY_UNKNOWN { return false }
+
+        let resp = EngineBridge.shared.handleKey(code: keyCode, modifiers: modifiers, text: text)
+        applyResponse(resp, client: client)
+        return resp.consumed
+    }
+
+    // MARK: - Input Method Menu
+
+    override func menu() -> NSMenu! {
+        let menu = NSMenu(title: "FlowIME")
+
+        let isCN = EngineBridge.shared.isChineseMode()
+        let toggleItem = NSMenuItem(
+            title: isCN ? "切换为英文模式 (Shift)" : "切换为中文模式 (Shift)",
+            action: #selector(toggleLanguageAction(_:)),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        menu.addItem(.separator())
+
+        let cfg = EngineBridge.shared.getConfig()
+        let dpItem = NSMenuItem(
+            title: cfg.schema == 1 ? "✓ 小鹤双拼（点击切回全拼）" : "切换为小鹤双拼",
+            action: #selector(toggleXiaoheAction(_:)),
+            keyEquivalent: ""
+        )
+        dpItem.target = self
+        menu.addItem(dpItem)
+
+        let layoutItem = NSMenuItem(
+            title: AppearanceSettings.shared.layout == .horizontal ? "切换为竖排候选窗" : "切换为横排候选窗",
+            action: #selector(toggleLayoutAction(_:)),
+            keyEquivalent: ""
+        )
+        layoutItem.target = self
+        menu.addItem(layoutItem)
+
+        menu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(
+            title: "偏好设置与词库管理...",
+            action: #selector(openSettingsAction(_:)),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        return menu
+    }
+
+    @objc private func toggleLanguageAction(_ sender: Any?) {
+        let next = !EngineBridge.shared.isChineseMode()
+        EngineBridge.shared.setChineseMode(next, rememberForApp: true)
+        ModeIndicatorWindow.shared.flash(badge: next ? "中" : "EN", near: resolveCaretRect(for: currentClient))
+    }
+
+    @objc private func toggleXiaoheAction(_ sender: Any?) {
+        var cfg = EngineBridge.shared.getConfig()
+        cfg.schema = (cfg.schema == 1) ? 0 : 1
+        EngineBridge.shared.setConfig(cfg)
+    }
+
+    @objc private func toggleLayoutAction(_ sender: Any?) {
+        AppearanceSettings.shared.layout = (AppearanceSettings.shared.layout == .horizontal) ? .vertical : .horizontal
+    }
+
+    @objc private func openSettingsAction(_ sender: Any?) {
+        SettingsWindowController.shared.showWindowAndFocus()
+    }
+
+    // MARK: - Panel Callbacks & Context
+
+    private func bindPanelCallbacks() {
+        CandidatePanel.shared.onSelectCandidate = { [weak self] idx in
+            guard let self = self else { return }
+            let resp = EngineBridge.shared.selectCandidate(indexInPage: idx)
+            self.applyResponse(resp, client: self.currentClient)
+        }
+        CandidatePanel.shared.onPageDelta = { [weak self] delta in
+            guard let self = self else { return }
+            let resp = EngineBridge.shared.pageDelta(delta)
+            self.applyResponse(resp, client: self.currentClient)
+        }
+        CandidatePanel.shared.onToggleExpandGrid = { [weak self] in
+            guard let self = self else { return }
+            let resp = EngineBridge.shared.toggleExpandGrid()
+            self.applyResponse(resp, client: self.currentClient)
+        }
+        CandidatePanel.shared.onPinCandidate = { [weak self] idx in
+            guard let self = self else { return }
+            _ = EngineBridge.shared.pinCandidate(indexInPage: idx)
+            let resp = EngineBridge.shared.pageDelta(0)
+            self.applyResponse(resp, client: self.currentClient)
+        }
+        CandidatePanel.shared.onBlockCandidate = { [weak self] idx in
+            guard let self = self else { return }
+            _ = EngineBridge.shared.deleteCandidate(indexInPage: idx)
+            let resp = EngineBridge.shared.pageDelta(0)
+            self.applyResponse(resp, client: self.currentClient)
+        }
+    }
+
+    private func syncClientContext(_ client: (any IMKTextInput)?) {
+        guard let client = client else { return }
+        let bundleId = client.bundleIdentifier() ?? ""
+        var surrounding = ""
+        let selRange = client.selectedRange()
+        if selRange.location != NSNotFound && selRange.location > 0 {
+            let fetchLen = min(8, selRange.location)
+            let range = NSRange(location: selRange.location - fetchLen, length: fetchLen)
+            if let attr = client.attributedSubstring(from: range) {
+                surrounding = attr.string
+            }
+        }
+        EngineBridge.shared.setContext(appBundleId: bundleId, surroundingBefore: surrounding)
+    }
+
+    private func applyResponse(_ resp: FlowResponse, client: (any IMKTextInput)?) {
+        // Delete backward characters for Undo Commit
+        if resp.deleteBackward > 0, let client = client {
+            let sel = client.selectedRange()
+            if sel.location != NSNotFound && sel.location >= Int(resp.deleteBackward) {
+                let delRange = NSRange(location: sel.location - Int(resp.deleteBackward), length: Int(resp.deleteBackward))
+                client.insertText("", replacementRange: delRange)
+            }
+        }
+
+        if let commit = resp.commitText, !commit.isEmpty {
+            client?.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        }
+
+        if resp.composing, let preedit = resp.preeditDisplay {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .underlineColor: AppearanceSettings.shared.effectiveAccentColor
+            ]
+            let marked = NSAttributedString(string: preedit, attributes: attrs)
+            client?.setMarkedText(
+                marked,
+                selectionRange: NSRange(location: preedit.utf16.count, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+            )
+            CandidatePanel.shared.show(response: resp, caretRect: resolveCaretRect(for: client))
+        } else {
+            if resp.consumed && resp.commitText == nil {
+                client?.setMarkedText(
+                    "",
+                    selectionRange: NSRange(location: 0, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                )
+            }
+            CandidatePanel.shared.hidePanel()
+        }
+
+        if let badge = resp.modeBadge {
+            ModeIndicatorWindow.shared.flash(badge: badge, near: resolveCaretRect(for: client))
+        }
+    }
+
+    // Precision Caret Resolver: IMKTextInput -> AXUIElement Fallback (Electron/VSCode/JetBrains/Chrome) -> Last Valid / Mouse
+    private func resolveCaretRect(for client: (any IMKTextInput)?) -> NSRect {
+        if let client = client {
+            var lineRect = NSRect.zero
+            client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+            if isReasonableScreenRect(lineRect) {
+                lastValidCaretRect = lineRect
+                return lineRect
+            }
+        }
+        if let axRect = queryAccessibilityCaretRect(), isReasonableScreenRect(axRect) {
+            lastValidCaretRect = axRect
+            return axRect
+        }
+        let mouse = NSEvent.mouseLocation
+        return NSRect(x: mouse.x, y: mouse.y - 18, width: 2, height: 18)
+    }
+
+    private func isReasonableScreenRect(_ r: NSRect) -> Bool {
+        if r.origin == .zero && r.size == .zero { return false }
+        if r.height < 1 || r.height > 200 { return false }
+        for screen in NSScreen.screens {
+            if screen.frame.insetBy(dx: -40, dy: -40).contains(r.origin) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func queryAccessibilityCaretRect() -> NSRect? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef else { return nil }
+
+        let axElement = focused as! AXUIElement
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axElement, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeVal = rangeRef else { return nil }
+
+        var boundsRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            axElement,
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            rangeVal,
+            &boundsRef
+        ) == .success, let boundsVal = boundsRef else { return nil }
+
+        var cgRect = CGRect.zero
+        guard AXValueGetValue(boundsVal as! AXValue, .cgRect, &cgRect) else { return nil }
+
+        // Convert AX top-left global coordinates to Cocoa bottom-left screen coordinates
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
+        let cocoaY = primaryHeight - cgRect.origin.y - cgRect.height
+        return NSRect(x: cgRect.origin.x, y: cocoaY, width: max(2, cgRect.width), height: max(14, cgRect.height))
+    }
+
+    private func mapModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+        var m: UInt32 = 0
+        if flags.contains(.shift) { m |= (1 << 0) }
+        if flags.contains(.control) { m |= (1 << 1) }
+        if flags.contains(.option) { m |= (1 << 2) }
+        if flags.contains(.command) { m |= (1 << 3) }
+        return m
+    }
+
+    private func mapKeyEvent(_ event: NSEvent) -> (FlowKeyCode, String?) {
+        switch Int(event.keyCode) {
+        case kVK_Delete: return (FLOW_KEY_BACKSPACE, nil)
+        case kVK_ForwardDelete: return (FLOW_KEY_DELETE, nil)
+        case kVK_Return, kVK_ANSI_KeypadEnter: return (FLOW_KEY_ENTER, nil)
+        case kVK_Space: return (FLOW_KEY_SPACE, nil)
+        case kVK_Escape: return (FLOW_KEY_ESCAPE, nil)
+        case kVK_Tab: return (FLOW_KEY_TAB, nil)
+        case kVK_LeftArrow: return (FLOW_KEY_LEFT, nil)
+        case kVK_RightArrow: return (FLOW_KEY_RIGHT, nil)
+        case kVK_UpArrow: return (FLOW_KEY_UP, nil)
+        case kVK_DownArrow: return (FLOW_KEY_DOWN, nil)
+        case kVK_PageUp: return (FLOW_KEY_PAGE_UP, nil)
+        case kVK_PageDown: return (FLOW_KEY_PAGE_DOWN, nil)
+        case kVK_Home: return (FLOW_KEY_HOME, nil)
+        case kVK_End: return (FLOW_KEY_END, nil)
+        default:
+            if let chars = event.characters, !chars.isEmpty {
+                return (FLOW_KEY_CHAR, chars)
+            }
+            return (FLOW_KEY_UNKNOWN, nil)
+        }
+    }
+}

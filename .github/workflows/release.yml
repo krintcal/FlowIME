@@ -1,0 +1,106 @@
+name: Build & Release FlowIME (macOS + Windows)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS (arm64 .pkg + .dmg)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch 300k+ Rime-Ice lexicon & Fcitx 3-gram ARPA LM
+        run: bash scripts/fetch_open_models.sh
+
+      - name: Build Core, FDICT003 Desktop/Mobile Dicts, Tests & Apps
+        run: bash scripts/build.sh
+
+      - name: Package macOS .pkg & .dmg Installers
+        run: bash scripts/package_macos.sh
+
+      - name: Upload macOS Installer Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlowIME-macOS-arm64
+          path: |
+            dist/FlowIME-macOS-*.pkg
+            dist/FlowIME-macOS-*.dmg
+            build/data/mobile.fdict
+
+  build-windows:
+    name: Windows (x64 Setup.exe + Portable.zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure & Build C++20 Core + TSF DLL + Settings App (MSVC x64)
+        run: |
+          cmake -B build-win -A x64
+          cmake --build build-win --config Release --parallel
+
+      - name: Fetch 300k+ Rime-Ice lexicon & Fcitx 3-gram ARPA LM
+        shell: bash
+        run: bash scripts/fetch_open_models.sh
+
+      - name: Compile FDICT003 Base Lexicon & Run Core Tests
+        shell: pwsh
+        run: |
+          python data/generate_base_data.py
+          New-Item -ItemType Directory -Force -Path build-win/data | Out-Null
+          ./build-win/Release/dict_compiler.exe build-full `
+            --profile desktop `
+            --rime-dir data/external/rime-ice `
+            --extra-entries data/base_entries.tsv `
+            --extra-english data/base_english.tsv `
+            --arpa data/external/lm/lm_sc.arpa `
+            --out build-win/data/base.fdict
+          ./build-win/Release/test_core.exe build-win/data data/sample_import_tech.txt
+
+      - name: Build Windows Installer (Inno Setup) & Portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          iscc platforms/windows/installer/FlowIME.iss
+          $portable = "build-win/portable"
+          New-Item -ItemType Directory -Force -Path "$portable/data" | Out-Null
+          Copy-Item build-win/Release/flowime.dll, build-win/Release/FlowIMETSF.dll, build-win/Release/FlowIMESettings.exe, build-win/Release/dict_compiler.exe $portable
+          Copy-Item build-win/data/base.fdict "$portable/data/"
+          Compress-Archive -Path "$portable/*" -DestinationPath dist/FlowIME-Windows-x64-Portable.zip -Force
+
+      - name: Upload Windows Installer Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlowIME-Windows-x64
+          path: |
+            dist/FlowIME-Windows-x64-Setup.exe
+            dist/FlowIME-Windows-x64-Portable.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [ build-macos, build-windows ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create GitHub Release with macOS + Windows Installers
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/FlowIME-macOS-arm64/*
+            release-assets/FlowIME-Windows-x64/*

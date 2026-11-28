@@ -1,0 +1,633 @@
+import AppKit
+import QuartzCore
+
+enum FlowThemeStyle: Int, CaseIterable, Identifiable {
+    case wechatGreen = 0
+    case appleBlue = 1
+    case minimalGraphite = 2
+    case sakuraPink = 3
+    case amberGold = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .wechatGreen: return "清雅微信绿"
+        case .appleBlue: return "原生极简蓝"
+        case .minimalGraphite: return "素雅石墨灰"
+        case .sakuraPink: return "绯樱浅粉"
+        case .amberGold: return "琥珀暖金"
+        }
+    }
+
+    var accentColor: NSColor {
+        switch self {
+        case .wechatGreen: return NSColor(red: 0.03, green: 0.76, blue: 0.38, alpha: 1.0)
+        case .appleBlue: return NSColor(red: 0.04, green: 0.48, blue: 1.0, alpha: 1.0)
+        case .minimalGraphite: return NSColor(red: 0.34, green: 0.36, blue: 0.40, alpha: 1.0)
+        case .sakuraPink: return NSColor(red: 0.93, green: 0.36, blue: 0.54, alpha: 1.0)
+        case .amberGold: return NSColor(red: 0.90, green: 0.56, blue: 0.12, alpha: 1.0)
+        }
+    }
+}
+
+enum FlowLayoutMode: Int, CaseIterable, Identifiable {
+    case horizontal = 0
+    case vertical = 1
+
+    var id: Int { rawValue }
+    var title: String { self == .horizontal ? "横排单行（推荐）" : "竖排列表" }
+}
+
+final class AppearanceSettings {
+    static let shared = AppearanceSettings()
+    private let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
+
+    var theme: FlowThemeStyle {
+        get { FlowThemeStyle(rawValue: defaults.integer(forKey: "FlowIME.theme")) ?? .wechatGreen }
+        set {
+            defaults.set(newValue.rawValue, forKey: "FlowIME.theme")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var useCustomAccent: Bool {
+        get { defaults.bool(forKey: "FlowIME.useCustomAccent") }
+        set {
+            defaults.set(newValue, forKey: "FlowIME.useCustomAccent")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var customAccentRGB: (CGFloat, CGFloat, CGFloat) {
+        get {
+            if defaults.object(forKey: "FlowIME.customR") == nil { return (0.03, 0.76, 0.38) }
+            return (
+                CGFloat(defaults.double(forKey: "FlowIME.customR")),
+                CGFloat(defaults.double(forKey: "FlowIME.customG")),
+                CGFloat(defaults.double(forKey: "FlowIME.customB"))
+            )
+        }
+        set {
+            defaults.set(Double(newValue.0), forKey: "FlowIME.customR")
+            defaults.set(Double(newValue.1), forKey: "FlowIME.customG")
+            defaults.set(Double(newValue.2), forKey: "FlowIME.customB")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var effectiveAccentColor: NSColor {
+        if useCustomAccent {
+            let (r, g, b) = customAccentRGB
+            return NSColor(red: r, green: g, blue: b, alpha: 1.0)
+        }
+        return theme.accentColor
+    }
+
+    var layout: FlowLayoutMode {
+        get { FlowLayoutMode(rawValue: defaults.integer(forKey: "FlowIME.layout")) ?? .horizontal }
+        set {
+            defaults.set(newValue.rawValue, forKey: "FlowIME.layout")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var fontSize: CGFloat {
+        get {
+            let v = defaults.double(forKey: "FlowIME.fontSize")
+            return v >= 12 && v <= 22 ? CGFloat(v) : 15.5
+        }
+        set {
+            defaults.set(Double(newValue), forKey: "FlowIME.fontSize")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var cornerRadius: CGFloat {
+        get {
+            let v = defaults.double(forKey: "FlowIME.cornerRadius")
+            return v >= 6 && v <= 18 ? CGFloat(v) : 11.0
+        }
+        set {
+            defaults.set(Double(newValue), forKey: "FlowIME.cornerRadius")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var panelOpacity: CGFloat {
+        get {
+            let v = defaults.double(forKey: "FlowIME.panelOpacity")
+            return v >= 0.72 && v <= 1.0 ? CGFloat(v) : 0.96
+        }
+        set {
+            defaults.set(Double(newValue), forKey: "FlowIME.panelOpacity")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var showPreeditInPanel: Bool {
+        get {
+            if defaults.object(forKey: "FlowIME.showPreeditInPanel") == nil { return true }
+            return defaults.bool(forKey: "FlowIME.showPreeditInPanel")
+        }
+        set {
+            defaults.set(newValue, forKey: "FlowIME.showPreeditInPanel")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var syncDirectory: String {
+        get {
+            if let s = defaults.string(forKey: "FlowIME.syncDir"), !s.isEmpty { return s }
+            return (NSHomeDirectory() as NSString).appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/FlowIME")
+        }
+        set { defaults.set(newValue, forKey: "FlowIME.syncDir") }
+    }
+}
+
+// High-FPS AppKit/CALayer Candidate View with sliding highlight capsule & expandable 5x5 grid
+final class CandidateCanvasView: NSView {
+    var onSelectCandidate: ((Int) -> Void)?
+    var onPageDelta: ((Int32) -> Void)?
+    var onToggleExpandGrid: (() -> Void)?
+    var onPinCandidate: ((Int) -> Void)?
+    var onBlockCandidate: ((Int) -> Void)?
+
+    private var response: FlowResponse?
+    private var itemRects: [NSRect] = []
+    private var prevBtnRect: NSRect = .zero
+    private var nextBtnRect: NSRect = .zero
+    private var expandBtnRect: NSRect = .zero
+    private var hoveredIndex: Int? = nil
+
+    private let highlightLayer = CALayer()
+    private let hoverLayer = CALayer()
+    private let borderLayer = CALayer()
+    private var hasAnimatedHighlight = false
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        hoverLayer.cornerRadius = 7
+        hoverLayer.opacity = 0
+        layer?.addSublayer(hoverLayer)
+
+        highlightLayer.cornerRadius = 7
+        highlightLayer.opacity = 0
+        layer?.addSublayer(highlightLayer)
+
+        borderLayer.borderWidth = 0.5
+        borderLayer.cornerRadius = AppearanceSettings.shared.cornerRadius
+        layer?.addSublayer(borderLayer)
+
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.activeAlways, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var isDark: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    func update(with resp: FlowResponse) -> NSSize {
+        self.response = resp
+        let size = computeLayout(for: resp)
+        frame = NSRect(origin: .zero, size: size)
+
+        let cr = AppearanceSettings.shared.cornerRadius
+        let pillCr = max(5, cr - 4)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        borderLayer.frame = bounds
+        borderLayer.cornerRadius = cr
+        borderLayer.borderColor = (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.09)).cgColor
+        highlightLayer.cornerRadius = pillCr
+        hoverLayer.cornerRadius = pillCr
+        CATransaction.commit()
+
+        updateHighlightLayer(animated: hasAnimatedHighlight)
+        hasAnimatedHighlight = true
+        needsDisplay = true
+        return size
+    }
+
+    func resetAnimationState() {
+        hasAnimatedHighlight = false
+        hoveredIndex = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        highlightLayer.opacity = 0
+        hoverLayer.opacity = 0
+        CATransaction.commit()
+    }
+
+    private func computeLayout(for resp: FlowResponse) -> NSSize {
+        let settings = AppearanceSettings.shared
+        let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
+        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 2.5, weight: .medium)
+        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
+        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.0, weight: .medium)
+
+        let padX: CGFloat = 10
+        let padY: CGFloat = 7
+        let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
+        let headerHeight: CGFloat = showHeader ? 23 : 0
+
+        itemRects.removeAll()
+        prevBtnRect = .zero
+        nextBtnRect = .zero
+        expandBtnRect = .zero
+
+        // Mode A: 5x5 Expandable Multi-Row Candidate Grid
+        if resp.expandedGrid {
+            let cols = 5
+            let rowHeight: CGFloat = settings.fontSize + 13
+            var colW: CGFloat = 76
+            for item in resp.candidates {
+                let tw = item.text.size(withAttributes: [.font: font]).width + 32
+                colW = max(colW, min(tw, 130))
+            }
+            let gapX: CGFloat = 4
+            let gapY: CGFloat = 3
+            let startY = padY + headerHeight
+            let rows = max(1, (resp.candidates.count + cols - 1) / cols)
+
+            for idx in 0..<resp.candidates.count {
+                let r = idx / cols
+                let c = idx % cols
+                let x = padX + CGFloat(c) * (colW + gapX)
+                let y = startY + CGFloat(r) * (rowHeight + gapY)
+                itemRects.append(NSRect(x: x, y: y, width: colW, height: rowHeight))
+            }
+
+            let totalW = padX * 2 + CGFloat(cols) * colW + CGFloat(cols - 1) * gapX
+            let footY = startY + CGFloat(rows) * (rowHeight + gapY) + 2
+            prevBtnRect = NSRect(x: totalW - padX - 60, y: footY, width: 18, height: 18)
+            nextBtnRect = NSRect(x: totalW - padX - 40, y: footY, width: 18, height: 18)
+            expandBtnRect = NSRect(x: totalW - padX - 20, y: footY, width: 20, height: 18)
+            return NSSize(width: ceil(totalW), height: ceil(footY + 22 + padY))
+        }
+
+        // Mode B: Horizontal Single-Row (WeChat default)
+        if settings.layout == .horizontal {
+            var curX: CGFloat = padX
+            let rowY: CGFloat = padY + headerHeight
+            let rowHeight: CGFloat = settings.fontSize + 13
+
+            for (idx, item) in resp.candidates.enumerated() {
+                let numSize = "\(idx + 1)".size(withAttributes: [.font: numFont])
+                let textSize = item.text.size(withAttributes: [.font: font])
+                var commentW: CGFloat = 0
+                if let c = item.comment, !c.isEmpty {
+                    commentW = c.size(withAttributes: [.font: commentFont]).width + 5
+                }
+                let w = 8 + numSize.width + 5 + textSize.width + commentW + 9
+                itemRects.append(NSRect(x: curX, y: rowY, width: w, height: rowHeight))
+                curX += w + 4
+            }
+
+            if resp.hasPrevPage || resp.hasNextPage {
+                curX += 2
+                prevBtnRect = NSRect(x: curX, y: rowY + (rowHeight - 20) / 2, width: 17, height: 20)
+                curX += 17
+                nextBtnRect = NSRect(x: curX, y: rowY + (rowHeight - 20) / 2, width: 17, height: 20)
+                curX += 18
+                expandBtnRect = NSRect(x: curX, y: rowY + (rowHeight - 20) / 2, width: 18, height: 20)
+                curX += 18
+            }
+
+            var headerW: CGFloat = 0
+            if showHeader {
+                let preText = resp.preeditDisplay ?? ""
+                headerW = preText.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 12
+                if let hint = resp.auxHint {
+                    headerW += hint.size(withAttributes: [.font: commentFont]).width + 18
+                }
+            }
+
+            let totalW = max(curX + padX - 4, max(headerW, 130))
+            let totalH = rowY + rowHeight + padY
+            return NSSize(width: ceil(totalW), height: ceil(totalH))
+        }
+
+        // Mode C: Vertical List
+        var curY: CGFloat = padY + headerHeight
+        let rowHeight: CGFloat = settings.fontSize + 12
+        var maxW: CGFloat = 170
+
+        if showHeader, let pre = resp.preeditDisplay {
+            maxW = max(maxW, pre.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 20)
+        }
+
+        for (idx, item) in resp.candidates.enumerated() {
+            let numSize = "\(idx + 1)".size(withAttributes: [.font: numFont])
+            let textSize = item.text.size(withAttributes: [.font: font])
+            var commentW: CGFloat = 0
+            if let c = item.comment, !c.isEmpty {
+                commentW = c.size(withAttributes: [.font: commentFont]).width + 8
+            }
+            let w = 10 + numSize.width + 7 + textSize.width + commentW + 12
+            maxW = max(maxW, w + padX * 2)
+        }
+
+        for _ in 0..<resp.candidates.count {
+            itemRects.append(NSRect(x: padX, y: curY, width: maxW - padX * 2, height: rowHeight))
+            curY += rowHeight + 2
+        }
+
+        if resp.hasPrevPage || resp.hasNextPage {
+            let footY = curY + 2
+            prevBtnRect = NSRect(x: maxW - padX - 60, y: footY, width: 18, height: 18)
+            nextBtnRect = NSRect(x: maxW - padX - 40, y: footY, width: 18, height: 18)
+            expandBtnRect = NSRect(x: maxW - padX - 20, y: footY, width: 18, height: 18)
+            curY += 22
+        }
+
+        return NSSize(width: ceil(maxW), height: ceil(curY + padY - 2))
+    }
+
+    private func updateHighlightLayer(animated: Bool) {
+        guard let resp = response, resp.highlightedIndex < itemRects.count else {
+            highlightLayer.opacity = 0
+            return
+        }
+        let targetFrame = itemRects[resp.highlightedIndex]
+        highlightLayer.backgroundColor = AppearanceSettings.shared.effectiveAccentColor.cgColor
+
+        if !animated || highlightLayer.opacity == 0 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            highlightLayer.frame = targetFrame
+            highlightLayer.opacity = 1.0
+            CATransaction.commit()
+        } else {
+            let animPos = CASpringAnimation(keyPath: "position")
+            animPos.damping = 24; animPos.stiffness = 380; animPos.mass = 0.8; animPos.duration = 0.14
+            animPos.fromValue = highlightLayer.presentation()?.position ?? highlightLayer.position
+            animPos.toValue = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+
+            let animBounds = CASpringAnimation(keyPath: "bounds")
+            animBounds.damping = 24; animBounds.stiffness = 380; animBounds.mass = 0.8; animBounds.duration = 0.14
+            animBounds.fromValue = highlightLayer.presentation()?.bounds ?? highlightLayer.bounds
+            animBounds.toValue = CGRect(origin: .zero, size: targetFrame.size)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            highlightLayer.frame = targetFrame
+            highlightLayer.opacity = 1.0
+            CATransaction.commit()
+
+            highlightLayer.add(animPos, forKey: "slidePos")
+            highlightLayer.add(animBounds, forKey: "slideBounds")
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let resp = response else { return }
+        let settings = AppearanceSettings.shared
+        let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
+        let activeFont = NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
+        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 2.5, weight: .medium)
+        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
+        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.0, weight: .medium)
+
+        let primaryText = isDark ? NSColor.white.withAlphaComponent(0.92) : NSColor.black.withAlphaComponent(0.88)
+        let secondaryText = isDark ? NSColor.white.withAlphaComponent(0.45) : NSColor.black.withAlphaComponent(0.42)
+        let accent = settings.effectiveAccentColor
+
+        let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
+        if showHeader {
+            let preText = resp.preeditDisplay ?? ""
+            preText.draw(at: NSPoint(x: 13, y: 7), withAttributes: [
+                .font: preeditFont,
+                .foregroundColor: isDark ? NSColor.white.withAlphaComponent(0.78) : NSColor.black.withAlphaComponent(0.72)
+            ])
+
+            let hintText = resp.auxHint ?? (resp.expandedGrid ? "多行选字网格 · Esc 收起" : nil)
+            if let hint = hintText {
+                let attrs: [NSAttributedString.Key: Any] = [.font: commentFont, .foregroundColor: accent]
+                let hs = hint.size(withAttributes: attrs)
+                hint.draw(at: NSPoint(x: bounds.width - hs.width - 12, y: 8), withAttributes: attrs)
+            }
+
+            let sepColor = isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)
+            sepColor.setFill()
+            NSRect(x: 10, y: 27, width: bounds.width - 20, height: 0.5).fill()
+        }
+
+        for (idx, item) in resp.candidates.enumerated() where idx < itemRects.count {
+            let rect = itemRects[idx]
+            let isSelected = (idx == resp.highlightedIndex)
+
+            let numColor = isSelected ? NSColor.white.withAlphaComponent(0.82) : secondaryText
+            let textColor = isSelected ? NSColor.white : primaryText
+            let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.78) : secondaryText
+
+            let labelStr = resp.expandedGrid ? (idx < 9 ? "\(idx + 1)" : "·") : "\(idx + 1)"
+            let numSize = labelStr.size(withAttributes: [.font: numFont])
+            let useFont = isSelected ? activeFont : font
+            let textSize = item.text.size(withAttributes: [.font: useFont])
+
+            let xNum = rect.minX + 7
+            let yNum = rect.minY + (rect.height - numSize.height) / 2 + 0.5
+            labelStr.draw(at: NSPoint(x: xNum, y: yNum), withAttributes: [.font: numFont, .foregroundColor: numColor])
+
+            let xText = xNum + numSize.width + 5
+            let yText = rect.minY + (rect.height - textSize.height) / 2
+            item.text.draw(at: NSPoint(x: xText, y: yText), withAttributes: [.font: useFont, .foregroundColor: textColor])
+
+            if !resp.expandedGrid, let comment = item.comment, !comment.isEmpty {
+                let cSize = comment.size(withAttributes: [.font: commentFont])
+                let xC = xText + textSize.width + 5
+                let yC = rect.minY + (rect.height - cSize.height) / 2 + 0.5
+                comment.draw(at: NSPoint(x: xC, y: yC), withAttributes: [.font: commentFont, .foregroundColor: commentColor])
+            }
+        }
+
+        if prevBtnRect != .zero {
+            let pFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let prevColor = resp.hasPrevPage ? primaryText : secondaryText.withAlphaComponent(0.25)
+            let nextColor = resp.hasNextPage ? primaryText : secondaryText.withAlphaComponent(0.25)
+            "‹".draw(at: NSPoint(x: prevBtnRect.minX + 5, y: prevBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: prevColor])
+            "›".draw(at: NSPoint(x: nextBtnRect.minX + 5, y: nextBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: nextColor])
+            if expandBtnRect != .zero {
+                let glyph = resp.expandedGrid ? "⌃" : "⌄"
+                glyph.draw(at: NSPoint(x: expandBtnRect.minX + 4, y: expandBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: accent])
+            }
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        var found: Int? = nil
+        for (i, r) in itemRects.enumerated() where r.contains(pt) { found = i; break }
+        if found != hoveredIndex {
+            hoveredIndex = found
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if let idx = found, idx != response?.highlightedIndex {
+                hoverLayer.frame = itemRects[idx]
+                hoverLayer.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.05)).cgColor
+                hoverLayer.opacity = 1
+            } else {
+                hoverLayer.opacity = 0
+            }
+            CATransaction.commit()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredIndex = nil
+        hoverLayer.opacity = 0
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        for (i, r) in itemRects.enumerated() where r.contains(pt) {
+            onSelectCandidate?(i)
+            return
+        }
+        if prevBtnRect.contains(pt) { onPageDelta?(-1) }
+        else if nextBtnRect.contains(pt) { onPageDelta?(1) }
+        else if expandBtnRect.contains(pt) { onToggleExpandGrid?() }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let idx = itemRects.firstIndex(where: { $0.contains(pt) }),
+              let resp = response, idx < resp.candidates.count else { return }
+        let menu = NSMenu()
+        let word = resp.candidates[idx].text
+        let pinItem = NSMenuItem(title: "置顶候选「\(word)」", action: #selector(handleContextPin(_:)), keyEquivalent: "")
+        pinItem.target = self; pinItem.tag = idx
+        menu.addItem(pinItem)
+
+        let blockItem = NSMenuItem(title: "屏蔽误词「\(word)」", action: #selector(handleContextBlock(_:)), keyEquivalent: "")
+        blockItem.target = self; blockItem.tag = idx
+        menu.addItem(blockItem)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func handleContextPin(_ sender: NSMenuItem) { onPinCandidate?(sender.tag) }
+    @objc private func handleContextBlock(_ sender: NSMenuItem) { onBlockCandidate?(sender.tag) }
+}
+
+final class CandidatePanel: NSPanel {
+    static let shared = CandidatePanel()
+
+    private let effectView = NSVisualEffectView()
+    private let canvasView = CandidateCanvasView()
+    private var sessionAnchorCaret: NSRect? = nil
+
+    var onSelectCandidate: ((Int) -> Void)? {
+        get { canvasView.onSelectCandidate }
+        set { canvasView.onSelectCandidate = newValue }
+    }
+    var onPageDelta: ((Int32) -> Void)? {
+        get { canvasView.onPageDelta }
+        set { canvasView.onPageDelta = newValue }
+    }
+    var onToggleExpandGrid: (() -> Void)? {
+        get { canvasView.onToggleExpandGrid }
+        set { canvasView.onToggleExpandGrid = newValue }
+    }
+    var onPinCandidate: ((Int) -> Void)? {
+        get { canvasView.onPinCandidate }
+        set { canvasView.onPinCandidate = newValue }
+    }
+    var onBlockCandidate: ((Int) -> Void)? {
+        get { canvasView.onBlockCandidate }
+        set { canvasView.onBlockCandidate = newValue }
+    }
+
+    private init() {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 48),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+        hidesOnDeactivate = false
+        ignoresMouseEvents = false
+
+        effectView.material = .popover
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = AppearanceSettings.shared.cornerRadius
+        effectView.layer?.masksToBounds = true
+        effectView.addSubview(canvasView)
+
+        contentView = effectView
+    }
+
+    func show(response: FlowResponse, caretRect: NSRect) {
+        let size = canvasView.update(with: response)
+        effectView.layer?.cornerRadius = AppearanceSettings.shared.cornerRadius
+        effectView.frame = NSRect(origin: .zero, size: size)
+        let targetAlpha = AppearanceSettings.shared.panelOpacity
+
+        if sessionAnchorCaret == nil || !isVisible {
+            sessionAnchorCaret = caretRect
+        }
+        let anchor = sessionAnchorCaret ?? caretRect
+        let targetOrigin = computeSafeOrigin(caret: anchor, panelSize: size)
+        let targetFrame = NSRect(origin: targetOrigin, size: size)
+
+        if !isVisible {
+            setFrame(targetFrame, display: true)
+            alphaValue = 0.0
+            orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.08
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().alphaValue = targetAlpha
+            }
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.075
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().alphaValue = targetAlpha
+                self.animator().setFrame(targetFrame, display: true)
+            }
+        }
+    }
+
+    func hidePanel() {
+        sessionAnchorCaret = nil
+        canvasView.resetAnimationState()
+        if isVisible { orderOut(nil) }
+    }
+
+    private func computeSafeOrigin(caret: NSRect, panelSize: NSSize) -> NSPoint {
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(caret.origin) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let gap: CGFloat = 6
+
+        var x = caret.minX
+        var y = caret.minY - panelSize.height - gap
+        if y < visible.minY + 6 { y = caret.maxY + gap }
+        if x + panelSize.width > visible.maxX - 8 { x = visible.maxX - panelSize.width - 8 }
+        if x < visible.minX + 8 { x = visible.minX + 8 }
+        if y + panelSize.height > visible.maxY - 8 { y = visible.maxY - panelSize.height - 8 }
+        return NSPoint(x: round(x), y: round(y))
+    }
+}

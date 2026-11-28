@@ -1,0 +1,29 @@
+# Build & Packaging Outputs
+build/
+build-win/
+dist/
+*.o
+*.a
+*.dylib
+*.dll
+*.exe
+*.pkg
+*.dmg
+
+# Downloaded Large Open-Source Datasets (fetched via scripts/fetch_open_models.sh)
+data/external/
+data/base_entries.tsv
+data/base_bigrams.tsv
+data/base_english.tsv
+*.fdict
+*.fpack
+*.arpa
+*.scel
+
+# User Runtime DB & macOS Finder Noise
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+.vscode/
+.idea/

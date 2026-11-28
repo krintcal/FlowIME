@@ -1,0 +1,543 @@
+#include "flowime/pinyin.hpp"
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <limits>
+#include <unordered_map>
+
+namespace flowime {
+
+namespace {
+
+// Standard Mandarin syllables (~410)
+static const char* kAllSyllables[] = {
+    "a","ai","an","ang","ao",
+    "ba","bai","ban","bang","bao","bei","ben","beng","bi","bian","biao","bie","bin","bing","bo","bu",
+    "ca","cai","can","cang","cao","ce","cen","ceng","cha","chai","chan","chang","chao","che","chen","cheng","chi","chong","chou","chu","chua","chuai","chuan","chuang","chui","chun","chuo","ci","cong","cou","cu","cuan","cui","cun","cuo",
+    "da","dai","dan","dang","dao","de","dei","den","deng","di","dia","dian","diao","die","ding","diu","dong","dou","du","duan","dui","dun","duo",
+    "e","ei","en","eng","er",
+    "fa","fan","fang","fei","fen","feng","fo","fou","fu",
+    "ga","gai","gan","gang","gao","ge","gei","gen","geng","gong","gou","gu","gua","guai","guan","guang","gui","gun","guo",
+    "ha","hai","han","hang","hao","he","hei","hen","heng","hong","hou","hu","hua","huai","huan","huang","hui","hun","huo",
+    "ji","jia","jian","jiang","jiao","jie","jin","jing","jiong","jiu","ju","juan","jue","jun",
+    "ka","kai","kan","kang","kao","ke","kei","ken","keng","kong","kou","ku","kua","kuai","kuan","kuang","kui","kun","kuo",
+    "la","lai","lan","lang","lao","le","lei","leng","li","lia","lian","liang","liao","lie","lin","ling","liu","lo","long","lou","lu","luan","lue","lun","luo","lv","lve",
+    "ma","mai","man","mang","mao","me","mei","men","meng","mi","mian","miao","mie","min","ming","miu","mo","mou","mu",
+    "na","nai","nan","nang","nao","ne","nei","nen","neng","ni","nian","niang","niao","nie","nin","ning","niu","nong","nou","nu","nuan","nue","nun","nuo","nv","nve",
+    "o","ou",
+    "pa","pai","pan","pang","pao","pei","pen","peng","pi","pian","piao","pie","pin","ping","po","pou","pu",
+    "qi","qia","qian","qiang","qiao","qie","qin","qing","qiong","qiu","qu","quan","que","qun",
+    "ran","rang","rao","re","ren","reng","ri","rong","rou","ru","rua","ruan","rui","run","ruo",
+    "sa","sai","san","sang","sao","se","sen","seng","sha","shai","shan","shang","shao","she","shei","shen","sheng","shi","shou","shu","shua","shuai","shuan","shuang","shui","shun","shuo","si","song","sou","su","suan","sui","sun","suo",
+    "ta","tai","tan","tang","tao","te","tei","teng","ti","tian","tiao","tie","ting","tong","tou","tu","tuan","tui","tun","tuo",
+    "wa","wai","wan","wang","wei","wen","weng","wo","wu",
+    "xi","xia","xian","xiang","xiao","xie","xin","xing","xiong","xiu","xu","xuan","xue","xun",
+    "ya","yan","yang","yao","ye","yi","yin","ying","yo","yong","you","yu","yuan","yue","yun",
+    "za","zai","zan","zang","zao","ze","zei","zen","zeng","zha","zhai","zhan","zhang","zhao","zhe","zhei","zhen","zheng","zhi","zhong","zhou","zhu","zhua","zhuai","zhuan","zhuang","zhui","zhun","zhuo","zi","zong","zou","zu","zuan","zui","zun","zuo"
+};
+
+static const char* kInitials[] = {
+    "b","p","m","f","d","t","n","l","g","k","h","j","q","x",
+    "zh","ch","sh","r","z","c","s","y","w"
+};
+
+struct DoublePinyinLayout {
+    std::unordered_map<char, std::string> initials;
+    std::unordered_map<char, std::vector<std::string>> finals;
+    std::unordered_map<std::string, std::string> zero_initials;
+};
+
+const DoublePinyinLayout& get_double_pinyin_layout(InputSchema schema) {
+    static const DoublePinyinLayout xiaohe = [] {
+        DoublePinyinLayout l;
+        l.initials = {
+            {'v', "zh"}, {'i', "ch"}, {'u', "sh"},
+            {'b',"b"},{'p',"p"},{'m',"m"},{'f',"f"},{'d',"d"},{'t',"t"},{'n',"n"},{'l',"l"},
+            {'g',"g"},{'k',"k"},{'h',"h"},{'j',"j"},{'q',"q"},{'x',"x"},{'r',"r"},{'z',"z"},
+            {'c',"c"},{'s',"s"},{'y',"y"},{'w',"w"}
+        };
+        l.finals = {
+            {'q', {"iu"}}, {'w', {"ei"}}, {'e', {"e"}}, {'r', {"uan"}}, {'t', {"ue", "ve"}},
+            {'y', {"un"}}, {'u', {"u"}}, {'i', {"i"}}, {'o', {"o", "uo"}}, {'p', {"ie"}},
+            {'a', {"a"}}, {'s', {"ong", "iong"}}, {'d', {"ai"}}, {'f', {"en"}}, {'g', {"eng"}},
+            {'h', {"ang"}}, {'j', {"an"}}, {'k', {"ing", "uai"}}, {'l', {"iang", "uang"}},
+            {'z', {"ou"}}, {'x', {"ia", "ua"}}, {'c', {"ao"}}, {'v', {"ui", "v"}}, {'b', {"in"}},
+            {'n', {"iao"}}, {'m', {"ian"}}
+        };
+        l.zero_initials = {
+            {"aa","a"},{"ai","ai"},{"an","an"},{"ah","ang"},{"ao","ao"},
+            {"ee","e"},{"ei","ei"},{"en","en"},{"eg","eng"},{"er","er"},
+            {"oo","o"},{"ou","ou"}
+        };
+        return l;
+    }();
+
+    static const DoublePinyinLayout ziranma = [] {
+        DoublePinyinLayout l = xiaohe;
+        l.finals['y'] = {"uai", "ing"};
+        l.finals['k'] = {"ao"};
+        l.finals['c'] = {"iao"};
+        l.finals['n'] = {"in"};
+        l.finals['b'] = {"ou"};
+        l.finals['z'] = {"ei"};
+        l.finals['w'] = {"ia", "ua"};
+        l.finals['x'] = {"ie"};
+        l.finals['p'] = {"un"};
+        l.finals['l'] = {"ai"};
+        l.finals['d'] = {"iang", "uang"};
+        return l;
+    }();
+
+    static const DoublePinyinLayout microsoft = [] {
+        DoublePinyinLayout l = ziranma;
+        l.finals[';'] = {"ing"};
+        l.finals['y'] = {"uai"};
+        l.finals['v'] = {"ui", "ve"};
+        l.zero_initials = {
+            {"oa","a"},{"ol","ai"},{"oj","an"},{"oh","ang"},{"ok","ao"},
+            {"oe","e"},{"oz","ei"},{"of","en"},{"og","eng"},{"or","er"},
+            {"oo","o"},{"ob","ou"}
+        };
+        return l;
+    }();
+
+    static const DoublePinyinLayout sogou = [] {
+        DoublePinyinLayout l = ziranma;
+        l.finals[';'] = {"ing"};
+        l.zero_initials = microsoft.zero_initials;
+        return l;
+    }();
+
+    switch (schema) {
+        case InputSchema::DoublePinyinXiaohe: return xiaohe;
+        case InputSchema::DoublePinyinZiranma: return ziranma;
+        case InputSchema::DoublePinyinMicrosoft: return microsoft;
+        case InputSchema::DoublePinyinSogou: return sogou;
+        default: return xiaohe;
+    }
+}
+
+} // namespace
+
+PinyinProcessor::PinyinProcessor() {
+    init_tables();
+}
+
+void PinyinProcessor::init_tables() {
+    for (const char* s : kAllSyllables) {
+        std::string syl(s);
+        valid_syllables_.insert(syl);
+        for (size_t len = 1; len <= syl.size(); ++len) {
+            valid_prefixes_.insert(syl.substr(0, len));
+        }
+    }
+    for (const char* ini : kInitials) {
+        valid_initials_.insert(ini);
+    }
+}
+
+bool PinyinProcessor::is_valid_syllable(std::string_view syl) const {
+    return valid_syllables_.find(std::string(syl)) != valid_syllables_.end();
+}
+
+bool PinyinProcessor::is_valid_initial(std::string_view ini) const {
+    return valid_initials_.find(std::string(ini)) != valid_initials_.end();
+}
+
+bool PinyinProcessor::is_valid_prefix(std::string_view prefix) const {
+    return valid_prefixes_.find(std::string(prefix)) != valid_prefixes_.end();
+}
+
+std::vector<std::string> PinyinProcessor::expand_double_pinyin(std::string_view pair, InputSchema schema) const {
+    std::vector<std::string> out;
+    if (pair.size() != 2) return out;
+    char c1 = static_cast<char>(std::tolower(static_cast<unsigned char>(pair[0])));
+    char c2 = static_cast<char>(std::tolower(static_cast<unsigned char>(pair[1])));
+    const auto& layout = get_double_pinyin_layout(schema);
+
+    std::string key;
+    key.push_back(c1);
+    key.push_back(c2);
+    auto zit = layout.zero_initials.find(key);
+    if (zit != layout.zero_initials.end() && is_valid_syllable(zit->second)) {
+        out.push_back(zit->second);
+    }
+
+    auto iit = layout.initials.find(c1);
+    auto fit = layout.finals.find(c2);
+    if (iit != layout.initials.end() && fit != layout.finals.end()) {
+        for (const auto& fin : fit->second) {
+            std::string candidate = iit->second + fin;
+            if (is_valid_syllable(candidate)) {
+                if (std::find(out.begin(), out.end(), candidate) == out.end()) {
+                    out.push_back(candidate);
+                }
+            } else if ((iit->second == "j" || iit->second == "q" || iit->second == "x" || iit->second == "y") && fin == "v") {
+                candidate = iit->second + "u";
+                if (is_valid_syllable(candidate) && std::find(out.begin(), out.end(), candidate) == out.end()) {
+                    out.push_back(candidate);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<std::pair<std::string, double>> PinyinProcessor::expand_fuzzy(std::string_view syl, uint32_t flags) const {
+    std::vector<std::pair<std::string, double>> results;
+    std::string base(syl);
+    results.emplace_back(base, 0.0);
+    if (flags == FUZZY_NONE) return results;
+
+    auto add_if_valid = [&](const std::string& cand, double pen) {
+        if (!is_valid_syllable(cand)) return;
+        for (const auto& existing : results) {
+            if (existing.first == cand) return;
+        }
+        results.emplace_back(cand, pen);
+    };
+
+    // Initial swaps
+    auto apply_initial_swap = [&](uint32_t flag, std::string_view a, std::string_view b) {
+        if (!(flags & flag)) return;
+        size_t cur_n = results.size();
+        for (size_t i = 0; i < cur_n; ++i) {
+            const std::string s = results[i].first;
+            double p = results[i].second;
+            if (s.rfind(a, 0) == 0) {
+                add_if_valid(std::string(b) + s.substr(a.size()), p + 0.6);
+            } else if (s.rfind(b, 0) == 0 && !(b.size() == 1 && s.size() > 1 && s[1] == 'h')) {
+                add_if_valid(std::string(a) + s.substr(b.size()), p + 0.6);
+            }
+        }
+    };
+
+    apply_initial_swap(FUZZY_ZH_Z, "zh", "z");
+    apply_initial_swap(FUZZY_CH_C, "ch", "c");
+    apply_initial_swap(FUZZY_SH_S, "sh", "s");
+    apply_initial_swap(FUZZY_L_N, "l", "n");
+    apply_initial_swap(FUZZY_F_H, "f", "h");
+    apply_initial_swap(FUZZY_R_L, "r", "l");
+
+    // Final swaps
+    auto apply_final_swap = [&](uint32_t flag, std::string_view a, std::string_view b) {
+        if (!(flags & flag)) return;
+        size_t cur_n = results.size();
+        for (size_t i = 0; i < cur_n; ++i) {
+            const std::string s = results[i].first;
+            double p = results[i].second;
+            if (s.size() >= a.size() && s.compare(s.size() - a.size(), a.size(), a) == 0) {
+                add_if_valid(s.substr(0, s.size() - a.size()) + std::string(b), p + 0.6);
+            } else if (s.size() >= b.size() && s.compare(s.size() - b.size(), b.size(), b) == 0) {
+                add_if_valid(s.substr(0, s.size() - b.size()) + std::string(a), p + 0.6);
+            }
+        }
+    };
+
+    apply_final_swap(FUZZY_AN_ANG, "ang", "an");
+    apply_final_swap(FUZZY_EN_ENG, "eng", "en");
+    apply_final_swap(FUZZY_IN_ING, "ing", "in");
+    apply_final_swap(FUZZY_IAN_IANG, "iang", "ian");
+    apply_final_swap(FUZZY_UAN_UANG, "uang", "uan");
+
+    return results;
+}
+
+SyllableDAG PinyinProcessor::build_dag(std::string_view raw_input, const EngineConfig& config) const {
+    if (config.schema != InputSchema::FullPinyin) {
+        return build_double_pinyin_dag(raw_input, config);
+    }
+    return build_full_pinyin_dag(raw_input, config);
+}
+
+SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, const EngineConfig& config) const {
+    SyllableDAG dag;
+    std::string lower;
+    lower.reserve(raw_input.size());
+    for (char c : raw_input) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    dag.normalized_input = lower;
+    dag.length = lower.size();
+    dag.edges_from.resize(dag.length + 1);
+
+    for (size_t i = 0; i < dag.length; ++i) {
+        if (lower[i] == '\'') {
+            // Explicit separator edge (zero cost skip)
+            dag.edges_from[i].push_back(SyllableEdge{i, i + 1, "", false, 0.0});
+            continue;
+        }
+
+        bool found_full = false;
+        size_t max_len = std::min<size_t>(6, dag.length - i);
+        for (size_t len = 1; len <= max_len; ++len) {
+            std::string_view sub(lower.data() + i, len);
+            if (sub.find('\'') != std::string_view::npos) break;
+
+            if (is_valid_syllable(sub)) {
+                found_full = true;
+                auto fuzzy_list = expand_fuzzy(sub, config.fuzzy_flags);
+                for (const auto& [fsyl, fpen] : fuzzy_list) {
+                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen});
+                }
+            } else if (config.typo_correction && len >= 3) {
+                // Common typo: trailing "gn" -> "ng" (e.g., "zhogn" -> "zhong")
+                std::string fixed(sub);
+                if (fixed.size() >= 3 && fixed[fixed.size() - 2] == 'g' && fixed[fixed.size() - 1] == 'n') {
+                    fixed[fixed.size() - 2] = 'n';
+                    fixed[fixed.size() - 1] = 'g';
+                    if (is_valid_syllable(fixed)) {
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, fixed, false, 1.8});
+                    }
+                }
+                // "uen" -> "un", "iou" -> "iu", "uei" -> "ui"
+                auto try_replace = [&](std::string_view from, std::string_view to) {
+                    std::string s(sub);
+                    auto pos = s.find(from);
+                    if (pos != std::string::npos) {
+                        s.replace(pos, from.size(), to);
+                        if (is_valid_syllable(s)) {
+                            dag.edges_from[i].push_back(SyllableEdge{i, i + len, s, false, 1.6});
+                        }
+                    }
+                };
+                try_replace("uen", "un");
+                try_replace("iou", "iu");
+                try_replace("uei", "ui");
+
+                // 1) Adjacent letter transposition inside syllable (e.g., "jign"->"jing", "zhnog"->"zhong")
+                for (size_t sw = 0; sw + 1 < len; ++sw) {
+                    if (sub[sw] == sub[sw + 1]) continue;
+                    std::string swapped(sub);
+                    std::swap(swapped[sw], swapped[sw + 1]);
+                    if (is_valid_syllable(swapped)) {
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, swapped, false, 1.85});
+                        break;
+                    }
+                }
+
+                // 2) Accidental doubled-key dedup (e.g., "wwei"->"wei", "xxin"->"xin")
+                if (len >= 3) {
+                    std::string dedup;
+                    dedup.reserve(len);
+                    for (char ch : sub) {
+                        if (dedup.empty() || dedup.back() != ch) dedup.push_back(ch);
+                    }
+                    if (dedup.size() < len && is_valid_syllable(dedup)) {
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, dedup, false, 1.75});
+                    }
+                }
+
+                // 3) QWERTY physical neighbor single-key typo tolerance (for len 3..5)
+                if (len >= 3 && len <= 5) {
+                    static const std::unordered_map<char, const char*> kNeighbors = {
+                        {'q', "wa"}, {'w', "qes"}, {'e', "wrd"}, {'r', "etf"}, {'t', "ryg"},
+                        {'y', "tuh"}, {'u', "yij"}, {'i', "uok"}, {'o', "ipl"}, {'p', "ol"},
+                        {'a', "qwsz"}, {'s', "awedxz"}, {'d', "serfcx"}, {'f', "drtgvc"},
+                        {'g', "ftyhbv"}, {'h', "gyujnb"}, {'j', "huikmn"}, {'k', "jiolm"},
+                        {'l', "kop"}, {'z', "asx"}, {'x', "zsdc"}, {'c', "xdfv"},
+                        {'v', "cfgb"}, {'b', "vghn"}, {'n', "bhjm"}, {'m', "njk"}
+                    };
+                    size_t added_typos = 0;
+                    for (size_t pos_c = 1; pos_c < len && added_typos < 2; ++pos_c) {
+                        auto nit = kNeighbors.find(sub[pos_c]);
+                        if (nit == kNeighbors.end()) continue;
+                        for (const char* np = nit->second; *np && added_typos < 2; ++np) {
+                            std::string cand(sub);
+                            cand[pos_c] = *np;
+                            if (is_valid_syllable(cand)) {
+                                dag.edges_from[i].push_back(SyllableEdge{i, i + len, cand, false, 2.3});
+                                ++added_typos;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cross-syllable adjacent transposition recovery (longest match first: e.g., "wexiin" -> "wei xin", "niaho" -> "ni hao")
+        if (config.typo_correction && !found_full) {
+            size_t max_pair = std::min<size_t>(8, dag.length - i);
+            size_t emitted_pairs = 0;
+            for (size_t plen = max_pair; plen >= 4 && emitted_pairs < 2; --plen) {
+                std::string_view sub(lower.data() + i, plen);
+                if (sub.find('\'') != std::string_view::npos) continue;
+                bool matched_this_len = false;
+                for (size_t sw = 1; sw + 1 < plen && !matched_this_len; ++sw) {
+                    if (sub[sw] == sub[sw + 1]) continue;
+                    std::string fixed(sub);
+                    std::swap(fixed[sw], fixed[sw + 1]);
+                    for (size_t cut = 1; cut < plen; ++cut) {
+                        std::string_view s1(fixed.data(), cut);
+                        std::string_view s2(fixed.data() + cut, plen - cut);
+                        if (is_valid_syllable(s1) && is_valid_syllable(s2)) {
+                            dag.edges_from[i].push_back(SyllableEdge{
+                                i, i + plen, std::string(s1) + " " + std::string(s2), false, 2.0
+                            });
+                            matched_this_len = true;
+                            ++emitted_pairs;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Initial abbreviation edges (single letter or zh/ch/sh)
+        if (i + 2 <= dag.length) {
+            std::string_view sub2(lower.data() + i, 2);
+            if (sub2 == "zh" || sub2 == "ch" || sub2 == "sh") {
+                // Map zh/ch/sh initial to first letter for uniform initial index lookup
+                dag.edges_from[i].push_back(SyllableEdge{i, i + 2, std::string(1, sub2[0]), true, 2.2});
+            }
+        }
+        char c = lower[i];
+        if (c >= 'a' && c <= 'z') {
+            std::string s1(1, c);
+            if (is_valid_initial(s1) || (!found_full && is_valid_prefix(s1))) {
+                dag.edges_from[i].push_back(SyllableEdge{i, i + 1, s1, true, 2.8});
+            }
+        }
+    }
+
+    compute_best_segments(dag);
+    return dag;
+}
+
+SyllableDAG PinyinProcessor::build_double_pinyin_dag(std::string_view raw_input, const EngineConfig& config) const {
+    SyllableDAG dag;
+    std::string lower;
+    lower.reserve(raw_input.size());
+    for (char c : raw_input) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    dag.normalized_input = lower;
+    dag.length = lower.size();
+    dag.edges_from.resize(dag.length + 1);
+
+    for (size_t i = 0; i < dag.length; ++i) {
+        if (lower[i] == '\'') {
+            dag.edges_from[i].push_back(SyllableEdge{i, i + 1, "", false, 0.0});
+            continue;
+        }
+        if (i + 2 <= dag.length && lower[i + 1] != '\'') {
+            auto expanded = expand_double_pinyin(std::string_view(lower.data() + i, 2), config.schema);
+            for (const auto& syl : expanded) {
+                auto fuzzy_list = expand_fuzzy(syl, config.fuzzy_flags);
+                for (const auto& [fsyl, fpen] : fuzzy_list) {
+                    dag.edges_from[i].push_back(SyllableEdge{i, i + 2, fsyl, false, fpen});
+                }
+            }
+        }
+        // Single char fallback (for incomplete trailing keystroke or initial abbrev)
+        char c = lower[i];
+        if (c >= 'a' && c <= 'z') {
+            const auto& layout = get_double_pinyin_layout(config.schema);
+            auto it = layout.initials.find(c);
+            std::string ini = (it != layout.initials.end()) ? std::string(1, it->second[0]) : std::string(1, c);
+            dag.edges_from[i].push_back(SyllableEdge{i, i + 1, ini, true, 3.0});
+        }
+    }
+
+    compute_best_segments(dag);
+    return dag;
+}
+
+void PinyinProcessor::compute_best_segments(SyllableDAG& dag) const {
+    const size_t n = dag.length;
+    if (n == 0) return;
+
+    const double INF = std::numeric_limits<double>::infinity();
+    std::vector<double> dp(n + 1, INF);
+    std::vector<int> prev(n + 1, -1);
+    dp[0] = 0.0;
+
+    for (size_t i = 0; i < n; ++i) {
+        if (dp[i] >= INF / 2.0) continue;
+        for (const auto& edge : dag.edges_from[i]) {
+            // Prefer fewer, longer full syllables over abbreviations
+            double edge_cost = edge.syllable.empty() ? 0.01 : (1.0 + edge.penalty - 0.05 * static_cast<double>(edge.end - edge.start));
+            if (dp[i] + edge_cost < dp[edge.end]) {
+                dp[edge.end] = dp[i] + edge_cost;
+                prev[edge.end] = static_cast<int>(i);
+            }
+        }
+        // Fallback single char step if stuck
+        if (dp[i] + 10.0 < dp[i + 1]) {
+            dp[i + 1] = dp[i] + 10.0;
+            prev[i + 1] = static_cast<int>(i);
+        }
+    }
+
+    std::vector<std::pair<size_t, size_t>> segs;
+    int cur = static_cast<int>(n);
+    while (cur > 0 && prev[cur] >= 0) {
+        int p = prev[cur];
+        if (!(cur - p == 1 && dag.normalized_input[p] == '\'')) {
+            segs.emplace_back(static_cast<size_t>(p), static_cast<size_t>(cur));
+        }
+        cur = p;
+    }
+    std::reverse(segs.begin(), segs.end());
+    dag.best_segments = std::move(segs);
+}
+
+std::string PinyinProcessor::format_preedit(std::string_view raw_input, const SyllableDAG& dag, size_t lock_prefix_len) const {
+    if (dag.best_segments.empty()) return std::string(raw_input);
+    std::string out;
+    out.reserve(raw_input.size() + dag.best_segments.size());
+    bool first = true;
+    for (const auto& [s, e] : dag.best_segments) {
+        if (e <= lock_prefix_len) continue;
+        size_t start = std::max(s, lock_prefix_len);
+        if (!first) out.push_back('\'');
+        first = false;
+        out.append(raw_input.substr(start, e - start));
+    }
+    return out;
+}
+
+std::string PinyinProcessor::to_initials(std::string_view space_pinyin) {
+    std::string out;
+    bool at_word_start = true;
+    for (char c : space_pinyin) {
+        if (c == ' ' || c == '\'') {
+            at_word_start = true;
+        } else if (at_word_start) {
+            if (!out.empty()) out.push_back(' ');
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            at_word_start = false;
+        }
+    }
+    return out;
+}
+
+std::string PinyinProcessor::normalize_pinyin(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    bool last_space = true;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        unsigned char uc = static_cast<unsigned char>(raw[i]);
+        // Handle UTF-8 'ü' (0xC3 0xBC)
+        if (uc == 0xC3 && i + 1 < raw.size() && static_cast<unsigned char>(raw[i + 1]) == 0xBC) {
+            out.push_back('v');
+            last_space = false;
+            ++i;
+            continue;
+        }
+        if (std::isalpha(uc)) {
+            out.push_back(static_cast<char>(std::tolower(uc)));
+            last_space = false;
+        } else if (raw[i] == '\'' || raw[i] == ' ' || raw[i] == '-' || raw[i] == '_') {
+            if (!last_space) {
+                out.push_back(' ');
+                last_space = true;
+            }
+        }
+        // Ignore tone digits 1-5
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+} // namespace flowime

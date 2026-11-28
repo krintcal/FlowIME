@@ -1,0 +1,522 @@
+#include "flowime/decoder.hpp"
+#include "flowime/extensions.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <queue>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace flowime {
+
+namespace {
+
+int64_t now_epoch_sec() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string to_lower_ascii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+bool is_pure_ascii_alpha_num(std::string_view s) {
+    if (s.empty()) return false;
+    for (char c : s) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (!std::isalnum(uc) && c != '-' && c != '_' && c != '.') return false;
+    }
+    return true;
+}
+
+bool has_uppercase_or_tech_shape(std::string_view word) {
+    for (char c : word) {
+        if (std::isupper(static_cast<unsigned char>(c))) return true;
+    }
+    return false;
+}
+
+// Check if a substring can be cleanly segmented into zero-penalty full Mandarin syllables (e.g. "beijing" = bei+jing)
+bool can_segment_as_pure_pinyin(const SyllableDAG& dag, size_t start, size_t end) {
+    if (start >= end || end > dag.length) return false;
+    std::vector<uint8_t> reach(end - start + 1, 0);
+    reach[0] = 1;
+    for (size_t i = start; i < end; ++i) {
+        if (!reach[i - start]) continue;
+        for (const auto& e : dag.edges_from[i]) {
+            if (!e.is_abbrev && e.penalty == 0.0 && !e.syllable.empty() && e.end <= end) {
+                reach[e.end - start] = 1;
+            }
+        }
+    }
+    return reach[end - start] != 0;
+}
+
+bool is_allowed_inline_english(
+    std::string_view lower_sub,
+    const LexiconEntry& en_entry,
+    bool is_full_span,
+    bool user_typed_upper,
+    const SyllableDAG& dag,
+    size_t start,
+    size_t end
+) {
+    if (is_full_span) return true;
+    // If the substring is a valid zero-penalty Chinese pinyin sequence (like "beijing", "shanghai", "xiaomi"),
+    // keep it as Chinese unless the user explicitly typed an uppercase letter!
+    if (!user_typed_upper && can_segment_as_pure_pinyin(dag, start, end)) {
+        return false;
+    }
+    if (lower_sub.size() >= 5) return true;
+    if (lower_sub.size() >= 4 && has_uppercase_or_tech_shape(en_entry.word)) return true;
+    if (lower_sub.size() >= 2 && lower_sub.size() <= 3 && has_uppercase_or_tech_shape(en_entry.word)) {
+        return (lower_sub == "mac" || lower_sub == "app" || lower_sub == "web" ||
+                lower_sub == "git" || lower_sub == "ios" || lower_sub == "api" ||
+                lower_sub == "sdk" || lower_sub == "gpu" || lower_sub == "cpu" ||
+                lower_sub == "llm" || lower_sub == "sql" || lower_sub == "ok" ||
+                lower_sub == "ui" || lower_sub == "ux" || lower_sub == "pr" ||
+                user_typed_upper);
+    }
+    return false;
+}
+
+std::string concat_with_optional_space(const std::string& left, const std::string& right, bool auto_space) {
+    if (!auto_space || left.empty() || right.empty()) return left + right;
+    uint32_t prev_cp = ExtensionEngine::last_utf8_codepoint(left);
+    uint32_t next_cp = ExtensionEngine::first_utf8_codepoint(right);
+    bool prev_cjk = ExtensionEngine::is_cjk_codepoint(prev_cp);
+    bool prev_ascii = (prev_cp < 128 && ExtensionEngine::is_ascii_alnum(static_cast<char>(prev_cp)));
+    bool next_cjk = ExtensionEngine::is_cjk_codepoint(next_cp);
+    bool next_ascii = (next_cp < 128 && ExtensionEngine::is_ascii_alnum(static_cast<char>(next_cp)));
+    if ((prev_cjk && next_ascii) || (prev_ascii && next_cjk)) {
+        return left + " " + right;
+    }
+    return left + right;
+}
+
+} // namespace
+
+LatticeDecoder::LatticeDecoder(const CompositeLexicon& lexicon, const UserDatabase& user_db)
+    : lexicon_(lexicon), user_db_(user_db), reranker_(std::make_shared<HeuristicCoherenceReranker>()) {}
+
+void LatticeDecoder::set_reranker(std::shared_ptr<IReranker> reranker) {
+    reranker_ = std::move(reranker);
+}
+
+void LatticeDecoder::invalidate_cache() {
+    cache_.raw_input.clear();
+    cache_.lattice_from.clear();
+    cache_.beams.clear();
+}
+
+uint64_t LatticeDecoder::compute_config_sig(const EngineConfig& cfg) {
+    uint64_t sig = static_cast<uint64_t>(cfg.schema);
+    sig = (sig << 16) ^ cfg.fuzzy_flags;
+    sig = (sig << 1) ^ (cfg.english_mixed ? 1ULL : 0ULL);
+    sig = (sig << 1) ^ (cfg.typo_correction ? 1ULL : 0ULL);
+    sig = (sig << 1) ^ (cfg.auto_space ? 1ULL : 0ULL);
+    sig = (sig << 1) ^ (cfg.reranker_enabled ? 1ULL : 0ULL);
+    return sig;
+}
+
+std::vector<CandidateItem> LatticeDecoder::decode(
+    std::string_view raw_input,
+    const SyllableDAG& dag,
+    const EngineConfig& config,
+    std::string_view prev_context_char
+) const {
+    const size_t n = dag.length;
+    if (n == 0) return {};
+
+    const int64_t now_sec = now_epoch_sec();
+    const uint64_t cfg_sig = compute_config_sig(config);
+    const std::string init_ctx = prev_context_char.empty() ? "<s>" : std::string(prev_context_char);
+
+    // Step 0: Determine reusable prefix from Incremental Session Cache
+    // Safety lookback of 12 bytes guarantees any tail syllable/word merge is recomputed cleanly!
+    constexpr size_t kSafetyLookback = 12;
+    size_t reuse_lattice_until = 0;
+    size_t reuse_beam_until = 0;
+
+    if (!cache_.raw_input.empty() &&
+        cache_.config_sig == cfg_sig &&
+        cache_.prev_context == init_ctx &&
+        cache_.lattice_from.size() > cache_.raw_input.size()) {
+        size_t lcp = 0;
+        size_t lim = std::min(raw_input.size(), cache_.raw_input.size());
+        while (lcp < lim && raw_input[lcp] == cache_.raw_input[lcp]) ++lcp;
+        if (lcp > kSafetyLookback) {
+            reuse_lattice_until = lcp - kSafetyLookback;
+            reuse_beam_until = reuse_lattice_until;
+        }
+    }
+
+    constexpr size_t kMaxSpanSyllables = 8;
+    constexpr size_t kMaxExpandedPathsPerStart = 48;
+
+    struct SpanKey {
+        size_t start;
+        size_t end;
+        std::string key;
+        bool is_initials;
+        double penalty;
+    };
+
+    std::vector<std::vector<LatticeNode>> lattice_from(n + 1);
+    for (size_t i = 0; i < reuse_lattice_until; ++i) {
+        for (const auto& node : cache_.lattice_from[i]) {
+            if (node.end <= n) lattice_from[i].push_back(node);
+        }
+    }
+
+    std::vector<LexiconEntry> dict_buf;
+    std::vector<UserWordEntry> user_buf;
+    dict_buf.reserve(32);
+    user_buf.reserve(16);
+
+    auto add_nodes_for_span = [&](const SpanKey& sk) {
+        dict_buf.clear();
+        user_buf.clear();
+
+        size_t dict_limit = (sk.start == 0) ? (sk.end == n ? 20 : 12) : 8;
+        if (sk.is_initials) dict_limit = (sk.start == 0) ? 10 : 5;
+
+        if (!sk.is_initials) {
+            lexicon_.lookup_exact(sk.key, dict_limit, dict_buf);
+            user_db_.lookup_exact(sk.key, 8, user_buf);
+        } else {
+            lexicon_.lookup_initials(sk.key, dict_limit, dict_buf);
+            user_db_.lookup_initials(sk.key, 6, user_buf);
+        }
+
+        std::unordered_map<std::string, double> user_boost_map;
+        for (const auto& uw : user_buf) {
+            if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
+            user_boost_map[uw.word] = user_db_.compute_boost(uw, now_sec);
+        }
+
+        std::unordered_set<std::string> emitted;
+        for (const auto& uw : user_buf) {
+            if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
+            if (!emitted.insert(uw.word).second) continue;
+            double extra = user_boost_map[uw.word] - sk.penalty;
+            if (uw.pinned) extra += 6.0;
+            lattice_from[sk.start].push_back(LatticeNode{
+                sk.start, sk.end, uw.word, uw.pinyin, -3.6, extra, CandidateSource::UserLearned
+            });
+        }
+
+        for (const auto& de : dict_buf) {
+            if (user_db_.is_blocked(de.pinyin, de.word)) continue;
+            if (!emitted.insert(de.word).second) continue;
+            double extra = -sk.penalty;
+            auto ubit = user_boost_map.find(de.word);
+            if (ubit != user_boost_map.end()) extra += ubit->second;
+            if (de.source == CandidateSource::UserPack) extra += 0.9;
+            lattice_from[sk.start].push_back(LatticeNode{
+                sk.start, sk.end, de.word, de.pinyin, static_cast<double>(de.weight), extra, de.source
+            });
+        }
+    };
+
+    // Step 1: Build Lattice from reuse_lattice_until..n
+    for (size_t start = reuse_lattice_until; start < n; ++start) {
+        if (dag.edges_from[start].empty()) continue;
+
+        struct SearchFrame {
+            size_t pos;
+            size_t depth;
+            std::string full_key;
+            std::string init_key;
+            bool has_abbrev;
+            double penalty;
+        };
+
+        auto cmp = [](const SearchFrame& a, const SearchFrame& b) {
+            if (a.has_abbrev != b.has_abbrev) return a.has_abbrev;
+            if (a.penalty != b.penalty) return a.penalty > b.penalty;
+            return a.depth > b.depth;
+        };
+
+        std::priority_queue<SearchFrame, std::vector<SearchFrame>, decltype(cmp)> pq(cmp);
+        pq.push(SearchFrame{start, 0, "", "", false, 0.0});
+        size_t paths_explored = 0;
+        std::unordered_set<std::string> visited_span;
+
+        while (!pq.empty() && paths_explored < kMaxExpandedPathsPerStart) {
+            SearchFrame cur = pq.top();
+            pq.pop();
+
+            if (cur.depth >= kMaxSpanSyllables || cur.pos >= n) continue;
+
+            for (const auto& e : dag.edges_from[cur.pos]) {
+                if (e.syllable.empty()) {
+                    pq.push(SearchFrame{e.end, cur.depth, cur.full_key, cur.init_key, cur.has_abbrev, cur.penalty});
+                    continue;
+                }
+
+                std::string next_full = cur.full_key;
+                if (!next_full.empty()) next_full.push_back(' ');
+                next_full += e.syllable;
+
+                std::string next_init = cur.init_key;
+                if (!next_init.empty()) next_init.push_back(' ');
+                next_init.push_back(e.syllable[0]);
+
+                bool next_abbrev = cur.has_abbrev || e.is_abbrev;
+                double next_pen = cur.penalty + e.penalty;
+
+                std::string dedup_sig = std::to_string(e.end) + "|" + (next_abbrev ? ("I:" + next_init) : ("F:" + next_full));
+                if (visited_span.insert(dedup_sig).second) {
+                    ++paths_explored;
+                    add_nodes_for_span(SpanKey{
+                        start, e.end, next_abbrev ? next_init : next_full, next_abbrev, next_pen
+                    });
+                }
+
+                if (cur.depth + 1 < kMaxSpanSyllables && e.end < n && paths_explored < kMaxExpandedPathsPerStart) {
+                    pq.push(SearchFrame{e.end, cur.depth + 1, next_full, next_init, next_abbrev, next_pen});
+                }
+            }
+        }
+
+        // Step 1b: Sentence-level CN-EN Mixed Decoding — inject exact English dictionary tokens as Lattice nodes!
+        if (config.english_mixed && config.schema == InputSchema::FullPinyin) {
+            size_t max_en_len = std::min<size_t>(16, n - start);
+            for (size_t elen = 2; elen <= max_en_len; ++elen) {
+                std::string_view sub(dag.normalized_input.data() + start, elen);
+                if (sub.find('\'') != std::string_view::npos) break;
+                LexiconEntry en_entry;
+                if (lexicon_.lookup_english_exact(sub, en_entry)) {
+                    bool is_full_span = (start == 0 && elen == n);
+                    bool typed_upper = (start < raw_input.size() && std::isupper(static_cast<unsigned char>(raw_input[start])));
+                    if (is_allowed_inline_english(sub, en_entry, is_full_span, typed_upper, dag, start, start + elen)) {
+                        std::string disp = en_entry.word;
+                        if (typed_upper && !disp.empty()) {
+                            disp[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(disp[0])));
+                        }
+                        double en_uni = has_uppercase_or_tech_shape(en_entry.word) ? -2.2 : -3.4;
+                        if (elen >= 5) en_uni += 0.55;
+                        lattice_from[start].push_back(LatticeNode{
+                            start, start + elen, disp, "", en_uni, 0.25, CandidateSource::English
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 2: Top-K Trigram/Bigram Beam Search with Personal Bigram Boost + Incremental Prefix Reuse
+    constexpr size_t kBeamWidth = 16;
+    std::vector<std::vector<BeamState>> beams(n + 1);
+
+    if (reuse_beam_until > 0 && cache_.beams.size() > reuse_beam_until) {
+        for (size_t i = 0; i <= reuse_beam_until; ++i) {
+            beams[i] = cache_.beams[i];
+        }
+        // Re-propagate cached lattice nodes crossing reuse_beam_until boundary
+        size_t back_start = (reuse_beam_until > 16) ? (reuse_beam_until - 16) : 0;
+        for (size_t pos = back_start; pos < reuse_beam_until; ++pos) {
+            for (const auto& st : beams[pos]) {
+                for (const auto& node : lattice_from[pos]) {
+                    if (node.end <= reuse_beam_until) continue;
+                    NgramScoreResult ng = lexicon_.score_ngram(st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score));
+                    double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
+                    double boundary_pen = (st.word_count > 0) ? -0.30 : 0.0;
+                    double hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.45 : (ng.level == NgramHitLevel::Bigram ? 0.25 : 0.0);
+                    BeamState next;
+                    next.pos = node.end;
+                    next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus;
+                    next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
+                    next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
+                    next.prev2_word = st.last_word;
+                    next.last_word = node.word;
+                    next.word_count = st.word_count + 1;
+                    beams[node.end].push_back(std::move(next));
+                }
+            }
+        }
+    } else {
+        beams[0].push_back(BeamState{0, 0.0, "", "", "", init_ctx, 0});
+    }
+
+    for (size_t pos = reuse_beam_until; pos < n; ++pos) {
+        if (beams[pos].empty()) continue;
+
+        auto& beam = beams[pos];
+        std::sort(beam.begin(), beam.end(), [](const BeamState& a, const BeamState& b) {
+            return a.score > b.score;
+        });
+        std::vector<BeamState> pruned;
+        pruned.reserve(std::min(beam.size(), kBeamWidth));
+        std::unordered_set<uint64_t> seen_hist;
+        for (auto& st : beam) {
+            uint64_t h = BinaryDictionary::hash_pair(st.prev2_word, st.last_word);
+            if (seen_hist.insert(h).second) {
+                pruned.push_back(std::move(st));
+                if (pruned.size() >= kBeamWidth) break;
+            }
+        }
+        beam = std::move(pruned);
+
+        if (dag.normalized_input[pos] == '\'') {
+            for (const auto& st : beam) {
+                BeamState next = st;
+                next.pos = pos + 1;
+                beams[pos + 1].push_back(std::move(next));
+            }
+            continue;
+        }
+
+        const auto& nodes = lattice_from[pos];
+        for (const auto& st : beam) {
+            for (const auto& node : nodes) {
+                NgramScoreResult ng = lexicon_.score_ngram(
+                    st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score)
+                );
+                double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
+                double boundary_pen = (st.word_count > 0) ? -0.30 : 0.0;
+                double hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.45
+                                 : (ng.level == NgramHitLevel::Bigram ? 0.25 : 0.0);
+
+                BeamState next;
+                next.pos = node.end;
+                next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus;
+                next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
+                next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key
+                                                        : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
+                next.prev2_word = st.last_word;
+                next.last_word = node.word;
+                next.word_count = st.word_count + 1;
+                beams[node.end].push_back(std::move(next));
+            }
+        }
+    }
+
+    // Update incremental session cache
+    cache_.raw_input = std::string(raw_input);
+    cache_.prev_context = init_ctx;
+    cache_.config_sig = cfg_sig;
+    cache_.lattice_from = lattice_from;
+    cache_.beams = beams;
+
+    // Step 3: Collect, Rerank & Fuse Multi-Source Candidates
+    std::vector<CandidateItem> results;
+    std::unordered_set<std::string> seen_text;
+
+    auto push_candidate = [&](CandidateItem item) {
+        if (item.text.empty()) return;
+        if (!seen_text.insert(item.text).second) return;
+        results.push_back(std::move(item));
+    };
+
+    std::vector<CandidateItem> top_full;
+
+    // 3a. Exact full-span matches
+    for (const auto& node : lattice_from[0]) {
+        if (node.end == n) {
+            NgramScoreResult ng = lexicon_.score_ngram("", init_ctx, node.word, static_cast<float>(node.unigram_score));
+            double user_bg = user_db_.lookup_user_bigram_boost(init_ctx, node.word, now_sec);
+            double sc = static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + 0.35;
+            top_full.push_back(CandidateItem{
+                node.word, node.word, node.source == CandidateSource::English ? "EN" : "", node.pinyin_key, sc, n, node.source
+            });
+        }
+    }
+
+    // 3b. Full-sentence Viterbi hypotheses
+    auto& final_beam = beams[n];
+    std::sort(final_beam.begin(), final_beam.end(), [](const BeamState& a, const BeamState& b) {
+        return a.score > b.score;
+    });
+    for (size_t i = 0; i < std::min<size_t>(final_beam.size(), 10); ++i) {
+        const auto& st = final_beam[i];
+        top_full.push_back(CandidateItem{
+            st.text, st.text, "", st.pinyin_key, st.score, n,
+            st.word_count > 1 ? CandidateSource::Sentence : CandidateSource::SystemDict
+        });
+    }
+
+    // 3c. English prefix candidates (for completing typed English words)
+    if (config.english_mixed && raw_input.size() >= 2 && is_pure_ascii_alpha_num(raw_input)) {
+        std::string lower_raw = to_lower_ascii(raw_input);
+        std::vector<LexiconEntry> en_matches;
+        lexicon_.lookup_english_prefix(lower_raw, 5, en_matches);
+        for (const auto& em : en_matches) {
+            std::string display = em.word;
+            if (!raw_input.empty() && std::isupper(static_cast<unsigned char>(raw_input[0])) && !display.empty()) {
+                display[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(display[0])));
+            }
+            bool exact_en = (to_lower_ascii(em.word) == lower_raw);
+            double en_score = exact_en ? -2.2 : -7.8;
+            top_full.push_back(CandidateItem{
+                display, display, "EN", "", en_score, n, CandidateSource::English
+            });
+        }
+    }
+
+    std::sort(top_full.begin(), top_full.end(), [](const CandidateItem& a, const CandidateItem& b) {
+        return a.score > b.score;
+    });
+
+    // Deduplicate top_full before optional neural/coherence reranking
+    std::vector<CandidateItem> dedup_full;
+    std::unordered_set<std::string> seen_full;
+    for (auto& c : top_full) {
+        if (seen_full.insert(c.text).second) dedup_full.push_back(std::move(c));
+    }
+
+    // 3d. Pluggable On-Device Reranker Hook (for long inputs >= 6 chars, Top-8 candidates, 4ms budget guard)
+    if (config.reranker_enabled && reranker_ && n >= 6 && dedup_full.size() >= 2) {
+        size_t k = std::min<size_t>(dedup_full.size(), 8);
+        std::vector<std::string> texts;
+        texts.reserve(k);
+        for (size_t i = 0; i < k; ++i) texts.push_back(dedup_full[i].text);
+
+        auto t0 = std::chrono::steady_clock::now();
+        auto deltas = reranker_->score_candidates(prev_context_char, texts);
+        auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+        if (elapsed_us <= 4000 && deltas.size() == k) {
+            for (size_t i = 0; i < k; ++i) dedup_full[i].score += deltas[i];
+            std::sort(dedup_full.begin(), dedup_full.begin() + static_cast<ptrdiff_t>(k),
+                      [](const CandidateItem& a, const CandidateItem& b) { return a.score > b.score; });
+        }
+    }
+
+    for (auto& c : dedup_full) push_candidate(std::move(c));
+
+    // 3e. Longest-prefix phrase candidates
+    std::vector<LatticeNode> prefix_nodes;
+    for (const auto& node : lattice_from[0]) {
+        if (node.end < n && node.end > 0) prefix_nodes.push_back(node);
+    }
+    std::sort(prefix_nodes.begin(), prefix_nodes.end(), [](const LatticeNode& a, const LatticeNode& b) {
+        if (a.end != b.end) return a.end > b.end;
+        return (a.unigram_score + a.extra_bonus) > (b.unigram_score + b.extra_bonus);
+    });
+    for (size_t i = 0; i < std::min<size_t>(prefix_nodes.size(), 30); ++i) {
+        const auto& pn = prefix_nodes[i];
+        push_candidate(CandidateItem{
+            pn.word, pn.word, "", pn.pinyin_key, pn.unigram_score + pn.extra_bonus - 2.0, pn.end, pn.source
+        });
+    }
+
+    if (results.empty() || (config.english_mixed && raw_input.size() >= 2)) {
+        push_candidate(CandidateItem{
+            std::string(raw_input), std::string(raw_input), "", "", -100.0, n, CandidateSource::Raw
+        });
+    }
+
+    return results;
+}
+
+} // namespace flowime

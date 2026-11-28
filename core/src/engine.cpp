@@ -1,0 +1,884 @@
+#include "flowime/engine.hpp"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace flowime {
+
+namespace {
+
+int64_t now_epoch_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+} // namespace
+
+FlowEngine::FlowEngine() = default;
+
+FlowEngine::~FlowEngine() {
+    user_db_.close();
+}
+
+bool FlowEngine::initialize(const std::string& data_dir, const std::string& user_dir) {
+    data_dir_ = data_dir;
+    user_dir_ = user_dir;
+    packs_dir_ = user_dir_ + "/packs";
+
+    std::error_code ec;
+    fs::create_directories(user_dir_, ec);
+    fs::create_directories(packs_dir_, ec);
+
+    load_config_file();
+
+    std::string base_dict = data_dir_ + "/base.fdict";
+    lexicon_.load_system_dict(base_dict);
+
+    user_db_.open(user_dir_ + "/user.db");
+
+    for (const auto& pack : user_db_.load_saved_packs()) {
+        if (fs::exists(pack.path, ec)) {
+            lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
+        }
+    }
+
+    decoder_ = std::make_unique<LatticeDecoder>(lexicon_, user_db_);
+    return true;
+}
+
+std::string FlowEngine::first_utf8_char(std::string_view s) {
+    if (s.empty()) return "";
+    unsigned char c = static_cast<unsigned char>(s[0]);
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if ((c & 0xF8) == 0xF0) len = 4;
+    return std::string(s.substr(0, std::min(len, s.size())));
+}
+
+std::string FlowEngine::last_utf8_char(std::string_view s) {
+    if (s.empty()) return "";
+    size_t i = s.size() - 1;
+    while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
+    return std::string(s.substr(i));
+}
+
+uint32_t FlowEngine::count_utf8_chars(std::string_view s) {
+    uint32_t n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
+void FlowEngine::clear_session() {
+    raw_buffer_.clear();
+    raw_caret_pos_ = 0;
+    committed_prefix_text_.clear();
+    committed_prefix_pinyin_.clear();
+    last_segment_word_.clear();
+    all_candidates_.clear();
+    page_index_ = 0;
+    highlighted_in_page_ = 0;
+    grid_expanded_ = false;
+}
+
+void FlowEngine::set_context(const std::string& app_bundle_id, const std::string& surrounding_before) {
+    surrounding_before_ = surrounding_before;
+    if (!app_bundle_id.empty() && app_bundle_id != current_app_id_) {
+        current_app_id_ = app_bundle_id;
+        last_committed_word_.clear();
+        auto saved_mode = user_db_.get_app_chinese_mode(app_bundle_id);
+        if (saved_mode.has_value()) config_.chinese_mode = *saved_mode;
+    }
+}
+
+void FlowEngine::set_chinese_mode(bool chinese, bool remember_for_app) {
+    config_.chinese_mode = chinese;
+    if (remember_for_app && !current_app_id_.empty()) {
+        user_db_.set_app_chinese_mode(current_app_id_, chinese);
+    }
+    save_config_file();
+}
+
+void FlowEngine::set_config(const EngineConfig& cfg) {
+    config_ = cfg;
+    if (config_.page_size < 3) config_.page_size = 3;
+    if (config_.page_size > 9) config_.page_size = 9;
+    save_config_file();
+    if (decoder_) decoder_->invalidate_cache();
+    if (!raw_buffer_.empty()) recompute_candidates();
+}
+
+void FlowEngine::set_clipboard_history(std::vector<std::string> items) {
+    clipboard_items_ = std::move(items);
+}
+
+void FlowEngine::set_reranker(std::shared_ptr<IReranker> reranker) {
+    if (decoder_) decoder_->set_reranker(std::move(reranker));
+}
+
+void FlowEngine::recompute_candidates() {
+    all_candidates_.clear();
+    page_index_ = 0;
+    highlighted_in_page_ = 0;
+
+    if (raw_buffer_.empty()) return;
+
+    // 0. Clipboard history quick-paste mode ("jqb") when opted-in
+    if (config_.clipboard_enabled && raw_buffer_ == "jqb" && !clipboard_items_.empty()) {
+        for (size_t i = 0; i < std::min<size_t>(clipboard_items_.size(), 15); ++i) {
+            const auto& clip = clipboard_items_[i];
+            std::string preview = clip;
+            std::replace(preview.begin(), preview.end(), '\n', ' ');
+            if (preview.size() > 36) preview = preview.substr(0, 33) + "...";
+            all_candidates_.push_back(CandidateItem{
+                preview, clip, "剪贴板", "", 100.0 - static_cast<double>(i), raw_buffer_.size(), CandidateSource::Clipboard
+            });
+        }
+    }
+
+    // 1. v-mode
+    if (config_.schema == InputSchema::FullPinyin && raw_buffer_[0] == 'v') {
+        all_candidates_ = extensions_.handle_v_mode(std::string_view(raw_buffer_).substr(1));
+        return;
+    }
+
+    // 2. u-mode
+    if (config_.schema == InputSchema::FullPinyin && raw_buffer_[0] == 'u') {
+        all_candidates_ = extensions_.handle_u_mode(std::string_view(raw_buffer_).substr(1));
+        if (all_candidates_.empty()) {
+            all_candidates_.push_back(CandidateItem{raw_buffer_, raw_buffer_, "拆字模式(如 uhuohuohuo→焱)", "", 0.0, raw_buffer_.size(), CandidateSource::ExtensionU});
+        }
+        return;
+    }
+
+    // 3. Normal Pinyin / Double Pinyin decoding via SyllableDAG + Incremental LatticeDecoder
+    SyllableDAG dag = pinyin_.build_dag(raw_buffer_, config_);
+    std::string prev_ctx = !last_segment_word_.empty()
+                               ? last_segment_word_
+                               : (!last_committed_word_.empty() ? last_committed_word_ : last_utf8_char(surrounding_before_));
+
+    auto decoded = decoder_->decode(raw_buffer_, dag, config_, prev_ctx);
+
+    // 4. Custom Snippets recall
+    std::vector<SnippetItem> snips;
+    user_db_.lookup_snippets(raw_buffer_, snips);
+    for (const auto& s : snips) {
+        std::string expanded = s.is_dynamic ? extensions_.expand_snippet_template(s.expansion) : s.expansion;
+        CandidateItem ci;
+        ci.text = expanded;
+        ci.commit_text = expanded;
+        ci.comment = s.is_dynamic ? "动态短语" : "短语";
+        ci.score = 50.0 + s.priority;
+        ci.consumed_chars = raw_buffer_.size();
+        ci.source = CandidateSource::Snippet;
+        all_candidates_.push_back(std::move(ci));
+    }
+
+    for (auto& c : decoded) all_candidates_.push_back(std::move(c));
+
+    // 5. Emoji semantic recall
+    if (config_.emoji_suggestions && !all_candidates_.empty()) {
+        std::string top_py = all_candidates_[0].pinyin_key;
+        if (!top_py.empty()) {
+            auto emojis = extensions_.lookup_emoji(top_py);
+            for (auto& em : emojis) {
+                em.consumed_chars = raw_buffer_.size();
+                size_t insert_pos = std::min<size_t>(all_candidates_.size(), 3);
+                all_candidates_.insert(all_candidates_.begin() + static_cast<ptrdiff_t>(insert_pos), std::move(em));
+            }
+        }
+    }
+}
+
+EngineResponse FlowEngine::build_composing_response(bool consumed) const {
+    EngineResponse resp;
+    resp.consumed = consumed;
+    resp.chinese_mode = config_.chinese_mode;
+    resp.composing = !raw_buffer_.empty() || !committed_prefix_text_.empty();
+    if (!resp.composing) return resp;
+
+    PreeditState pre;
+    pre.raw_text = raw_buffer_;
+    if (config_.clipboard_enabled && raw_buffer_ == "jqb" && !clipboard_items_.empty()) {
+        pre.display_text = raw_buffer_;
+        resp.aux_hint = "剪贴板历史 · 按数字粘贴";
+        pre.caret_pos = pre.display_text.size();
+    } else if (config_.schema == InputSchema::FullPinyin && !raw_buffer_.empty() && raw_buffer_[0] == 'v') {
+        pre.display_text = committed_prefix_text_ + raw_buffer_;
+        resp.aux_hint = "V模式 · 计算器/大写数字";
+        pre.caret_pos = committed_prefix_text_.size() + raw_caret_pos_;
+    } else if (config_.schema == InputSchema::FullPinyin && !raw_buffer_.empty() && raw_buffer_[0] == 'u') {
+        pre.display_text = committed_prefix_text_ + raw_buffer_;
+        resp.aux_hint = "U模式 · 拆字查读音";
+        pre.caret_pos = committed_prefix_text_.size() + raw_caret_pos_;
+    } else {
+        SyllableDAG dag = pinyin_.build_dag(raw_buffer_, config_);
+        std::string seg = pinyin_.format_preedit(raw_buffer_, dag);
+        // Compute visual caret offset in segmented display string when editing mid-buffer
+        size_t visual_caret = seg.size();
+        if (raw_caret_pos_ < raw_buffer_.size()) {
+            size_t raw_seen = 0;
+            visual_caret = 0;
+            for (size_t i = 0; i < seg.size(); ++i) {
+                if (raw_seen == raw_caret_pos_) { visual_caret = i; break; }
+                if (seg[i] != '\'') ++raw_seen;
+                visual_caret = i + 1;
+            }
+            seg.insert(visual_caret, "|");
+        }
+        pre.display_text = committed_prefix_text_.empty() ? seg : (committed_prefix_text_ + " " + seg);
+        pre.caret_pos = committed_prefix_text_.empty() ? visual_caret : (committed_prefix_text_.size() + 1 + visual_caret);
+    }
+    resp.preedit = std::move(pre);
+
+    const size_t psize = effective_page_size();
+    CandidatePage page;
+    page.total_candidates = all_candidates_.size();
+    page.page_index = page_index_;
+    page.expanded_grid = grid_expanded_;
+    size_t start = page_index_ * psize;
+    size_t end = std::min(all_candidates_.size(), start + psize);
+    for (size_t i = start; i < end; ++i) page.items.push_back(all_candidates_[i]);
+    page.highlighted_index = page.items.empty() ? 0 : std::min(highlighted_in_page_, page.items.size() - 1);
+    page.has_prev_page = page_index_ > 0;
+    page.has_next_page = end < all_candidates_.size();
+    resp.candidates = std::move(page);
+    return resp;
+}
+
+EngineResponse FlowEngine::finalize_commit(
+    const std::string& text,
+    const std::string& learn_pinyin,
+    const std::string& learn_word,
+    bool apply_spacing
+) {
+    std::string final_text = text;
+    if (apply_spacing && config_.auto_space) {
+        final_text = extensions_.apply_auto_space(surrounding_before_, final_text);
+    }
+
+    if (!learn_pinyin.empty() && !learn_word.empty()) {
+        user_db_.record_commit(learn_pinyin, learn_word);
+        // Train cross-commit personal bigram!
+        if (!last_committed_word_.empty()) {
+            user_db_.record_bigram(last_committed_word_, learn_word);
+        }
+        last_committed_word_ = learn_word;
+        if (decoder_) decoder_->invalidate_cache();
+    } else if (!text.empty()) {
+        last_committed_word_ = text;
+    }
+
+    // Save undo snapshot (within 6s user can undo commit back to composing buffer)
+    last_commit_text_ = final_text;
+    last_commit_char_count_ = count_utf8_chars(final_text);
+    last_raw_buffer_ = raw_buffer_;
+    last_commit_ts_ms_ = now_epoch_ms();
+
+    surrounding_before_ += final_text;
+    if (surrounding_before_.size() > 64) {
+        surrounding_before_ = surrounding_before_.substr(surrounding_before_.size() - 64);
+    }
+
+    clear_session();
+
+    EngineResponse resp;
+    resp.consumed = true;
+    resp.composing = false;
+    resp.chinese_mode = config_.chinese_mode;
+    resp.commit_text = final_text;
+    return resp;
+}
+
+EngineResponse FlowEngine::handle_undo_commit() {
+    int64_t elapsed = now_epoch_ms() - last_commit_ts_ms_;
+    if (last_commit_char_count_ == 0 || last_raw_buffer_.empty() || elapsed > 6000) {
+        EngineResponse r;
+        r.consumed = false;
+        r.chinese_mode = config_.chinese_mode;
+        return r;
+    }
+
+    uint32_t del_count = last_commit_char_count_;
+    std::string restore_raw = last_raw_buffer_;
+    last_commit_char_count_ = 0;
+    last_raw_buffer_.clear();
+    last_commit_text_.clear();
+
+    raw_buffer_ = std::move(restore_raw);
+    raw_caret_pos_ = raw_buffer_.size();
+    recompute_candidates();
+
+    EngineResponse resp = build_composing_response(true);
+    resp.delete_backward = del_count;
+    resp.aux_hint = "已撤销上屏";
+    return resp;
+}
+
+EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
+    const size_t psize = effective_page_size();
+    size_t global_idx = page_index_ * psize + index_in_page;
+    if (global_idx >= all_candidates_.size()) {
+        return build_composing_response(true);
+    }
+
+    const CandidateItem chosen = all_candidates_[global_idx];
+    size_t consumed = chosen.consumed_chars == 0 ? raw_buffer_.size() : std::min(chosen.consumed_chars, raw_buffer_.size());
+
+    std::string next_prefix_text = committed_prefix_text_ + chosen.commit_text;
+    std::string next_prefix_py = committed_prefix_pinyin_;
+    if (!chosen.pinyin_key.empty()) {
+        if (!next_prefix_py.empty()) next_prefix_py.push_back(' ');
+        next_prefix_py += chosen.pinyin_key;
+    }
+
+    bool learnable = (chosen.source != CandidateSource::Snippet &&
+                      chosen.source != CandidateSource::Emoji &&
+                      chosen.source != CandidateSource::ExtensionV &&
+                      chosen.source != CandidateSource::ExtensionU &&
+                      chosen.source != CandidateSource::English &&
+                      chosen.source != CandidateSource::Clipboard &&
+                      chosen.source != CandidateSource::Raw);
+
+    if (learnable && !chosen.pinyin_key.empty()) {
+        user_db_.record_commit(chosen.pinyin_key, chosen.commit_text);
+        if (!last_segment_word_.empty()) {
+            user_db_.record_bigram(last_segment_word_, chosen.commit_text);
+        }
+    }
+
+    if (consumed >= raw_buffer_.size()) {
+        bool apply_space = (chosen.source != CandidateSource::Clipboard);
+        return finalize_commit(
+            next_prefix_text,
+            learnable ? next_prefix_py : "",
+            learnable ? next_prefix_text : "",
+            apply_space
+        );
+    }
+
+    committed_prefix_text_ = std::move(next_prefix_text);
+    committed_prefix_pinyin_ = std::move(next_prefix_py);
+    last_segment_word_ = chosen.commit_text;
+    raw_buffer_.erase(0, consumed);
+    while (!raw_buffer_.empty() && raw_buffer_[0] == '\'') raw_buffer_.erase(0, 1);
+    raw_caret_pos_ = raw_buffer_.size();
+
+    recompute_candidates();
+    return build_composing_response(true);
+}
+
+EngineResponse FlowEngine::handle_bracket_select(bool select_first_char) {
+    const size_t psize = effective_page_size();
+    size_t global_idx = page_index_ * psize + highlighted_in_page_;
+    if (global_idx >= all_candidates_.size()) return build_composing_response(true);
+    const std::string& word = all_candidates_[global_idx].commit_text;
+    std::string picked = select_first_char ? first_utf8_char(word) : last_utf8_char(word);
+    if (picked.empty()) return build_composing_response(true);
+    return finalize_commit(committed_prefix_text_ + picked, "", "", true);
+}
+
+EngineResponse FlowEngine::page_delta(int32_t delta) {
+    if (all_candidates_.empty()) return build_composing_response(true);
+    const size_t psize = effective_page_size();
+    size_t total_pages = (all_candidates_.size() + psize - 1) / psize;
+    int64_t next_p = static_cast<int64_t>(page_index_) + delta;
+    if (next_p < 0) next_p = 0;
+    if (next_p >= static_cast<int64_t>(total_pages)) next_p = static_cast<int64_t>(total_pages - 1);
+    page_index_ = static_cast<size_t>(next_p);
+    highlighted_in_page_ = 0;
+    return build_composing_response(true);
+}
+
+EngineResponse FlowEngine::toggle_expand_grid() {
+    if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
+        return build_composing_response(false);
+    }
+    grid_expanded_ = !grid_expanded_;
+    page_index_ = 0;
+    highlighted_in_page_ = 0;
+    return build_composing_response(true);
+}
+
+EngineResponse FlowEngine::commit_raw() {
+    if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
+        EngineResponse r;
+        r.consumed = false;
+        r.chinese_mode = config_.chinese_mode;
+        return r;
+    }
+    return finalize_commit(committed_prefix_text_ + raw_buffer_, "", "", false);
+}
+
+EngineResponse FlowEngine::reset() {
+    clear_session();
+    EngineResponse r;
+    r.consumed = false;
+    r.composing = false;
+    r.chinese_mode = config_.chinese_mode;
+    return r;
+}
+
+EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
+    if (ev.code == KeyCode::ShiftToggle) {
+        EngineResponse resp;
+        if (!raw_buffer_.empty()) resp = commit_raw();
+        set_chinese_mode(!config_.chinese_mode, true);
+        resp.consumed = true;
+        resp.chinese_mode = config_.chinese_mode;
+        resp.mode_badge = config_.chinese_mode ? "中" : "EN";
+        return resp;
+    }
+
+    const bool composing = !raw_buffer_.empty() || !committed_prefix_text_.empty();
+
+    // Undo commit (when not currently composing)
+    if (ev.code == KeyCode::UndoCommit && !composing) {
+        return handle_undo_commit();
+    }
+
+    if (ev.code == KeyCode::ToggleExpandGrid && composing) {
+        return toggle_expand_grid();
+    }
+
+    if ((ev.modifiers & MOD_META) != 0) {
+        EngineResponse r;
+        r.consumed = false;
+        r.chinese_mode = config_.chinese_mode;
+        return r;
+    }
+
+    if (!config_.chinese_mode && !composing) {
+        if (ev.code == KeyCode::Char && !ev.text.empty()) {
+            surrounding_before_ += ev.text;
+            if (surrounding_before_.size() > 64) {
+                surrounding_before_ = surrounding_before_.substr(surrounding_before_.size() - 64);
+            }
+        }
+        EngineResponse r;
+        r.consumed = false;
+        r.chinese_mode = false;
+        return r;
+    }
+
+    // Active composing controls
+    if (composing) {
+        if ((ev.code == KeyCode::Backspace || ev.code == KeyCode::Delete) &&
+            ((ev.modifiers & MOD_CTRL) != 0 || (ev.modifiers & MOD_ALT) != 0)) {
+            delete_candidate(highlighted_in_page_);
+            return build_composing_response(true);
+        }
+
+        // In-preedit caret movement (Option+Left/Right or CaretLeft/CaretRight or Home/End)
+        if (ev.code == KeyCode::CaretLeft || (ev.code == KeyCode::Left && (ev.modifiers & MOD_ALT) != 0)) {
+            if (raw_caret_pos_ > 0) --raw_caret_pos_;
+            return build_composing_response(true);
+        }
+        if (ev.code == KeyCode::CaretRight || (ev.code == KeyCode::Right && (ev.modifiers & MOD_ALT) != 0)) {
+            if (raw_caret_pos_ < raw_buffer_.size()) ++raw_caret_pos_;
+            return build_composing_response(true);
+        }
+        if (ev.code == KeyCode::Home) {
+            raw_caret_pos_ = 0;
+            return build_composing_response(true);
+        }
+        if (ev.code == KeyCode::End) {
+            raw_caret_pos_ = raw_buffer_.size();
+            return build_composing_response(true);
+        }
+
+        // Option+Down toggles 5x5 multi-row candidate grid
+        if (ev.code == KeyCode::Down && (ev.modifiers & MOD_ALT) != 0) {
+            return toggle_expand_grid();
+        }
+
+        const size_t psize = effective_page_size();
+        const size_t start = page_index_ * psize;
+        const size_t in_page = std::min<size_t>(psize, all_candidates_.size() > start ? all_candidates_.size() - start : 0);
+
+        switch (ev.code) {
+            case KeyCode::Backspace:
+                if (raw_caret_pos_ > 0 && raw_caret_pos_ <= raw_buffer_.size()) {
+                    raw_buffer_.erase(raw_caret_pos_ - 1, 1);
+                    --raw_caret_pos_;
+                    if (raw_buffer_.empty() && committed_prefix_text_.empty()) return reset();
+                    recompute_candidates();
+                    return build_composing_response(true);
+                } else if (!committed_prefix_text_.empty()) {
+                    committed_prefix_text_.clear();
+                    committed_prefix_pinyin_.clear();
+                    last_segment_word_.clear();
+                    if (raw_buffer_.empty()) return reset();
+                    recompute_candidates();
+                    return build_composing_response(true);
+                }
+                break;
+
+            case KeyCode::Delete:
+                if (raw_caret_pos_ < raw_buffer_.size()) {
+                    raw_buffer_.erase(raw_caret_pos_, 1);
+                    if (raw_buffer_.empty() && committed_prefix_text_.empty()) return reset();
+                    recompute_candidates();
+                    return build_composing_response(true);
+                }
+                break;
+
+            case KeyCode::Escape:
+                clear_session();
+                {
+                    EngineResponse r;
+                    r.consumed = true;
+                    r.composing = false;
+                    r.chinese_mode = config_.chinese_mode;
+                    return r;
+                }
+
+            case KeyCode::Enter:
+                return commit_raw();
+
+            case KeyCode::Space:
+                if (!all_candidates_.empty()) return select_candidate(highlighted_in_page_);
+                return commit_raw();
+
+            case KeyCode::Left:
+                if (highlighted_in_page_ > 0) --highlighted_in_page_;
+                else if (page_index_ > 0) { --page_index_; highlighted_in_page_ = psize - 1; }
+                return build_composing_response(true);
+
+            case KeyCode::Up:
+                if (grid_expanded_) {
+                    if (highlighted_in_page_ >= 5) highlighted_in_page_ -= 5;
+                    else if (page_index_ > 0) { --page_index_; highlighted_in_page_ = psize - 1; }
+                } else {
+                    if (highlighted_in_page_ > 0) --highlighted_in_page_;
+                    else if (page_index_ > 0) { --page_index_; highlighted_in_page_ = psize - 1; }
+                }
+                return build_composing_response(true);
+
+            case KeyCode::Right:
+            case KeyCode::Tab:
+                if (highlighted_in_page_ + 1 < in_page) ++highlighted_in_page_;
+                else if (start + psize < all_candidates_.size()) { ++page_index_; highlighted_in_page_ = 0; }
+                return build_composing_response(true);
+
+            case KeyCode::Down:
+                if (grid_expanded_) {
+                    if (highlighted_in_page_ + 5 < in_page) highlighted_in_page_ += 5;
+                    else if (start + psize < all_candidates_.size()) { ++page_index_; highlighted_in_page_ = 0; }
+                } else {
+                    if (highlighted_in_page_ + 1 < in_page) ++highlighted_in_page_;
+                    else if (start + psize < all_candidates_.size()) { ++page_index_; highlighted_in_page_ = 0; }
+                }
+                return build_composing_response(true);
+
+            case KeyCode::PageUp:
+                return page_delta(-1);
+
+            case KeyCode::PageDown:
+                return page_delta(1);
+
+            default:
+                break;
+        }
+    }
+
+    // Printable character handling
+    if (ev.code == KeyCode::Char && ev.text.size() == 1) {
+        char ch = ev.text[0];
+
+        bool in_v_mode = composing && config_.schema == InputSchema::FullPinyin && !raw_buffer_.empty() && raw_buffer_[0] == 'v';
+        if (in_v_mode) {
+            if (std::isalnum(static_cast<unsigned char>(ch)) ||
+                ch == '+' || ch == '-' || ch == '*' || ch == '/' ||
+                ch == '(' || ch == ')' || ch == '.' || ch == '^' || ch == '%') {
+                raw_buffer_.insert(raw_caret_pos_, 1, ch);
+                ++raw_caret_pos_;
+                recompute_candidates();
+                return build_composing_response(true);
+            }
+        }
+
+        if (composing && ch >= '1' && ch <= '9') {
+            size_t idx = static_cast<size_t>(ch - '1');
+            if (idx < effective_page_size()) return select_candidate(idx);
+        }
+
+        if (composing && (ch == '-' || ch == '=')) {
+            return page_delta(ch == '-' ? -1 : 1);
+        }
+
+        if (composing && config_.bracket_select && (ch == '[' || ch == ']')) {
+            return handle_bracket_select(ch == '[');
+        }
+
+        bool is_dp_semi = (ch == ';' && (config_.schema == InputSchema::DoublePinyinMicrosoft || config_.schema == InputSchema::DoublePinyinSogou));
+        if (std::isalpha(static_cast<unsigned char>(ch)) || (composing && ch == '\'') || (composing && is_dp_semi)) {
+            if (raw_caret_pos_ > raw_buffer_.size()) raw_caret_pos_ = raw_buffer_.size();
+            raw_buffer_.insert(raw_caret_pos_, 1, ch);
+            ++raw_caret_pos_;
+            recompute_candidates();
+            return build_composing_response(true);
+        }
+
+        if (composing && std::ispunct(static_cast<unsigned char>(ch))) {
+            std::string committed;
+            if (!all_candidates_.empty()) {
+                committed = select_candidate(highlighted_in_page_).commit_text.value_or("");
+            } else {
+                committed = commit_raw().commit_text.value_or("");
+            }
+            auto mapped = extensions_.map_punctuation(
+                ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
+                double_quote_open_, single_quote_open_
+            );
+            EngineResponse resp;
+            resp.consumed = true;
+            resp.composing = false;
+            resp.chinese_mode = config_.chinese_mode;
+            resp.commit_text = committed + mapped.value_or(std::string(1, ch));
+            return resp;
+        }
+
+        if (!composing && std::ispunct(static_cast<unsigned char>(ch))) {
+            auto mapped = extensions_.map_punctuation(
+                ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
+                double_quote_open_, single_quote_open_
+            );
+            if (mapped.has_value()) {
+                surrounding_before_ += *mapped;
+                last_committed_word_.clear();
+                EngineResponse resp;
+                resp.consumed = true;
+                resp.composing = false;
+                resp.chinese_mode = config_.chinese_mode;
+                resp.commit_text = *mapped;
+                return resp;
+            }
+        }
+    }
+
+    EngineResponse r;
+    r.consumed = false;
+    r.chinese_mode = config_.chinese_mode;
+    return r;
+}
+
+// ---------- Lexicon, Personal Dict, Snippets, Sync ----------
+
+ImportResult FlowEngine::import_lexicon(const std::string& source_path, const std::string& pack_name, bool as_pack) {
+    ImportResult res;
+    std::vector<std::shared_ptr<BinaryDictionary>> dicts;
+    auto sys_dict = std::make_shared<BinaryDictionary>();
+    sys_dict->load(data_dir_ + "/base.fdict", true);
+    dicts.push_back(sys_dict);
+    PinyinAnnotator annotator(dicts);
+
+    std::vector<RawDictEntry> entries;
+    std::string err;
+    if (!LexiconImporter::parse_file(source_path, annotator, entries, res.auto_annotated_count, res.skipped_count, err)) {
+        res.success = false;
+        res.error_message = err;
+        return res;
+    }
+
+    res.imported_count = entries.size();
+    if (as_pack) {
+        auto ts = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch()).count();
+        std::string safe_name = pack_name.empty() ? fs::path(source_path).stem().string() : pack_name;
+        std::string pack_id = "pack_" + std::to_string(ts);
+        std::string out_file = packs_dir_ + "/" + pack_id + ".fpack";
+
+        if (!BinaryDictionary::compile_to_file(out_file, entries, {})) {
+            res.success = false;
+            res.error_message = "编译词库包失败: " + out_file;
+            return res;
+        }
+        if (!lexicon_.load_pack(pack_id, safe_name, out_file, true)) {
+            res.success = false;
+            res.error_message = "热加载词库包失败";
+            return res;
+        }
+        user_db_.save_pack_state(PackInfo{pack_id, safe_name, out_file, entries.size(), true, false});
+        res.output_path = out_file;
+        res.success = true;
+    } else {
+        for (const auto& e : entries) user_db_.add_user_word(e.pinyin, e.word, false);
+        user_db_.flush();
+        res.success = true;
+    }
+    if (decoder_) decoder_->invalidate_cache();
+    return res;
+}
+
+bool FlowEngine::add_user_word(const std::string& word, const std::string& pinyin_optional) {
+    if (word.empty()) return false;
+    std::string py = PinyinProcessor::normalize_pinyin(pinyin_optional);
+    if (py.empty()) py = lexicon_.annotate_pinyin(word);
+    if (py.empty()) return false;
+    if (decoder_) decoder_->invalidate_cache();
+    return user_db_.add_user_word(py, word, true);
+}
+
+bool FlowEngine::set_user_word_pinned(const std::string& pinyin, const std::string& word, bool pinned) {
+    if (decoder_) decoder_->invalidate_cache();
+    return user_db_.set_user_word_pinned(pinyin, word, pinned);
+}
+
+bool FlowEngine::delete_user_word(const std::string& pinyin, const std::string& word) {
+    if (decoder_) decoder_->invalidate_cache();
+    return user_db_.delete_user_word(pinyin, word);
+}
+
+bool FlowEngine::delete_candidate(size_t index_in_page) {
+    const size_t psize = effective_page_size();
+    size_t global_idx = page_index_ * psize + index_in_page;
+    if (global_idx >= all_candidates_.size()) return false;
+    const auto& c = all_candidates_[global_idx];
+    if (c.pinyin_key.empty() || c.text.empty()) return false;
+    user_db_.block_word(c.pinyin_key, c.text);
+    if (decoder_) decoder_->invalidate_cache();
+    recompute_candidates();
+    return true;
+}
+
+bool FlowEngine::pin_candidate(size_t index_in_page) {
+    const size_t psize = effective_page_size();
+    size_t global_idx = page_index_ * psize + index_in_page;
+    if (global_idx >= all_candidates_.size()) return false;
+    const auto& c = all_candidates_[global_idx];
+    if (c.pinyin_key.empty() || c.text.empty()) return false;
+    user_db_.add_user_word(c.pinyin_key, c.text, true);
+    if (decoder_) decoder_->invalidate_cache();
+    recompute_candidates();
+    return true;
+}
+
+bool FlowEngine::unblock_word(const std::string& pinyin, const std::string& word) {
+    if (decoder_) decoder_->invalidate_cache();
+    return user_db_.unblock_word(pinyin, word);
+}
+
+std::vector<UserWordEntry> FlowEngine::search_user_words(const std::string& query, size_t limit) const {
+    return user_db_.search_user_words(query, limit);
+}
+
+std::vector<BlockedWordEntry> FlowEngine::list_blocked_words() const {
+    return user_db_.list_blocked_words();
+}
+
+std::string FlowEngine::export_user_backup_json() const {
+    return user_db_.export_backup_json();
+}
+
+bool FlowEngine::set_pack_enabled(const std::string& pack_id, bool enabled) {
+    if (!lexicon_.set_pack_enabled(pack_id, enabled)) return false;
+    for (const auto& p : lexicon_.list_packs()) {
+        if (p.id == pack_id) { user_db_.save_pack_state(p); break; }
+    }
+    if (decoder_) decoder_->invalidate_cache();
+    return true;
+}
+
+bool FlowEngine::remove_pack(const std::string& pack_id) {
+    std::string path_to_del;
+    for (const auto& p : lexicon_.list_packs()) {
+        if (p.id == pack_id && !p.is_system) path_to_del = p.path;
+    }
+    if (!lexicon_.remove_pack(pack_id)) return false;
+    user_db_.delete_pack_state(pack_id);
+    if (!path_to_del.empty()) { std::error_code ec; fs::remove(path_to_del, ec); }
+    if (decoder_) decoder_->invalidate_cache();
+    return true;
+}
+
+std::vector<PackInfo> FlowEngine::list_packs() const { return lexicon_.list_packs(); }
+bool FlowEngine::upsert_snippet(const SnippetItem& item) { return user_db_.upsert_snippet(item); }
+bool FlowEngine::delete_snippet(const std::string& code, const std::string& expansion) { return user_db_.delete_snippet(code, expansion); }
+std::vector<SnippetItem> FlowEngine::list_snippets() const { return user_db_.list_snippets(); }
+std::vector<std::pair<std::string, bool>> FlowEngine::list_app_modes() const { return user_db_.list_app_modes(); }
+void FlowEngine::set_app_mode_rule(const std::string& bundle_id, bool chinese_mode) { user_db_.set_app_chinese_mode(bundle_id, chinese_mode); }
+void FlowEngine::delete_app_mode_rule(const std::string& bundle_id) { user_db_.delete_app_chinese_mode(bundle_id); }
+
+void FlowEngine::get_lm_stats(uint64_t& entries, uint64_t& unigrams, uint64_t& bigrams, uint64_t& trigrams, uint64_t& english) const {
+    lexicon_.get_lm_stats(entries, unigrams, bigrams, trigrams, english);
+}
+
+SyncReport FlowEngine::sync_with_directory(const std::string& sync_dir) {
+    auto rep = CrdtSyncEngine::sync_with_directory(user_db_, sync_dir);
+    if (decoder_) decoder_->invalidate_cache();
+    return rep;
+}
+
+void FlowEngine::reload_from_disk() {
+    load_config_file();
+    user_db_.reload_from_disk();
+    std::error_code ec;
+    for (const auto& p : lexicon_.list_packs()) {
+        if (!p.is_system) lexicon_.remove_pack(p.id);
+    }
+    for (const auto& pack : user_db_.load_saved_packs()) {
+        if (fs::exists(pack.path, ec)) lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
+    }
+    if (decoder_) decoder_->invalidate_cache();
+}
+
+void FlowEngine::flush() { user_db_.flush(); }
+
+void FlowEngine::load_config_file() {
+    std::ifstream ifs(user_dir_ + "/config.ini");
+    if (!ifs.is_open()) return;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        std::string v = line.substr(eq + 1);
+        try {
+            if (k == "schema") config_.schema = static_cast<InputSchema>(std::stoul(v));
+            else if (k == "fuzzy_flags") config_.fuzzy_flags = static_cast<uint32_t>(std::stoul(v));
+            else if (k == "page_size") config_.page_size = static_cast<uint32_t>(std::stoul(v));
+            else if (k == "chinese_mode") config_.chinese_mode = (v == "1");
+            else if (k == "auto_space") config_.auto_space = (v == "1");
+            else if (k == "smart_punctuation") config_.smart_punctuation = (v == "1");
+            else if (k == "auto_pair_quotes") config_.auto_pair_quotes = (v == "1");
+            else if (k == "english_mixed") config_.english_mixed = (v == "1");
+            else if (k == "emoji_suggestions") config_.emoji_suggestions = (v == "1");
+            else if (k == "typo_correction") config_.typo_correction = (v == "1");
+            else if (k == "bracket_select") config_.bracket_select = (v == "1");
+            else if (k == "shift_mode") config_.shift_mode = static_cast<uint32_t>(std::stoul(v));
+            else if (k == "clipboard_enabled") config_.clipboard_enabled = (v == "1");
+            else if (k == "reranker_enabled") config_.reranker_enabled = (v == "1");
+        } catch (...) {}
+    }
+}
+
+void FlowEngine::save_config_file() const {
+    if (user_dir_.empty()) return;
+    std::ofstream ofs(user_dir_ + "/config.ini", std::ios::trunc);
+    if (!ofs.is_open()) return;
+    ofs << "schema=" << static_cast<uint32_t>(config_.schema) << "\n"
+        << "fuzzy_flags=" << config_.fuzzy_flags << "\n"
+        << "page_size=" << config_.page_size << "\n"
+        << "chinese_mode=" << (config_.chinese_mode ? 1 : 0) << "\n"
+        << "auto_space=" << (config_.auto_space ? 1 : 0) << "\n"
+        << "smart_punctuation=" << (config_.smart_punctuation ? 1 : 0) << "\n"
+        << "auto_pair_quotes=" << (config_.auto_pair_quotes ? 1 : 0) << "\n"
+        << "english_mixed=" << (config_.english_mixed ? 1 : 0) << "\n"
+        << "emoji_suggestions=" << (config_.emoji_suggestions ? 1 : 0) << "\n"
+        << "typo_correction=" << (config_.typo_correction ? 1 : 0) << "\n"
+        << "bracket_select=" << (config_.bracket_select ? 1 : 0) << "\n"
+        << "shift_mode=" << config_.shift_mode << "\n"
+        << "clipboard_enabled=" << (config_.clipboard_enabled ? 1 : 0) << "\n"
+        << "reranker_enabled=" << (config_.reranker_enabled ? 1 : 0) << "\n";
+}
+
+} // namespace flowime

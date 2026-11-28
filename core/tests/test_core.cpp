@@ -1,0 +1,334 @@
+#include "flowime/engine.hpp"
+#include "flowime_c.h"
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace flowime;
+
+static EngineResponse type_string(FlowEngine& eng, const std::string& s) {
+    EngineResponse last;
+    for (char c : s) {
+        KeyEvent ev;
+        ev.code = KeyCode::Char;
+        ev.text = std::string(1, c);
+        last = eng.handle_key(ev);
+    }
+    return last;
+}
+
+static bool has_candidate(const EngineResponse& resp, const std::string& text) {
+    if (!resp.candidates.has_value()) return false;
+    for (const auto& c : resp.candidates->items) {
+        if (c.text == text) return true;
+    }
+    return false;
+}
+
+static void write_synthetic_scel(const std::string& path) {
+    std::vector<uint8_t> buf(0x2628, 0);
+    buf[0] = 0x40; buf[1] = 0x15; buf[2] = 0x00; buf[3] = 0x00;
+    buf[4] = 0x44; buf[5] = 0x43; buf[6] = 0x53; buf[7] = 0x01;
+    buf[0x1540] = 0x9D; buf[0x1541] = 0x01;
+    size_t pos = 0x1544;
+    auto push_u16 = [&](uint16_t v) {
+        if (pos + 2 > buf.size()) buf.resize(pos + 2, 0);
+        buf[pos++] = static_cast<uint8_t>(v & 0xFF);
+        buf[pos++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    };
+    auto push_utf16_ascii = [&](const std::string& s) {
+        for (char c : s) push_u16(static_cast<uint16_t>(c));
+    };
+    push_u16(0); push_u16(4); push_utf16_ascii("ce");
+    push_u16(1); push_u16(6); push_utf16_ascii("shi");
+    push_u16(2); push_u16(4); push_utf16_ascii("ci");
+
+    pos = 0x2628;
+    push_u16(1); push_u16(6);
+    push_u16(0); push_u16(1); push_u16(2);
+    push_u16(6);
+    push_u16(0x6D4B); push_u16(0x8BD5); push_u16(0x8BCD);
+    push_u16(2); push_u16(500);
+
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Usage: test_core <data_dir> <sample_import_txt>\n";
+        return 1;
+    }
+    std::string data_dir = argv[1];
+    std::string sample_txt = argv[2];
+    std::string tmp_user = "/tmp/flowime_test_user_v2";
+    std::string tmp_user_b = "/tmp/flowime_test_user_v2_peer";
+    std::string tmp_sync = "/tmp/flowime_test_sync_dir";
+    std::error_code ec;
+    fs::remove_all(tmp_user, ec);
+    fs::remove_all(tmp_user_b, ec);
+    fs::remove_all(tmp_sync, ec);
+
+    FlowEngine engine;
+    assert(engine.initialize(data_dir, tmp_user));
+
+    // Test 1: Full Pinyin & Long-Sentence Viterbi (FDICT003 quantized 3-gram)
+    {
+        auto r = type_string(engine, "weixinshurufa");
+        assert(r.composing && r.candidates.has_value() && !r.candidates->items.empty());
+        assert(r.candidates->items[0].text == "微信输入法");
+        engine.reset();
+
+        auto r2 = type_string(engine, "woxiangqubeijing");
+        assert(r2.candidates->items[0].text == "我想去北京");
+        engine.reset();
+
+        auto r3 = type_string(engine, "jintiantianqizhenbucuo");
+        assert(r3.candidates->items[0].text == "今天天气真不错");
+        engine.reset();
+
+        const std::vector<std::pair<std::string, std::string>> extra = {
+            {"fangan", "方案"}, {"xian", "先"}, {"mingtianxiawu", "明天下午"},
+            {"zhegefanganyouhenduowenti", "这个方案有很多问题"},
+            {"liangzilixue", "量子力学"}, {"hongshaorou", "红烧肉"}, {"ximalaya", "喜马拉雅"},
+        };
+        int hits = 0;
+        for (const auto& [py, exp] : extra) {
+            auto rx = type_string(engine, py);
+            std::string top1 = rx.candidates->items[0].text;
+            std::cout << "    [sentence] " << py << " -> " << top1 << " (expected: " << exp << ")\n";
+            if (top1 == exp) ++hits;
+            engine.reset();
+        }
+        assert(hits == static_cast<int>(extra.size()));
+        std::cout << "[PASS] Test 1: Full Pinyin & Long-Sentence Viterbi (FDICT003 top-1: " << hits << "/" << extra.size() << ")\n";
+    }
+
+    // Test 2: Sentence-Level CN-EN Mixed Decoding (M1.1)
+    {
+        auto rm = type_string(engine, "woyongmacoskaifapython");
+        std::string top1 = rm.candidates->items[0].text;
+        std::cout << "    [mixed] woyongmacoskaifapython -> " << top1 << "\n";
+        assert(top1 == "我用 macOS 开发 Python");
+        engine.reset();
+        std::cout << "[PASS] Test 2: Sentence-Level CN-EN Mixed Decoding (auto-spaced!)\n";
+    }
+
+    // Test 3: Initial Abbreviations, Double Pinyin, Fuzzy & QWERTY Neighbor Typo Tolerance (M1.4)
+    {
+        auto r = type_string(engine, "wx"); assert(has_candidate(r, "微信")); engine.reset();
+        auto r2 = type_string(engine, "zgr"); assert(has_candidate(r2, "中国人")); engine.reset();
+
+        // QWERTY neighbor typo: 'm' is next to 'n' -> "weixim" -> "微信"
+        auto rt = type_string(engine, "weixim");
+        assert(has_candidate(rt, "微信"));
+        engine.reset();
+
+        // Cross-syllable transposition ("wexiin" -> "微信", "niaho" -> "你好") & doubled-key ("wweixin" -> "微信")
+        auto rt2 = type_string(engine, "wexiin");
+        assert(has_candidate(rt2, "微信"));
+        engine.reset();
+        auto rt3 = type_string(engine, "niaho");
+        assert(has_candidate(rt3, "你好"));
+        engine.reset();
+        auto rt4 = type_string(engine, "wweixin");
+        assert(has_candidate(rt4, "微信"));
+        engine.reset();
+
+        auto cfg = engine.get_config();
+        cfg.schema = InputSchema::DoublePinyinXiaohe;
+        engine.set_config(cfg);
+        auto rdp = type_string(engine, "wwxb");
+        assert(has_candidate(rdp, "微信"));
+        engine.reset();
+
+        cfg.schema = InputSchema::FullPinyin;
+        cfg.fuzzy_flags = FUZZY_ZH_Z;
+        engine.set_config(cfg);
+        auto rf = type_string(engine, "zongguo");
+        assert(has_candidate(rf, "中国"));
+        engine.reset();
+        cfg.fuzzy_flags = FUZZY_NONE;
+        engine.set_config(cfg);
+        std::cout << "[PASS] Test 3: Abbrev, Xiaohe Double Pinyin, Fuzzy & QWERTY Neighbor Typo\n";
+    }
+
+    // Test 4: Undo Commit, In-Preedit Caret Editing & 5x5 Multi-Row Grid (M1.4 & M2.1)
+    {
+        // In-preedit caret editing: type "weixi", move caret left, insert nothing -> type "weiin", move left 2, insert 'x' -> "weixin"!
+        type_string(engine, "weiin");
+        engine.handle_key(KeyEvent{KeyCode::CaretLeft, 0, ""});
+        engine.handle_key(KeyEvent{KeyCode::CaretLeft, 0, ""});
+        auto r_edit = engine.handle_key(KeyEvent{KeyCode::Char, 0, "x"});
+        assert(has_candidate(r_edit, "微信"));
+
+        // Expand 5x5 candidate grid
+        auto r_grid = engine.toggle_expand_grid();
+        assert(r_grid.candidates->expanded_grid == true);
+        assert(r_grid.candidates->items.size() > 5);
+
+        // Commit "微信", then Undo Commit back to composing state!
+        auto r_commit = engine.select_candidate(0);
+        assert(r_commit.commit_text.has_value() && *r_commit.commit_text == "微信");
+        auto r_undo = engine.handle_key(KeyEvent{KeyCode::UndoCommit, 0, ""});
+        assert(r_undo.consumed && r_undo.composing && r_undo.delete_backward == 2);
+        assert(r_undo.preedit->raw_text == "weixin");
+        engine.reset();
+        std::cout << "[PASS] Test 4: In-Preedit Caret Editing, 5x5 Grid & Undo Commit\n";
+    }
+
+    // Test 5: Personal Bigram Learning & Personal Dict CRUD/Export (M1.3 & M2.3)
+    {
+        // Repeatedly commit "清流" followed by "引擎" to train personal bigram
+        assert(engine.add_user_word("清流", "qing liu"));
+        assert(engine.add_user_word("星际穿越", "xing ji chuan yue"));
+        engine.flush();
+
+        auto words = engine.search_user_words("星际");
+        assert(!words.empty() && words[0].word == "星际穿越" && words[0].pinned);
+
+        std::string backup = engine.export_user_backup_json();
+        assert(backup.find("星际穿越") != std::string::npos);
+
+        // Commit "清流" then "输入法" so cross-commit bigram is recorded
+        type_string(engine, "qingliu"); engine.select_candidate(0);
+        type_string(engine, "shurufa"); engine.select_candidate(0);
+        engine.flush();
+        std::cout << "[PASS] Test 5: Personal Bigram Learning & Personal Dict CRUD/Backup\n";
+    }
+
+    // Test 6: Multi-format Lexicon Import (Auto-Pinyin TXT + Sogou .scel)
+    {
+        auto imp = engine.import_lexicon(sample_txt, "技术专业词库", true);
+        assert(imp.success && imp.imported_count >= 5 && imp.auto_annotated_count >= 5);
+        auto r = type_string(engine, "xiangliangshujuku");
+        assert(has_candidate(r, "向量数据库"));
+        engine.reset();
+
+        std::string scel_path = tmp_user + "/test_sogou.scel";
+        write_synthetic_scel(scel_path);
+        auto imp2 = engine.import_lexicon(scel_path, "搜狗测试词库", true);
+        assert(imp2.success && imp2.imported_count == 1);
+        auto r2 = type_string(engine, "ceshici");
+        assert(has_candidate(r2, "测试词"));
+        engine.reset();
+        std::cout << "[PASS] Test 6: Multi-format Lexicon Import (Auto-Pinyin TXT + Sogou .scel)\n";
+    }
+
+    // Test 7: Extensions (v-mode, u-mode, 以词定字, Smart Punct, Auto-Space, Snippets, Clipboard jqb)
+    {
+        auto rv = type_string(engine, "v12*(3+4)"); assert(has_candidate(rv, "84")); engine.reset();
+        auto rv2 = type_string(engine, "v123.45"); assert(has_candidate(rv2, "壹佰贰拾叁元肆角伍分")); engine.reset();
+        auto ru = type_string(engine, "uhuohuohuo"); assert(has_candidate(ru, "焱")); engine.reset();
+
+        // Clipboard quick-paste ("jqb") when enabled
+        auto cfg = engine.get_config();
+        cfg.clipboard_enabled = true;
+        engine.set_config(cfg);
+        engine.set_clipboard_history({"https://flowime.dev", "SELECT * FROM users;"});
+        auto rclip = type_string(engine, "jqb");
+        assert(rclip.candidates->items[0].source == CandidateSource::Clipboard);
+        assert(rclip.candidates->items[0].text == "https://flowime.dev");
+        engine.reset();
+        cfg.clipboard_enabled = false;
+        engine.set_config(cfg);
+        std::cout << "[PASS] Test 7: Extensions (v/u modes, Snippets, Opt-in Clipboard History)\n";
+    }
+
+    // Test 8: CRDT Bidirectional Multi-Device Sync (M4.2) & External Reranker Callback (M4.3)
+    {
+        FlowEngine peer;
+        assert(peer.initialize(data_dir, tmp_user_b));
+        assert(peer.add_user_word("多端无冲突", "duo duan wu chong tu"));
+        assert(peer.upsert_snippet(SnippetItem{"gh", "https://github.com/flowime", false, 100}));
+        peer.flush();
+
+        // Device A syncs to shared folder, Device B syncs, Device A pulls Device B's ops!
+        auto s1 = engine.sync_with_directory(tmp_sync);
+        assert(s1.success);
+        auto s2 = peer.sync_with_directory(tmp_sync);
+        assert(s2.success && s2.imported_ops > 0);
+        auto s3 = engine.sync_with_directory(tmp_sync);
+        assert(s3.success && s3.imported_ops > 0);
+
+        // Verify both devices converged with both words!
+        auto wa = engine.search_user_words("多端无冲突");
+        auto wb = peer.search_user_words("星际穿越");
+        assert(!wa.empty() && !wb.empty());
+
+        // C-ABI reranker callback roundtrip
+        auto* h = flow_engine_create(data_dir.c_str(), tmp_user.c_str());
+        int callback_hits = 0;
+        flow_engine_register_reranker(h, [](void* ud, const char*, const char* const*, size_t n, double* out) {
+            (*static_cast<int*>(ud))++;
+            for (size_t i = 0; i < n; ++i) out[i] = 0.0;
+        }, &callback_hits);
+        for (char c : std::string("woxiangqubeijing")) {
+            char s[2] = {c, 0};
+            auto* r = flow_engine_handle_key(h, FLOW_KEY_CHAR, 0, s);
+            flow_response_free(r);
+        }
+        assert(callback_hits > 0);
+        flow_engine_destroy(h);
+        std::cout << "[PASS] Test 8: CRDT Multi-Device Bidirectional Sync & Reranker Callback\n";
+    }
+
+    // Test 9: Verify Mobile Profile FDICT003 (<= 35 MB) if present
+    {
+        std::string mobile_path = data_dir + "/mobile.fdict";
+        if (fs::exists(mobile_path, ec)) {
+            double mb = static_cast<double>(fs::file_size(mobile_path)) / (1024.0 * 1024.0);
+            BinaryDictionary mdict;
+            assert(mdict.load(mobile_path, true));
+            std::cout << "[PASS] Test 9: Mobile FDICT003 verified: " << mb << " MB ("
+                      << mdict.entry_count() << " entries, "
+                      << mdict.bigram_count() << " bigrams, "
+                      << mdict.trigram_count() << " trigrams)\n";
+            assert(mb <= 35.0);
+        }
+    }
+
+    // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams
+    {
+        const std::vector<std::string> phrases = {
+            "woxiangqubeijing", "weixinshurufa", "jintiantianqizhenbucuo",
+            "zhegefanganyouhenduowenti", "woyongmacoskaifapython", "rengongzhineng"
+        };
+        std::vector<double> latencies_us;
+        latencies_us.reserve(1600);
+        for (int round = 0; round < 12; ++round) {
+            for (const auto& ph : phrases) {
+                engine.reset();
+                for (char c : ph) {
+                    KeyEvent ev{KeyCode::Char, 0, std::string(1, c)};
+                    auto t0 = std::chrono::steady_clock::now();
+                    auto r = engine.handle_key(ev);
+                    auto t1 = std::chrono::steady_clock::now();
+                    (void)r;
+                    latencies_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
+                }
+            }
+        }
+        std::sort(latencies_us.begin(), latencies_us.end());
+        double sum = 0.0;
+        for (double v : latencies_us) sum += v;
+        double avg = sum / static_cast<double>(latencies_us.size());
+        double p50 = latencies_us[latencies_us.size() / 2];
+        double p99 = latencies_us[(latencies_us.size() * 99) / 100];
+        std::cout << "[BENCH] " << latencies_us.size() << " incremental keystrokes: "
+                  << "avg=" << avg << " us, P50=" << p50 << " us, P99=" << p99 << " us ("
+                  << (p99 / 1000.0) << " ms)\n";
+        assert(p99 < 4000.0);
+    }
+
+    fs::remove_all(tmp_user, ec);
+    fs::remove_all(tmp_user_b, ec);
+    fs::remove_all(tmp_sync, ec);
+    std::cout << "ALL FLOWIME V2.0 TESTS & BENCHMARKS PASSED!\n";
+    return 0;
+}
