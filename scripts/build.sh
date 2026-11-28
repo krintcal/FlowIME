@@ -149,8 +149,12 @@ swiftc \
 
 cp "$ROOT_DIR/platforms/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$BASE_FDICT" "$APP_BUNDLE/Contents/Resources/base.fdict"
-mkdir -p "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
+mkdir -p "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj" \
+         "$APP_BUNDLE/Contents/Resources/zh_CN.lproj" \
+         "$APP_BUNDLE/Contents/Resources/en.lproj"
 cp "$ROOT_DIR/platforms/macos/Resources/zh-Hans.lproj/InfoPlist.strings" "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+cp "$ROOT_DIR/platforms/macos/Resources/zh-Hans.lproj/InfoPlist.strings" "$APP_BUNDLE/Contents/Resources/zh_CN.lproj/InfoPlist.strings"
+cp "$ROOT_DIR/platforms/macos/Resources/en.lproj/InfoPlist.strings" "$APP_BUNDLE/Contents/Resources/en.lproj/InfoPlist.strings"
 if [ -f "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" ]; then
     cp "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi

@@ -24,52 +24,71 @@ enum InputSourceRegistrar {
 
     static func queryStatus() -> InputSourceStatus {
         let url = installedBundleURL()
-        let sources = matchingInputSources(includeDisabled: true)
+        let allSources = matchingInputSources(includeDisabled: true)
         let enabledSources = matchingInputSources(includeDisabled: false)
+        // Check if both parent & mode are enabled (or mode itself is enabled)
+        let modeEnabled = enabledSources.contains { src in
+            guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceType) else { return false }
+            let typ = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+            return typ == (kTISTypeKeyboardInputMode as String)
+        }
         return InputSourceStatus(
             installedPath: url?.path,
-            registered: !sources.isEmpty,
-            enabled: !enabledSources.isEmpty
+            registered: !allSources.isEmpty,
+            enabled: modeEnabled
         )
     }
 
-    /// Register FlowIME.app with macOS Carbon TIS and enable it immediately without logout.
+    /// Register FlowIME.app with LaunchServices + Carbon TIS, enable BOTH parent input method and zhHans mode!
     @discardableResult
     static func registerAndEnable(autoSelect: Bool = false) -> (ok: Bool, message: String) {
         guard let url = installedBundleURL() else {
             return (false, "未检测到已安装的 FlowIME.app，请先运行 .pkg 安装包")
         }
 
-        // 1. Register bundle URL with HIToolbox TIS registry
-        let regStatus = TISRegisterInputSource(url as CFURL)
-        if regStatus != noErr && regStatus != -50 {
-            // Continue anyway in case it's already registered
+        // 1. Force LaunchServices to index the freshly installed bundle
+        let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if FileManager.default.isExecutableFile(atPath: lsreg) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: lsreg)
+            p.arguments = ["-f", url.path]
+            try? p.run()
+            p.waitUntilExit()
         }
 
-        // 2. Locate all matching input sources (parent bundle & zhHans mode) and enable them
+        // 2. Register bundle with Carbon HIToolbox TIS
+        let regStatus = TISRegisterInputSource(url as CFURL)
+
+        // 3. Enable BOTH the parent Keyboard Input Method AND the child Input Mode (required by macOS HIToolbox)
         let sources = matchingInputSources(includeDisabled: true)
         if sources.isEmpty {
-            return (false, "已调用系统注册（错误码 \(regStatus)），如列表尚未刷新请打开「系统设置 → 键盘 → 输入法」查看或重新登录")
+            return (false, "系统注册返回状态 \(regStatus)，若列表尚未刷新请重启系统设置或重新登录一次")
         }
 
-        var enabledAny = false
-        for src in sources {
-            let enableStatus = TISEnableInputSource(src)
-            if enableStatus == noErr {
-                enabledAny = true
-                if autoSelect, let idPtr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) {
-                    let sid = Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String
-                    if sid == modeId {
-                        _ = TISSelectInputSource(src)
-                    }
+        // Sort so parent (ModeEnabled) is enabled first, then child (InputMode)
+        let sorted = sources.sorted { a, b in
+            let ta = TISGetInputSourceProperty(a, kTISPropertyInputSourceType).map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? ""
+            let tb = TISGetInputSourceProperty(b, kTISPropertyInputSourceType).map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? ""
+            return ta.contains("ModeEnabled") && !tb.contains("ModeEnabled")
+        }
+
+        var enabledCount = 0
+        for src in sorted {
+            let st = TISEnableInputSource(src)
+            if st == noErr {
+                enabledCount += 1
+                if autoSelect,
+                   let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceType),
+                   (Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String) == (kTISTypeKeyboardInputMode as String) {
+                    _ = TISSelectInputSource(src)
                 }
             }
         }
 
-        if enabledAny {
-            return (true, "已成功在 macOS 系统中注册并启用「清流输入法」，无需注销即可在输入法列表中切换！")
+        if enabledCount > 0 {
+            return (true, "已成功注册并启用「清流输入法」！请直接点击屏幕右上角输入法菜单切换（若正开着系统设置，关闭重开即可看到）。")
         }
-        return (true, "已在系统中注册「清流输入法」，现在可在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑」中直接添加")
+        return (true, "已在系统中注册「清流输入法」，请在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑 → 简体中文」中添加。")
     }
 
     private static func matchingInputSources(includeDisabled: Bool) -> [TISInputSource] {

@@ -53,12 +53,16 @@ if [ -x "$LSREG" ]; then
     "$LSREG" -f "/Applications/FlowIMESettings.app" 2>/dev/null || true
 fi
 
-# Register and enable input source inside logged-in user's Aqua session (like Sogou / WeChat IME / Squirrel)
+# Register and enable input source inside logged-in user's live Aqua GUI session (same pattern as Sogou / WeChat IME)
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
     CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
-    if [ -n "$CONSOLE_UID" ] && [ -x "/Applications/FlowIMESettings.app/Contents/MacOS/FlowIMESettings" ]; then
-        launchctl asuser "$CONSOLE_UID" sudo -u "$CONSOLE_USER" \
-            "/Applications/FlowIMESettings.app/Contents/MacOS/FlowIMESettings" --register-ime 2>/dev/null || true
+    if [ -n "$CONSOLE_UID" ]; then
+        # Restart TextInputMenuAgent so System Settings & Menu Bar immediately refresh cached input sources
+        killall TextInputMenuAgent TextInputSwitcher 2>/dev/null || true
+        # Run headless registration inside user's Aqua Mach bootstrap session
+        launchctl asuser "$CONSOLE_UID" "/Applications/FlowIMESettings.app/Contents/MacOS/FlowIMESettings" --register-ime 2>/dev/null || true
+        # Launch Settings App cleanly in user session (also auto-verifies registration)
+        launchctl asuser "$CONSOLE_UID" /usr/bin/open -a "/Applications/FlowIMESettings.app" 2>/dev/null || true
     fi
 fi
 

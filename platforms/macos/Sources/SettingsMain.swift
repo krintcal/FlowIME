@@ -7,9 +7,9 @@ final class StandaloneSettingsDelegate: NSObject, NSApplicationDelegate {
         setupMenuBar()
         _ = EngineBridge.shared
 
-        // Auto-register FlowIME.app in user session on first launch if installed but not yet registered
+        // Auto-register & enable FlowIME.app in real user Aqua session on launch if installed and not yet enabled
         let st = InputSourceRegistrar.queryStatus()
-        if st.installedPath != nil && !st.registered {
+        if st.installedPath != nil && !st.enabled {
             _ = InputSourceRegistrar.registerAndEnable(autoSelect: false)
         }
 

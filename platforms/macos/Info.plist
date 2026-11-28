@@ -3,9 +3,10 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
     <key>CFBundleLocalizations</key>
     <array>
+        <string>zh-Hans</string>
         <string>zh_CN</string>
         <string>en</string>
     </array>
@@ -23,10 +24,12 @@
     <string>清流输入法</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
     <key>CFBundleShortVersionString</key>
     <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>200</string>
+    <string>201</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
@@ -49,8 +52,10 @@
     <dict>
         <key>tsInputModeListKey</key>
         <dict>
-            <key>com.flowime.inputmethod.FlowIME.zhHans</key>
+            <key>com.flowime.inputmethod.zhHans</key>
             <dict>
+                <key>TISInputSourceID</key>
+                <string>com.flowime.inputmethod.FlowIME.zhHans</string>
                 <key>TISIntendedLanguage</key>
                 <string>zh-Hans</string>
                 <key>tsInputModeAlternateMenuIconFileKey</key>
@@ -59,6 +64,8 @@
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
                 <true/>
+                <key>tsInputModeKeyEquivalentKey</key>
+                <string></string>
                 <key>tsInputModeKeyEquivalentModifiersKey</key>
                 <integer>4608</integer>
                 <key>tsInputModeMenuIconFileKey</key>
@@ -73,7 +80,7 @@
         </dict>
         <key>tsVisibleInputModeOrderedArrayKey</key>
         <array>
-            <string>com.flowime.inputmethod.FlowIME.zhHans</string>
+            <string>com.flowime.inputmethod.zhHans</string>
         </array>
     </dict>
 </dict>
