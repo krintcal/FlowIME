@@ -1,5 +1,5 @@
-"CFBundleName" = "清流输入法";
-"CFBundleDisplayName" = "清流输入法";
-"com.flowime.inputmethod.FlowIME" = "清流输入法";
-"com.flowime.inputmethod.zhHans" = "清流拼音";
-"com.flowime.inputmethod.FlowIME.zhHans" = "清流拼音";
+"CFBundleName" = "FlowIME";
+"CFBundleDisplayName" = "FlowIME";
+"com.flowime.inputmethod.FlowIME" = "FlowIME";
+"com.flowime.inputmethod.zhHans" = "FlowIME";
+"com.flowime.inputmethod.FlowIME.zhHans" = "FlowIME";

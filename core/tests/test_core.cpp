@@ -130,6 +130,18 @@ int main(int argc, char** argv) {
         std::cout << "    [cn-first] ai -> " << rai.candidates->items[0].text << "\n";
         engine.reset();
 
+        auto ryes = type_string(engine, "yes");
+        assert(!ryes.candidates->items.empty());
+        assert(ryes.candidates->items[0].text == "也是");
+        assert(has_candidate(ryes, "yes"));
+        std::cout << "    [cn-first] yes -> #1 " << ryes.candidates->items[0].text << " (yes politely in list)\n";
+        engine.reset();
+
+        auto rYes = type_string(engine, "Yes");
+        assert(!rYes.candidates->items.empty());
+        assert(rYes.candidates->items[0].text == "Yes");
+        engine.reset();
+
         auto rpy = type_string(engine, "python");
         assert(!rpy.candidates->items.empty());
         assert(rpy.candidates->items[0].text == "Python" || rpy.candidates->items[0].text == "python");

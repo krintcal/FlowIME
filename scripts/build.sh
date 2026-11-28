@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/FlowIME.app"
-SETTINGS_BUNDLE="$BUILD_DIR/FlowIMESettings.app"
+SETTINGS_BUNDLE="$BUILD_DIR/app/FlowIME.app"
 SDK_PATH="$(xcrun --show-sdk-path)"
 
 mkdir -p "$BUILD_DIR/obj" "$BUILD_DIR/data"
@@ -140,7 +140,8 @@ if [ -f "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" ]; then
 fi
 codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 
-echo "==> [6/7] Compiling Standalone Visual Settings Panel (FlowIMESettings.app)..."
+echo "==> [6/7] Compiling Companion App (build/app/FlowIME.app)..."
+rm -rf "$BUILD_DIR/FlowIMESettings.app"
 mkdir -p "$SETTINGS_BUNDLE/Contents/MacOS" "$SETTINGS_BUNDLE/Contents/Resources"
 
 swiftc \
@@ -152,7 +153,7 @@ swiftc \
     "$ROOT_DIR/platforms/macos/Sources/CandidatePanel.swift" \
     "$ROOT_DIR/platforms/macos/Sources/SettingsWindow.swift" \
     "$ROOT_DIR/platforms/macos/Sources/SettingsMain.swift" \
-    -o "$SETTINGS_BUNDLE/Contents/MacOS/FlowIMESettings"
+    -o "$SETTINGS_BUNDLE/Contents/MacOS/FlowIMEApp"
 
 cp "$ROOT_DIR/platforms/macos/SettingsInfo.plist" "$SETTINGS_BUNDLE/Contents/Info.plist"
 if [ -f "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" ]; then
@@ -162,8 +163,8 @@ codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"
 echo ""
-echo "✅ FlowIME v2.0 Build succeeded!"
+echo "✅ FlowIME v0.2.0-beta Build succeeded!"
 echo "   Input Method:   $APP_BUNDLE"
-echo "   Settings Panel: $SETTINGS_BUNDLE"
+echo "   Companion App:  $SETTINGS_BUNDLE"
 echo "   Desktop Dict:   $BASE_FDICT"
 if [ -f "$MOBILE_FDICT" ]; then echo "   Mobile Dict:    $MOBILE_FDICT"; fi

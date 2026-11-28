@@ -1,4 +1,4 @@
-# FlowIME（清流输入法）v2.0
+# FlowIME `v0.2.0-beta`
 
 一款面向**多端通用架构**设计的现代中文输入法，基于 **C++20 + 纯 C-ABI** 跨平台核心，现已提供 **macOS（IMKit + AppKit/CALayer + SwiftUI）** 与 **Windows（TSF COM + Win32 原生设置面板 + Inno Setup）** 双端工程与自动化打包发布流水线。
 
@@ -26,7 +26,7 @@ bash scripts/package_macos.sh
 打开可视化设置面板与实时演练场：
 
 ```bash
-open build/FlowIMESettings.app
+open build/app/FlowIME.app
 ```
 
 ## Windows 构建与打包（MSVC + CMake + Inno Setup）
@@ -39,6 +39,6 @@ iscc platforms/windows/installer/FlowIME.iss
 
 ## GitHub Actions 双端自动构建与发布
 
-推送代码到 `main` 或打版本标签（例如 `git tag v2.0.0 && git push --tags`）后，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动在 `macos-14` 与 `windows-latest` 上并行编译、跑完所有核心单测，并产出一键安装包：
+推送代码到 `main` 或打版本标签（例如 `git tag v0.2.0-beta && git push --tags`）后，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动在 `macos-14` 与 `windows-latest` 上并行编译、跑完所有核心单测，并产出一键安装包：
 - **macOS**：`FlowIME-macOS-arm64.pkg` + `FlowIME-macOS-arm64.dmg` + `mobile.fdict`
 - **Windows**：`FlowIME-Windows-x64-Setup.exe` + `FlowIME-Windows-x64-Portable.zip`

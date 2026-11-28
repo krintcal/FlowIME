@@ -350,17 +350,14 @@ struct SettingsRootView: View {
         NavigationSplitView {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 9)
-                            .fill(accentSwiftUI.gradient)
-                            .frame(width: 34, height: 34)
-                        Text("清")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(.white)
-                    }
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("清流输入法").font(.system(size: 14, weight: .semibold))
-                        Text("FlowIME v2.0").font(.system(size: 11)).foregroundColor(.secondary)
+                        Text("FlowIME").font(.system(size: 14.5, weight: .semibold))
+                        Text("v0.2.0-beta").font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -1245,7 +1242,7 @@ final class SettingsWindowController: NSWindowController {
     private init() {
         let hosting = NSHostingController(rootView: SettingsRootView())
         let win = NSWindow(contentViewController: hosting)
-        win.title = "清流输入法 FlowIME v2.0 · 可视化设置面板"
+        win.title = "FlowIME"
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = false
         win.setContentSize(NSSize(width: 890, height: 640))

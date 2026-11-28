@@ -1,8 +1,8 @@
-; FlowIME v2.0 Windows x64 Inno Setup Installer Script
+; FlowIME v0.2.0-beta Windows x64 Inno Setup Installer Script
 ; Compiles into FlowIME-Windows-x64-Setup.exe (automated in GitHub Actions)
 
-#define MyAppName "清流输入法 FlowIME"
-#define MyAppVersion "2.0.0"
+#define MyAppName "FlowIME"
+#define MyAppVersion "0.2.0-beta"
 #define MyAppPublisher "FlowIME"
 #define MyAppExeName "FlowIMESettings.exe"
 
@@ -33,11 +33,11 @@ Source: "..\..\..\build-win\Release\dict_compiler.exe"; DestDir: "{app}"; Flags:
 Source: "..\..\..\build-win\data\base.fdict"; DestDir: "{app}\data"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\清流输入法设置"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\清流输入法设置"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{group}\FlowIME"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\FlowIME"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式（清流输入法设置）"; GroupDescription: "附加任务:"
+Name: "desktopicon"; Description: "创建桌面快捷方式（FlowIME）"; GroupDescription: "附加任务:"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "安装完成后打开清流输入法设置面板"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "安装完成后打开 FlowIME"; Flags: nowait postinstall skipifsilent

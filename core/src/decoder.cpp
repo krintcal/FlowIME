@@ -75,9 +75,9 @@ bool is_allowed_inline_english(
     }
     if (is_full_span) {
         if (user_typed_upper) return true;
-        // 2-letter lowercase inputs (dd, ok, vs, etc.) belong to Chinese abbreviations first;
-        // exact English matches are offered politely below Chinese in Step 3c.
-        return lower_sub.size() >= 3;
+        // For lowercase full-span inputs of length <= 4 (e.g. dd, ai, yes, bus, has),
+        // defer to Step 3c so Chinese candidates (e.g. "也是" for "yes") keep #1 priority!
+        return lower_sub.size() >= 5;
     }
     if (lower_sub.size() >= 5) return true;
     if (lower_sub.size() >= 4 && has_uppercase_or_tech_shape(en_entry.word)) return true;
@@ -495,12 +495,19 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (has_explicit_upper || has_digit || !has_chinese) {
                 en_score = exact_en ? -1.5 : -6.5;
             } else if (exact_en) {
-                if (pure_pinyin || raw_input.size() <= 2) {
-                    // Keep Chinese at #1; offer exact English politely at #2-#4
-                    en_score = std::min(-2.2, top_cn - (raw_input.size() <= 2 ? 2.5 : 1.5));
+                if (pure_pinyin || raw_input.size() <= 4) {
+                    // Keep Chinese at #1; place exact 3-4 char English cleanly at #2, and 2-char exact English after #3
+                    if (raw_input.size() <= 2) {
+                        en_score = third_cn - 0.05;
+                    } else if (cn_scores.size() >= 2) {
+                        double mid = 0.5 * (cn_scores[0] + cn_scores[1]);
+                        en_score = (mid < cn_scores[0] - 1e-4) ? mid : (cn_scores[0] - 0.01);
+                    } else {
+                        en_score = top_cn - 0.1;
+                    }
                 } else {
-                    // 3+ char non-pinyin exact English (python, macos, github, swift, docker)
-                    en_score = std::max(-2.0, top_cn + 1.2);
+                    // 5+ char non-pinyin exact English (python, macos, github, swift, docker)
+                    en_score = std::max(-2.0, top_cn + 1.5);
                 }
             } else {
                 // 3+ char prefix completion when Chinese exists: never outrank top 3 Chinese candidates

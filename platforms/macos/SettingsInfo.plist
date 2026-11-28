@@ -3,25 +3,25 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
     <key>CFBundleDisplayName</key>
-    <string>清流输入法设置</string>
+    <string>FlowIME</string>
     <key>CFBundleExecutable</key>
-    <string>FlowIMESettings</string>
+    <string>FlowIMEApp</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.flowime.settings.FlowIMESettings</string>
+    <string>com.flowime.app.FlowIME</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>清流输入法设置</string>
+    <string>FlowIME</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>0.2.0-beta</string>
     <key>CFBundleVersion</key>
-    <string>200</string>
+    <string>21</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>

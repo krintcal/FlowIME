@@ -3,11 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_SRC="$ROOT_DIR/build/FlowIME.app"
-SETTINGS_SRC="$ROOT_DIR/build/FlowIMESettings.app"
+SETTINGS_SRC="$ROOT_DIR/build/app/FlowIME.app"
 IME_DEST_DIR="$HOME/Library/Input Methods"
 APP_DST="$IME_DEST_DIR/FlowIME.app"
 SETTINGS_DEST_DIR="$HOME/Applications"
-SETTINGS_DST="$SETTINGS_DEST_DIR/FlowIMESettings.app"
+SETTINGS_DST="$SETTINGS_DEST_DIR/FlowIME.app"
 
 if [ ! -d "$APP_SRC" ] || [ ! -d "$SETTINGS_SRC" ]; then
     echo "App bundles not found. Building first..."
@@ -22,16 +22,16 @@ if [ -d "/Library/Input Methods/FlowIME.app" ]; then
     exit 0
 fi
 
-echo "==> Installing FlowIME.app to $IME_DEST_DIR..."
+echo "==> Installing FlowIME to $IME_DEST_DIR..."
 mkdir -p "$IME_DEST_DIR" "$SETTINGS_DEST_DIR"
-killall FlowIME FlowIMESettings 2>/dev/null || true
-rm -rf "$APP_DST" "$SETTINGS_DST"
+killall FlowIME FlowIMEApp FlowIMESettings 2>/dev/null || true
+rm -rf "$APP_DST" "$SETTINGS_DST" "$SETTINGS_DEST_DIR/FlowIMESettings.app"
 cp -R "$APP_SRC" "$APP_DST"
 cp -R "$SETTINGS_SRC" "$SETTINGS_DST"
 
 echo "==> Registering input source with macOS TIS (no logout required)..."
-"$SETTINGS_DST/Contents/MacOS/FlowIMESettings" --register-ime || true
+"$SETTINGS_DST/Contents/MacOS/FlowIMEApp" --register-ime || true
 
 echo "✅ Installed & registered!"
-echo "   Input Method:   $APP_DST"
-echo "   Settings Panel: $SETTINGS_DST"
+echo "   Input Method:  $APP_DST"
+echo "   Companion App: $SETTINGS_DST"

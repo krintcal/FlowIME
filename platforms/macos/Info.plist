@@ -11,7 +11,7 @@
         <string>en</string>
     </array>
     <key>CFBundleDisplayName</key>
-    <string>清流输入法</string>
+    <string>FlowIME</string>
     <key>CFBundleExecutable</key>
     <string>FlowIME</string>
     <key>CFBundleIconFile</key>
@@ -21,15 +21,15 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>清流输入法</string>
+    <string>FlowIME</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>0.2.0-beta</string>
     <key>CFBundleVersion</key>
-    <string>204</string>
+    <string>21</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>

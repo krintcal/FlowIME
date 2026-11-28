@@ -86,9 +86,9 @@ enum InputSourceRegistrar {
         }
 
         if enabledCount > 0 {
-            return (true, "已成功注册并启用「清流输入法」！请直接点击屏幕右上角输入法菜单切换（若正开着系统设置，关闭重开即可看到）。")
+            return (true, "已成功注册并启用「FlowIME」！请直接点击屏幕右上角输入法菜单切换（若正开着系统设置，关闭重开即可看到）。")
         }
-        return (true, "已在系统中注册「清流输入法」，请在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑 → 简体中文」中添加。")
+        return (true, "已在系统中注册「FlowIME」，请在「系统设置 → 键盘 → 文字输入 → 输入法 → 编辑 → 简体中文」中添加。")
     }
 
     private static func matchingInputSources(includeDisabled: Bool) -> [TISInputSource] {
