@@ -65,9 +65,12 @@ final class SettingsViewModel: ObservableObject {
     @Published var playgroundResponse: FlowResponse? = nil
     @Published var playgroundLatencyMs: Double = 0.0
 
-    // Feedback banner
+    // Feedback banner & system TIS registration status
     @Published var statusBanner: String = ""
     @Published var statusIsError: Bool = false
+    @Published var imeRegistered: Bool = false
+    @Published var imeEnabled: Bool = false
+    @Published var imeInstalled: Bool = false
 
     init() {
         reloadAll()
@@ -100,6 +103,20 @@ final class SettingsViewModel: ObservableObject {
         blockedWords = EngineBridge.shared.listBlockedWords()
         snippets = EngineBridge.shared.listSnippets()
         appRules = EngineBridge.shared.listAppModes()
+        refreshSystemImeStatus()
+    }
+
+    func refreshSystemImeStatus() {
+        let st = InputSourceRegistrar.queryStatus()
+        imeInstalled = (st.installedPath != nil)
+        imeRegistered = st.registered
+        imeEnabled = st.enabled
+    }
+
+    func registerAndEnableInSystem() {
+        let res = InputSourceRegistrar.registerAndEnable(autoSelect: false)
+        refreshSystemImeStatus()
+        showStatus(res.message, isError: !res.ok)
     }
 
     func pushConfig() {
@@ -363,6 +380,30 @@ struct SettingsRootView: View {
                     }
                 }
                 .listStyle(.sidebar)
+
+                Divider()
+
+                // One-click macOS TIS Input Source Status & Instant Registration Footer
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(vm.imeEnabled ? Color.green : (vm.imeRegistered ? Color.orange : Color.secondary))
+                            .frame(width: 7, height: 7)
+                        Text(vm.imeEnabled ? "输入法已在系统启用" : (vm.imeRegistered ? "已注册 · 可在系统启用" : "未在系统注册"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                    }
+                    if !vm.imeEnabled {
+                        Button("一键注册并启用") {
+                            vm.registerAndEnableInSystem()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(accentSwiftUI)
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(12)
             }
             .navigationSplitViewColumnWidth(min: 195, ideal: 205, max: 230)
         } detail: {

@@ -25,19 +25,43 @@ echo "==> [1/4] Staging macOS .app bundles..."
 cp -R "$BUILD_DIR/FlowIME.app" "$STAGE_DIR/Library/Input Methods/FlowIME.app"
 cp -R "$BUILD_DIR/FlowIMESettings.app" "$STAGE_DIR/Applications/FlowIMESettings.app"
 
-# Postinstall script: refresh Input Method process & register FlowIME with macOS TIS
+# Postinstall:
+# 1. Remove any legacy user-level duplicates (~/Library/Input Methods/FlowIME.app) to prevent dual-copy conflicts!
+# 2. Refresh LaunchServices database (lsregister -f).
+# 3. Call Carbon TISRegisterInputSource + TISEnableInputSource inside console user's GUI session so FlowIME appears immediately without logout!
 cat > "$SCRIPTS_STAGE/postinstall" <<'POST'
 #!/usr/bin/env bash
 set -euo pipefail
+
 killall FlowIME 2>/dev/null || true
 killall FlowIMESettings 2>/dev/null || true
-# Register input source in macOS Carbon TIS database if swift is available or via open
-if [ -d "/Library/Input Methods/FlowIME.app" ]; then
-    chmod -R a+rX "/Library/Input Methods/FlowIME.app" || true
+
+CONSOLE_USER="$(stat -f%Su /dev/console 2>/dev/null || true)"
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || echo "/Users/$CONSOLE_USER")"
+    # Prevent duplicate user-level & system-level conflicts (preserves ~/Library/Application Support/FlowIME user data!)
+    rm -rf "$USER_HOME/Library/Input Methods/FlowIME.app" \
+           "$USER_HOME/Applications/FlowIMESettings.app" 2>/dev/null || true
 fi
-if [ -d "/Applications/FlowIMESettings.app" ]; then
-    chmod -R a+rX "/Applications/FlowIMESettings.app" || true
+
+chmod -R a+rX "/Library/Input Methods/FlowIME.app" 2>/dev/null || true
+chmod -R a+rX "/Applications/FlowIMESettings.app" 2>/dev/null || true
+
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ -x "$LSREG" ]; then
+    "$LSREG" -f "/Library/Input Methods/FlowIME.app" 2>/dev/null || true
+    "$LSREG" -f "/Applications/FlowIMESettings.app" 2>/dev/null || true
 fi
+
+# Register and enable input source inside logged-in user's Aqua session (like Sogou / WeChat IME / Squirrel)
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
+    if [ -n "$CONSOLE_UID" ] && [ -x "/Applications/FlowIMESettings.app/Contents/MacOS/FlowIMESettings" ]; then
+        launchctl asuser "$CONSOLE_UID" sudo -u "$CONSOLE_USER" \
+            "/Applications/FlowIMESettings.app/Contents/MacOS/FlowIMESettings" --register-ime 2>/dev/null || true
+    fi
+fi
+
 exit 0
 POST
 chmod +x "$SCRIPTS_STAGE/postinstall"
@@ -66,23 +90,20 @@ cp -R "$BUILD_DIR/FlowIMESettings.app" "$DMG_STAGE/FlowIMESettings.app"
 cat > "$DMG_STAGE/安装与使用说明.txt" <<'TXT'
 清流输入法 FlowIME v2.0 (macOS)
 
-【安装步骤】
-1. 双击「双击安装清流输入法.pkg」，按向导完成一键安装：
+【一键安装（免注销自动注册）】
+1. 双击「双击安装清流输入法.pkg」，按向导完成安装：
    - 自动将输入法核心部署到 /Library/Input Methods/FlowIME.app
    - 自动将可视化设置面板安装到 /Applications/FlowIMESettings.app
-2. 打开「系统设置」→「键盘」→「文字输入」→「输入法」→ 点击「编辑...」→「+」→「简体中文」→ 添加「清流输入法 (FlowIME)」。
-   （首次安装如列表未即时刷新，注销并重新登录一次 macOS 即可。）
-
-【如何打开设置面板与词库录入】
-- 方式一：聚焦搜索（Cmd+Space）输入「FlowIMESettings」或从「应用程序」打开。
-- 方式二：切换到清流输入法后，点击屏幕右上角输入法图标 → 选择「偏好设置与词库管理...」。
-- 面板内自带「实时打字演练场」，可免重启直接体验 187 万大词库、句中中英混输、5×5 网格与拖拽导词。
+   - 自动清理旧的用户目录副本（避免双份冲突，完全保留个人词库数据）
+   - 自动调用 macOS Carbon TIS 注册并启用输入源，无需注销即可在系统输入法中可见！
+2. 如需手动确认：打开「系统设置」→「键盘」→「文字输入」→「输入法」→「编辑」，即可看到「清流输入法」；
+   或打开「清流输入法设置」点击左下角「一键注册并启用」。
 TXT
 
 FINAL_DMG="$DIST_DIR/FlowIME-macOS-${ARCH}.dmg"
 rm -f "$FINAL_DMG"
 hdiutil create \
-    -volname "清流输入法 FlowIME v${VERSION}" \
+    -volname "FlowIME v${VERSION}" \
     -srcfolder "$DMG_STAGE" \
     -ov \
     -format UDZO \

@@ -6,6 +6,13 @@ final class StandaloneSettingsDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         setupMenuBar()
         _ = EngineBridge.shared
+
+        // Auto-register FlowIME.app in user session on first launch if installed but not yet registered
+        let st = InputSourceRegistrar.queryStatus()
+        if st.installedPath != nil && !st.registered {
+            _ = InputSourceRegistrar.registerAndEnable(autoSelect: false)
+        }
+
         SettingsWindowController.shared.showWindowAndFocus()
     }
 
@@ -39,6 +46,13 @@ final class StandaloneSettingsDelegate: NSObject, NSApplicationDelegate {
 @main
 enum SettingsAppLauncher {
     static func main() {
+        // Headless CLI mode invoked by .pkg postinstall / install_macos.sh inside console user session
+        if CommandLine.arguments.contains("--register-ime") {
+            let res = InputSourceRegistrar.registerAndEnable(autoSelect: false)
+            print(res.message)
+            exit(res.ok ? 0 : 1)
+        }
+
         let app = NSApplication.shared
         let delegate = StandaloneSettingsDelegate()
         app.delegate = delegate

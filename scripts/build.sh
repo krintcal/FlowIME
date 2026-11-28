@@ -137,6 +137,7 @@ swiftc \
     "${COMMON_SWIFT_FLAGS[@]}" \
     -framework InputMethodKit \
     "$ROOT_DIR/platforms/macos/Sources/EngineBridge.swift" \
+    "$ROOT_DIR/platforms/macos/Sources/InputSourceRegistrar.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ClipboardManager.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CoreMLReranker.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CandidatePanel.swift" \
@@ -148,6 +149,11 @@ swiftc \
 
 cp "$ROOT_DIR/platforms/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$BASE_FDICT" "$APP_BUNDLE/Contents/Resources/base.fdict"
+mkdir -p "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
+cp "$ROOT_DIR/platforms/macos/Resources/zh-Hans.lproj/InfoPlist.strings" "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+if [ -f "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 
 echo "==> [6/7] Compiling Standalone Visual Settings Panel (FlowIMESettings.app)..."
@@ -156,6 +162,7 @@ mkdir -p "$SETTINGS_BUNDLE/Contents/MacOS" "$SETTINGS_BUNDLE/Contents/Resources"
 swiftc \
     "${COMMON_SWIFT_FLAGS[@]}" \
     "$ROOT_DIR/platforms/macos/Sources/EngineBridge.swift" \
+    "$ROOT_DIR/platforms/macos/Sources/InputSourceRegistrar.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ClipboardManager.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CoreMLReranker.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CandidatePanel.swift" \
@@ -164,6 +171,9 @@ swiftc \
     -o "$SETTINGS_BUNDLE/Contents/MacOS/FlowIMESettings"
 
 cp "$ROOT_DIR/platforms/macos/SettingsInfo.plist" "$SETTINGS_BUNDLE/Contents/Info.plist"
+if [ -f "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" "$SETTINGS_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"
