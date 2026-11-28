@@ -180,6 +180,11 @@ final class AppearanceSettings {
     }
 }
 
+// Flipped backdrop view so CALayer frames (highlightLayer & hoverLayer) use exact top-down coordinates
+private final class CandidateBackdropView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 // Transparent foreground view that ALWAYS renders text strictly ABOVE the sliding highlight CALayer
 private final class CandidateForegroundView: NSView {
     var drawHandler: ((NSRect) -> Void)?
@@ -209,8 +214,8 @@ final class CandidateCanvasView: NSView {
     private var expandBtnRect: NSRect = .zero
     private var hoveredIndex: Int? = nil
 
-    // Dedicated subview stack: backdropView (tint + hover + sliding highlight) -> foregroundView (crisp text)
-    private let backdropView = NSView()
+    // Dedicated subview stack: backdropView (flipped: tint + hover + sliding highlight) -> foregroundView (crisp text)
+    private let backdropView = CandidateBackdropView()
     private let foregroundView = CandidateForegroundView()
 
     private let tintLayer = CALayer()
@@ -226,6 +231,7 @@ final class CandidateCanvasView: NSView {
         layer?.masksToBounds = false
 
         backdropView.wantsLayer = true
+        backdropView.layer?.isGeometryFlipped = true
         backdropView.layer?.masksToBounds = false
         backdropView.layer?.addSublayer(tintLayer)
 
@@ -652,6 +658,20 @@ final class CandidatePanel: NSPanel {
         contentView = effectView
     }
 
+    private var lastMaskCornerRadius: CGFloat = -1
+
+    private static func makeRoundedMaskImage(cornerRadius r: CGFloat) -> NSImage {
+        let edge = ceil(r * 2 + 2)
+        let img = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        img.resizingMode = .stretch
+        return img
+    }
+
     func show(response: FlowResponse, caretRect: NSRect) {
         let dark = AppearanceSettings.shared.resolvedIsDark
         let cr = AppearanceSettings.shared.cornerRadius
@@ -659,6 +679,10 @@ final class CandidatePanel: NSPanel {
         effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         effectView.material = dark ? .hudWindow : .popover
         effectView.layer?.cornerRadius = cr
+        if abs(lastMaskCornerRadius - cr) > 0.1 {
+            effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cr)
+            lastMaskCornerRadius = cr
+        }
         effectView.layer?.borderColor = (dark
             ? NSColor.white.withAlphaComponent(0.16)
             : NSColor.black.withAlphaComponent(0.10)
@@ -677,6 +701,7 @@ final class CandidatePanel: NSPanel {
 
         if !isVisible {
             setFrame(targetFrame, display: true)
+            invalidateShadow()
             alphaValue = 0.0
             orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
@@ -691,6 +716,7 @@ final class CandidatePanel: NSPanel {
                 self.animator().alphaValue = targetAlpha
                 self.animator().setFrame(targetFrame, display: true)
             }
+            invalidateShadow()
         }
     }
 

@@ -131,6 +131,7 @@ final class EngineBridge: @unchecked Sendable {
         let fm = FileManager.default
         var candidates: [String] = []
         if let resPath = Bundle.main.resourcePath { candidates.append(resPath) }
+        candidates.append("/Library/Input Methods/FlowIME.app/Contents/Resources")
         let bundleParent = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
         candidates.append((bundleParent as NSString).appendingPathComponent("FlowIME.app/Contents/Resources"))
         candidates.append((bundleParent as NSString).appendingPathComponent("data"))
