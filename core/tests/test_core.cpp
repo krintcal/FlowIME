@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "flowime/engine.hpp"
 #include "flowime_c.h"
 #include <algorithm>
@@ -66,9 +69,9 @@ int main(int argc, char** argv) {
     }
     std::string data_dir = argv[1];
     std::string sample_txt = argv[2];
-    std::string tmp_user = "/tmp/flowime_test_user_v2";
-    std::string tmp_user_b = "/tmp/flowime_test_user_v2_peer";
-    std::string tmp_sync = "/tmp/flowime_test_sync_dir";
+    std::string tmp_user = (fs::temp_directory_path() / "flowime_test_user_v2").string();
+    std::string tmp_user_b = (fs::temp_directory_path() / "flowime_test_user_v2_peer").string();
+    std::string tmp_sync = (fs::temp_directory_path() / "flowime_test_sync_dir").string();
     std::error_code ec;
     fs::remove_all(tmp_user, ec);
     fs::remove_all(tmp_user_b, ec);

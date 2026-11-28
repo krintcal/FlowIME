@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::string data_dir = argv[1];
-    std::string tmp_user = "/tmp/flowime_bench_acc_user";
+    std::string tmp_user = (std::filesystem::temp_directory_path() / "flowime_bench_acc_user").string();
     std::error_code ec;
     std::filesystem::remove_all(tmp_user, ec);
 
