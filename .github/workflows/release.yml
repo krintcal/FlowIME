@@ -14,7 +14,7 @@ permissions:
 jobs:
   build-macos:
     name: macOS (arm64 .pkg + .dmg)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -99,6 +99,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
           iscc platforms/windows/installer/FlowIME.iss
           $portable = "build-win/portable"
           New-Item -ItemType Directory -Force -Path "$portable/data" | Out-Null
