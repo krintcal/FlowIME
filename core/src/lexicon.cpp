@@ -551,7 +551,8 @@ NgramScoreResult BinaryDictionary::score_ngram(
     float dummy_bow = 0.0f;
     bool hit_uni = lookup_unigram_lm(curr_word, uni_lp, dummy_bow);
     if (hit_uni) {
-        uni_lp = 0.72f * uni_lp + 0.28f * fallback_unigram;
+        // Prioritize modern 2026 Rime-Ice frequencies (72%) over legacy 2010s ARPA unigram (28%)
+        uni_lp = 0.72f * fallback_unigram + 0.28f * uni_lp;
     }
 
     float ctx_bow = 0.0f;

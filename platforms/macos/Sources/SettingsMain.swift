@@ -53,6 +53,25 @@ enum SettingsAppLauncher {
             exit(res.ok ? 0 : 1)
         }
 
+        if let idx = CommandLine.arguments.firstIndex(of: "--import-pack"),
+           idx + 2 < CommandLine.arguments.count {
+            let srcPath = CommandLine.arguments[idx + 1]
+            let packName = CommandLine.arguments[idx + 2]
+            let existing = EngineBridge.shared.listPacks()
+            if existing.contains(where: { $0.name == packName }) {
+                print("Pack already installed: \(packName)")
+                exit(0)
+            }
+            let rep = EngineBridge.shared.importLexicon(sourcePath: srcPath, packName: packName, asPack: true)
+            if rep.success {
+                print("Imported pack \(packName): \(rep.importedCount) entries")
+                exit(0)
+            } else {
+                fputs("Failed to import \(packName): \(rep.errorMessage)\n", stderr)
+                exit(1)
+            }
+        }
+
         let app = NSApplication.shared
         let delegate = StandaloneSettingsDelegate()
         app.delegate = delegate

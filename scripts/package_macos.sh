@@ -65,6 +65,17 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
     if [ -n "$CONSOLE_UID" ]; then
         killall TextInputMenuAgent TextInputSwitcher 2>/dev/null || true
         launchctl asuser "$CONSOLE_UID" "/Applications/FlowIME.app/Contents/MacOS/FlowIMEApp" --register-ime 2>/dev/null || true
+        # Auto-import bundled medical & clinical drug packs if not already imported
+        if [ -f "/Applications/FlowIME.app/Contents/Resources/packs/医学临床综合词库.txt" ]; then
+            launchctl asuser "$CONSOLE_UID" "/Applications/FlowIME.app/Contents/MacOS/FlowIMEApp" \
+                --import-pack "/Applications/FlowIME.app/Contents/Resources/packs/医学临床综合词库.txt" "医学临床综合词库" 2>/dev/null || true
+        fi
+        if [ -f "/Applications/FlowIME.app/Contents/Resources/packs/临床药品与原研药词库.txt" ]; then
+            launchctl asuser "$CONSOLE_UID" "/Applications/FlowIME.app/Contents/MacOS/FlowIMEApp" \
+                --import-pack "/Applications/FlowIME.app/Contents/Resources/packs/临床药品与原研药词库.txt" "临床药品与原研药词库" 2>/dev/null || true
+        fi
+        # Restart FlowIME daemon so it immediately loads newly imported packs + updated base.fdict
+        killall FlowIME 2>/dev/null || true
         launchctl asuser "$CONSOLE_UID" /usr/bin/open -a "/Applications/FlowIME.app" 2>/dev/null || true
     fi
 fi

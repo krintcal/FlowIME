@@ -318,8 +318,14 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Optional curated starter entries (keeps FlowIME custom entries high quality)
+        // Optional curated starter entries: ONLY add entries NOT already covered by Rime-Ice 2026
+        // (prevents synthetic starter weights from corrupting Rime-Ice's real corpus frequencies!)
         if (!extra_entries.empty() && fs::exists(extra_entries)) {
+            std::unordered_set<std::string> existing_pairs;
+            existing_pairs.reserve(entries.size());
+            for (const auto& e : entries) {
+                existing_pairs.insert(e.word + "\t" + e.pinyin);
+            }
             std::ifstream ifs(extra_entries);
             std::string line;
             size_t c = 0;
@@ -328,18 +334,22 @@ int main(int argc, char** argv) {
                 std::stringstream ss(line);
                 std::string word, py, ws;
                 if (std::getline(ss, word, '\t') && std::getline(ss, py, '\t')) {
-                    float w = -4.5f;
+                    std::string norm_py = PinyinProcessor::normalize_pinyin(py);
+                    if (existing_pairs.find(word + "\t" + norm_py) != existing_pairs.end()) {
+                        continue;
+                    }
+                    float w = -4.6f;
                     if (std::getline(ss, ws, '\t') && !ws.empty()) {
                         try { w = std::stof(ws); } catch (...) {}
                     }
-                    // Keep starter weight conservative so Rime-Ice frequencies govern ranking
-                    w = std::min(w, -3.5f);
-                    entries.push_back(RawDictEntry{word, PinyinProcessor::normalize_pinyin(py), w});
+                    w = std::min(w, -4.2f);
+                    entries.push_back(RawDictEntry{word, norm_py, w});
+                    existing_pairs.insert(word + "\t" + norm_py);
                     vocab_words.insert(word);
                     ++c;
                 }
             }
-            std::cout << "  [extra] merged " << c << " curated entries.\n";
+            std::cout << "  [extra] merged " << c << " missing/override entries (preserved Rime-Ice 2026 weights).\n";
         }
 
         // Load English vocabulary (Rime-Ice en_dicts + curated tech terms)

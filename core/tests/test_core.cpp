@@ -142,6 +142,20 @@ int main(int argc, char** argv) {
         assert(rYes.candidates->items[0].text == "Yes");
         engine.reset();
 
+        // Guard: shuansai must NOT produce bogus initials "社会上"/"少年时"; should produce 栓塞!
+        auto rss = type_string(engine, "shuansai");
+        assert(!rss.candidates->items.empty());
+        assert(rss.candidates->items[0].text != "社会上");
+        assert(rss.candidates->items[0].text == "栓塞");
+        std::cout << "    [medical] shuansai -> " << rss.candidates->items[0].text << "\n";
+        engine.reset();
+
+        auto rsse = type_string(engine, "shuanse");
+        assert(!rsse.candidates->items.empty());
+        assert(rsse.candidates->items[0].text == "栓塞");
+        std::cout << "    [medical] shuanse -> " << rsse.candidates->items[0].text << "\n";
+        engine.reset();
+
         auto rpy = type_string(engine, "python");
         assert(!rpy.candidates->items.empty());
         assert(rpy.candidates->items[0].text == "Python" || rpy.candidates->items[0].text == "python");

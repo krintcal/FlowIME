@@ -159,6 +159,10 @@ cp "$ROOT_DIR/platforms/macos/SettingsInfo.plist" "$SETTINGS_BUNDLE/Contents/Inf
 if [ -f "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" ]; then
     cp "$ROOT_DIR/platforms/macos/Resources/AppIcon.icns" "$SETTINGS_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
+if [ -d "$ROOT_DIR/data/packs" ]; then
+    mkdir -p "$SETTINGS_BUNDLE/Contents/Resources/packs"
+    cp "$ROOT_DIR/data/packs/"*.txt "$SETTINGS_BUNDLE/Contents/Resources/packs/" 2>/dev/null || true
+fi
 codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"

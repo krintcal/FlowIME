@@ -543,6 +543,26 @@ PHRASES = [
     ("速度", "su du", -1.2), ("质量", "zhi liang", -1.3), ("精准", "jing zhun", -1.4),
     ("准确", "zhun que", -1.3), ("智能", "zhi neng", -1.1), ("自动", "zi dong", -1.2),
     ("手动", "shou dong", -1.4), ("默认", "mo ren", -1.3), ("推荐", "tui jian", -1.3),
+    # Common colloquial/alternate pronunciations (merged only when (word, pinyin) is missing from Rime-Ice)
+    ("栓塞", "shuan sai", -4.2), ("肺栓塞", "fei shuan sai", -4.2),
+    ("肺动脉栓塞", "fei dong mai shuan sai", -4.3),
+    ("急性肺栓塞", "ji xing fei shuan sai", -4.3),
+    ("急性肺血栓栓塞症", "ji xing fei xue shuan shuan se zheng", -4.2),
+    ("急性肺血栓栓塞症", "ji xing fei xue shuan shuan sai zheng", -4.2),
+    ("肺血栓栓塞症", "fei xue shuan shuan se zheng", -4.2),
+    ("肺血栓栓塞症", "fei xue shuan shuan sai zheng", -4.2),
+    ("深静脉血栓", "shen jing mai xue shuan", -4.2),
+    ("深静脉血栓形成", "shen jing mai xue shuan xing cheng", -4.2),
+    ("下肢深静脉血栓", "xia zhi shen jing mai xue shuan", -4.2),
+    ("静脉血栓栓塞症", "jing mai xue shuan shuan sai zheng", -4.2),
+    ("脑栓塞", "nao shuan sai", -4.2), ("动脉栓塞", "dong mai shuan sai", -4.2),
+    ("静脉栓塞", "jing mai shuan sai", -4.3), ("血管栓塞", "xue guan shuan sai", -4.3),
+    ("心肌梗塞", "xin ji geng sai", -4.2), ("脑梗塞", "nao geng sai", -4.2),
+    ("梗塞", "geng sai", -4.2), ("堵塞", "du sai", -4.2), ("阻塞", "zu sai", -4.2),
+    ("闭塞", "bi sai", -4.2), ("充塞", "chong sai", -4.5), ("淤塞", "yu sai", -4.5),
+    ("血栓", "xie shuan", -4.2), ("栓子", "shuan zi", -4.2),
+    ("抗凝", "kang ning", -4.2), ("抗凝治疗", "kang ning zhi liao", -4.2),
+    ("溶栓", "rong shuan", -4.2), ("溶栓治疗", "rong shuan zhi liao", -4.2),
 ]
 
 # High-value bigrams for natural Viterbi sentence decoding

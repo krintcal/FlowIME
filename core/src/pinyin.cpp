@@ -387,8 +387,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
         if (i + 2 <= dag.length) {
             std::string_view sub2(lower.data() + i, 2);
             if (sub2 == "zh" || sub2 == "ch" || sub2 == "sh") {
-                // Map zh/ch/sh initial to first letter for uniform initial index lookup
-                dag.edges_from[i].push_back(SyllableEdge{i, i + 2, std::string(1, sub2[0]), true, 2.2});
+                // Keep exact "zh"/"ch"/"sh" prefix for strict mixed-span verification!
+                dag.edges_from[i].push_back(SyllableEdge{i, i + 2, std::string(sub2), true, 2.2});
             }
         }
         char c = lower[i];
