@@ -58,11 +58,12 @@ final class ModeIndicatorWindow: NSPanel {
 
         let isChinese = (badge == "中")
         label.stringValue = badge
-        label.textColor = isChinese
+        label.textColor = (isChinese || badge.hasPrefix("短语"))
             ? AppearanceSettings.shared.effectiveAccentColor
             : (dark ? NSColor.white.withAlphaComponent(0.84) : NSColor.black.withAlphaComponent(0.75))
 
-        let width: CGFloat = isChinese ? 36 : 44
+        let measuredW = badge.size(withAttributes: [.font: label.font ?? NSFont.systemFont(ofSize: 13, weight: .semibold)]).width
+        let width: CGFloat = max(isChinese ? 36 : 44, ceil(measuredW + 18))
         let size = NSSize(width: width, height: 28)
         effectView.frame = NSRect(origin: .zero, size: size)
         tintView.frame = NSRect(origin: .zero, size: size)

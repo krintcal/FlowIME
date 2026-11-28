@@ -206,6 +206,7 @@ final class CandidateCanvasView: NSView {
     var onToggleExpandGrid: (() -> Void)?
     var onPinCandidate: ((Int) -> Void)?
     var onBlockCandidate: ((Int) -> Void)?
+    var onSaveAsSnippet: ((String, String) -> Void)?
 
     private var response: FlowResponse?
     private var itemRects: [NSRect] = []
@@ -362,14 +363,16 @@ final class CandidateCanvasView: NSView {
             let rowY: CGFloat = padY + headerHeight
             let rowHeight: CGFloat = settings.fontSize + 13
 
+            let maxItemTextW: CGFloat = 220
             for (idx, item) in resp.candidates.enumerated() {
                 let numSize = "\(idx + 1)".size(withAttributes: [.font: numFont])
-                let textSize = item.text.size(withAttributes: [.font: activeFont])
+                let rawTextW = item.text.size(withAttributes: [.font: activeFont]).width
+                let clampedTextW = min(rawTextW, maxItemTextW)
                 var commentW: CGFloat = 0
                 if let c = item.comment, !c.isEmpty {
-                    commentW = c.size(withAttributes: [.font: commentFont]).width + 5
+                    commentW = min(c.size(withAttributes: [.font: commentFont]).width, 64) + 5
                 }
-                let w = ceil(8 + numSize.width + 5 + textSize.width + commentW + 10)
+                let w = ceil(8 + numSize.width + 5 + clampedTextW + commentW + 10)
                 itemRects.append(NSRect(x: curX, y: rowY, width: w, height: rowHeight))
                 curX += w + 4
             }
@@ -414,8 +417,8 @@ final class CandidateCanvasView: NSView {
             if let c = item.comment, !c.isEmpty {
                 commentW = c.size(withAttributes: [.font: commentFont]).width + 8
             }
-            let w = 10 + numSize.width + 7 + textSize.width + commentW + 14
-            maxW = max(maxW, w + padX * 2)
+            let w = 10 + numSize.width + 7 + min(textSize.width, 260) + commentW + 14
+            maxW = min(max(maxW, w + padX * 2), 340)
         }
 
         for _ in 0..<resp.candidates.count {
@@ -484,22 +487,30 @@ final class CandidateCanvasView: NSView {
         let secondaryText = dark ? NSColor.white.withAlphaComponent(0.48) : NSColor.black.withAlphaComponent(0.44)
         let accent = settings.effectiveAccentColor
 
+        let truncStyle = NSMutableParagraphStyle()
+        truncStyle.lineBreakMode = .byTruncatingTail
+
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
         if showHeader {
             let preText = resp.preeditDisplay ?? ""
-            if !preText.isEmpty {
-                preText.draw(at: NSPoint(x: 13, y: 7), withAttributes: [
-                    .font: preeditFont,
-                    .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.72)
-                ])
-            }
-
             let hintText = resp.auxHint ?? (resp.expandedGrid ? "多行选字网格 · Esc 收起" : nil)
+            var hintReservedW: CGFloat = 0
             if let hint = hintText {
                 let attrs: [NSAttributedString.Key: Any] = [.font: commentFont, .foregroundColor: accent]
                 let hs = hint.size(withAttributes: attrs)
-                let hx = preText.isEmpty ? 13 : (bounds.width - hs.width - 12)
+                hintReservedW = hs.width + 14
+                let hx = preText.isEmpty ? 13 : max(13, bounds.width - hs.width - 12)
                 hint.draw(at: NSPoint(x: hx, y: 8), withAttributes: attrs)
+            }
+
+            if !preText.isEmpty {
+                let maxPreW = max(40, bounds.width - 26 - hintReservedW)
+                let preRect = NSRect(x: 13, y: 7, width: maxPreW, height: 18)
+                preText.draw(in: preRect, withAttributes: [
+                    .font: preeditFont,
+                    .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.72),
+                    .paragraphStyle: truncStyle
+                ])
             }
 
             let sepColor = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.07)
@@ -524,15 +535,29 @@ final class CandidateCanvasView: NSView {
             let yNum = rect.minY + (rect.height - numSize.height) / 2 + 0.5
             labelStr.draw(at: NSPoint(x: xNum, y: yNum), withAttributes: [.font: numFont, .foregroundColor: numColor])
 
+            var commentW: CGFloat = 0
+            if !resp.expandedGrid, let comment = item.comment, !comment.isEmpty {
+                commentW = min(comment.size(withAttributes: [.font: commentFont]).width, 64) + 5
+            }
+
             let xText = xNum + numSize.width + 5
             let yText = rect.minY + (rect.height - textSize.height) / 2
-            item.text.draw(at: NSPoint(x: xText, y: yText), withAttributes: [.font: useFont, .foregroundColor: textColor])
+            let availTextW = max(16, rect.maxX - xText - commentW - 8)
+            let drawW = min(ceil(textSize.width + 1), availTextW)
+            item.text.draw(
+                in: NSRect(x: xText, y: yText, width: drawW, height: ceil(textSize.height + 2)),
+                withAttributes: [.font: useFont, .foregroundColor: textColor, .paragraphStyle: truncStyle]
+            )
 
             if !resp.expandedGrid, let comment = item.comment, !comment.isEmpty {
                 let cSize = comment.size(withAttributes: [.font: commentFont])
-                let xC = xText + textSize.width + 5
+                let xC = xText + drawW + 4
                 let yC = rect.minY + (rect.height - cSize.height) / 2 + 0.5
-                comment.draw(at: NSPoint(x: xC, y: yC), withAttributes: [.font: commentFont, .foregroundColor: commentColor])
+                let availCW = max(12, rect.maxX - xC - 6)
+                comment.draw(
+                    in: NSRect(x: xC, y: yC, width: availCW, height: ceil(cSize.height + 2)),
+                    withAttributes: [.font: commentFont, .foregroundColor: commentColor, .paragraphStyle: truncStyle]
+                )
             }
         }
 
@@ -590,19 +615,42 @@ final class CandidateCanvasView: NSView {
               let resp = response, idx < resp.candidates.count else { return }
         let menu = NSMenu()
         let word = resp.candidates[idx].text
-        let pinItem = NSMenuItem(title: "置顶候选「\(word)」", action: #selector(handleContextPin(_:)), keyEquivalent: "")
+        let shortWord = word.count > 12 ? String(word.prefix(12)) + "…" : word
+
+        let pinItem = NSMenuItem(title: "置顶候选「\(shortWord)」", action: #selector(handleContextPin(_:)), keyEquivalent: "")
         pinItem.target = self; pinItem.tag = idx
         menu.addItem(pinItem)
 
-        let blockItem = NSMenuItem(title: "屏蔽误词「\(word)」", action: #selector(handleContextBlock(_:)), keyEquivalent: "")
+        let blockItem = NSMenuItem(title: "屏蔽误词「\(shortWord)」", action: #selector(handleContextBlock(_:)), keyEquivalent: "")
         blockItem.target = self; blockItem.tag = idx
         menu.addItem(blockItem)
+
+        menu.addItem(.separator())
+
+        let snippetItem = NSMenuItem(title: "存为快捷短语「\(shortWord)」", action: #selector(handleContextSaveSnippet(_:)), keyEquivalent: "")
+        snippetItem.target = self; snippetItem.tag = idx
+        menu.addItem(snippetItem)
 
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
     @objc private func handleContextPin(_ sender: NSMenuItem) { onPinCandidate?(sender.tag) }
     @objc private func handleContextBlock(_ sender: NSMenuItem) { onBlockCandidate?(sender.tag) }
+    @objc private func handleContextSaveSnippet(_ sender: NSMenuItem) {
+        guard let resp = response, sender.tag >= 0, sender.tag < resp.candidates.count else { return }
+        let word = resp.candidates[sender.tag].text
+        let pre = (resp.preeditDisplay ?? "").lowercased()
+        let parts = pre.split(whereSeparator: { $0 == "'" || $0 == " " || $0 == "|" })
+        var code = ""
+        if parts.count >= 2 {
+            for p in parts {
+                if let ch = p.first, ch >= "a" && ch <= "z" { code.append(ch) }
+            }
+        } else {
+            code = String(pre.filter { $0 >= "a" && $0 <= "z" }.prefix(6))
+        }
+        onSaveAsSnippet?(word, code)
+    }
 }
 
 final class CandidatePanel: NSPanel {
@@ -611,6 +659,7 @@ final class CandidatePanel: NSPanel {
     private let effectView = NSVisualEffectView()
     private let canvasView = CandidateCanvasView()
     private var sessionAnchorCaret: NSRect? = nil
+    private var lastExpandedGrid: Bool = false
 
     var onSelectCandidate: ((Int) -> Void)? {
         get { canvasView.onSelectCandidate }
@@ -631,6 +680,10 @@ final class CandidatePanel: NSPanel {
     var onBlockCandidate: ((Int) -> Void)? {
         get { canvasView.onBlockCandidate }
         set { canvasView.onBlockCandidate = newValue }
+    }
+    var onSaveAsSnippet: ((String, String) -> Void)? {
+        get { canvasView.onSaveAsSnippet }
+        set { canvasView.onSaveAsSnippet = newValue }
     }
 
     private init() {
@@ -702,6 +755,9 @@ final class CandidatePanel: NSPanel {
         let targetOrigin = computeSafeOrigin(caret: anchor, panelSize: size)
         let targetFrame = NSRect(origin: targetOrigin, size: size)
 
+        let gridToggled = (response.expandedGrid != lastExpandedGrid)
+        lastExpandedGrid = response.expandedGrid
+
         if !isVisible {
             setFrame(targetFrame, display: true)
             invalidateShadow()
@@ -714,8 +770,8 @@ final class CandidatePanel: NSPanel {
             }
         } else {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.075
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = gridToggled ? 0.13 : 0.065
+                ctx.timingFunction = CAMediaTimingFunction(name: gridToggled ? .easeInEaseOut : .easeOut)
                 self.animator().alphaValue = targetAlpha
                 self.animator().setFrame(targetFrame, display: true)
             }

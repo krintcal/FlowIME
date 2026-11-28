@@ -104,10 +104,11 @@ private:
     size_t edit_seg_start_ = 0;
     size_t edit_seg_end_ = 0;
 
-    // Context & cross-commit bigram state
+    // Context & cross-commit bigram / auto-phrase state
     std::string current_app_id_;
     std::string surrounding_before_;
     std::string last_committed_word_;
+    std::string last_committed_pinyin_;
     bool double_quote_open_ = false;
     bool single_quote_open_ = false;
 

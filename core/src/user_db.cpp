@@ -314,8 +314,8 @@ bool UserDatabase::is_blocked(std::string_view pinyin, std::string_view word) co
     return blocked_set_.find(k) != blocked_set_.end();
 }
 
-void UserDatabase::record_bigram(const std::string& prev_word, const std::string& curr_word) {
-    if (prev_word.empty() || curr_word.empty() || prev_word == "<s>") return;
+double UserDatabase::record_bigram(const std::string& prev_word, const std::string& curr_word) {
+    if (prev_word.empty() || curr_word.empty() || prev_word == "<s>") return 0.0;
     int64_t now = now_epoch_sec();
     uint64_t k = bigram_key(prev_word, curr_word);
     double next_freq = 1.0;
@@ -341,6 +341,7 @@ void UserDatabase::record_bigram(const std::string& prev_word, const std::string
     t.d1 = next_freq;
     t.i1 = now;
     enqueue(std::move(t));
+    return next_freq;
 }
 
 double UserDatabase::lookup_user_bigram_boost(std::string_view prev_word, std::string_view curr_word, int64_t now_sec) const {

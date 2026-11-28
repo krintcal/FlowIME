@@ -106,6 +106,7 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
     if (!app_bundle_id.empty() && app_bundle_id != current_app_id_) {
         current_app_id_ = app_bundle_id;
         last_committed_word_.clear();
+        last_committed_pinyin_.clear();
         if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
             surrounding_before_ = surrounding_before;
         }
@@ -424,15 +425,34 @@ EngineResponse FlowEngine::finalize_commit(
     }
 
     if (!learn_pinyin.empty() && !learn_word.empty()) {
-        user_db_.record_commit(learn_pinyin, learn_word);
-        // Train cross-commit personal bigram!
+        uint32_t word_chars = count_utf8_chars(learn_word);
+        if (word_chars >= 1 && word_chars <= 8) {
+            user_db_.record_commit(learn_pinyin, learn_word);
+        }
+        // Train cross-commit personal bigram + dynamic auto-phrase creation (v0.4.0)
         if (!last_committed_word_.empty()) {
-            user_db_.record_bigram(last_committed_word_, learn_word);
+            double bg_freq = user_db_.record_bigram(last_committed_word_, learn_word);
+            if (bg_freq >= 2.0 && !last_committed_pinyin_.empty()) {
+                std::string combo_word = last_committed_word_ + learn_word;
+                uint32_t combo_chars = count_utf8_chars(combo_word);
+                bool pure_cjk = ExtensionEngine::is_cjk_codepoint(ExtensionEngine::first_utf8_codepoint(last_committed_word_)) &&
+                                ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(last_committed_word_)) &&
+                                ExtensionEngine::is_cjk_codepoint(ExtensionEngine::first_utf8_codepoint(learn_word)) &&
+                                ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(learn_word));
+                if (pure_cjk && combo_chars >= 2 && combo_chars <= 6) {
+                    std::string combo_py = last_committed_pinyin_ + " " + learn_pinyin;
+                    // Promote repeated consecutive pair into a first-class learned phrase
+                    user_db_.record_commit(combo_py, combo_word);
+                    user_db_.record_commit(combo_py, combo_word);
+                }
+            }
         }
         last_committed_word_ = learn_word;
+        last_committed_pinyin_ = learn_pinyin;
         if (decoder_) decoder_->invalidate_cache();
     } else if (!text.empty()) {
         last_committed_word_ = text;
+        last_committed_pinyin_.clear();
     }
 
     // Save undo snapshot (within 6s user can undo commit back to composing buffer)

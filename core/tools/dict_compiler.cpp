@@ -537,6 +537,25 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Modern conversational & productivity Bigram calibration (bridges legacy news ARPA gaps)
+        {
+            static const std::pair<const char*, const char*> kModernBigrams[] = {
+                {"早上", "九点"}, {"早上", "八点"}, {"早上", "七点"}, {"早上", "十点"},
+                {"明天", "早上"}, {"明天", "下午"}, {"明天", "晚上"}, {"今天", "晚上"},
+                {"今天", "天气"}, {"数据库", "表格"}, {"数据库", "查询"}, {"数据库", "索引"},
+                {"微信", "输入法"}, {"搜狗", "输入法"}, {"系统", "设置"}, {"项目", "进度"},
+                {"需求", "评审"}, {"版本", "发布"}, {"人工", "智能"}, {"新能源", "汽车"},
+                {"确实", "是"}, {"不用", "客气"}, {"不用", "担心"}, {"不好意思", "我"},
+                {"没关系", "下次"}, {"真的", "没办法"}, {"真的", "好累"}, {"真的", "忙死了"},
+                {"真的", "很喜欢"}, {"这个", "方案"}, {"这个", "词库"}, {"这个", "价格"},
+                {"这个", "东西"}, {"已经", "发给你"}, {"帮", "看一下"}, {"等一下", "我"},
+                {"刚才", "是不是"}, {"差不多", "可以"}, {"什么时候", "出发"}, {"怎么", "用"}
+            };
+            for (const auto& [w1, w2] : kModernBigrams) {
+                bigrams.push_back(RawBigramEntry{w1, w2, -1.15f, 0.0f});
+            }
+        }
+
         std::cout << "==> Compiling FDICT003 quantized binary package (" << profile << ") -> " << out_path << "...\n";
         CompileOptions copts;
         copts.max_initials_entries = max_initials;

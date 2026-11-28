@@ -83,6 +83,13 @@ final class FlowInputController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event = event else { return false }
+
+        // macOS Secure Input awareness: completely bypass password & secure fields
+        if IsSecureEventInputEnabled() {
+            CandidatePanel.shared.hidePanel()
+            return false
+        }
+
         let client = sender as? any IMKTextInput
         currentClient = client
         bindPanelCallbacks()
@@ -248,6 +255,13 @@ final class FlowInputController: IMKInputController {
             _ = EngineBridge.shared.deleteCandidate(indexInPage: idx)
             let resp = EngineBridge.shared.pageDelta(0)
             self.applyResponse(resp, client: self.currentClient)
+        }
+        CandidatePanel.shared.onSaveAsSnippet = { [weak self] word, code in
+            guard let self = self else { return }
+            let trigger = code.isEmpty ? "dy" : code
+            _ = EngineBridge.shared.upsertSnippet(code: trigger, expansion: word, isDynamic: false)
+            FlowNotifications.broadcastSettingsChanged()
+            ModeIndicatorWindow.shared.flash(badge: "短语:\(trigger)", near: self.resolveCaretRect(for: self.currentClient))
         }
     }
 

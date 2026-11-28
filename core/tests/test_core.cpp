@@ -300,11 +300,28 @@ int main(int argc, char** argv) {
         std::string backup = engine.export_user_backup_json();
         assert(backup.find("星际穿越") != std::string::npos);
 
-        // Commit "清流" then "输入法" so cross-commit bigram is recorded
+        // Commit "清流" then "输入法" twice consecutively -> verify dynamic auto-phrase creation ("清流输入法")!
+        type_string(engine, "qingliu"); engine.select_candidate(0);
+        type_string(engine, "shurufa"); engine.select_candidate(0);
         type_string(engine, "qingliu"); engine.select_candidate(0);
         type_string(engine, "shurufa"); engine.select_candidate(0);
         engine.flush();
-        std::cout << "[PASS] Test 5: Personal Bigram Learning & Personal Dict CRUD/Backup\n";
+        auto r_auto = type_string(engine, "qingliushurufa");
+        assert(r_auto.candidates.has_value() && !r_auto.candidates->items.empty());
+        assert(r_auto.candidates->items[0].text == "清流输入法");
+        engine.reset();
+
+        // Missing-key typo recovery checks (wexin->微信, sogoushurufa->搜狗输入法, dianao->电脑)
+        auto r_mk1 = type_string(engine, "wexin");
+        assert(r_mk1.candidates.has_value() && !r_mk1.candidates->items.empty() && r_mk1.candidates->items[0].text == "微信");
+        engine.reset();
+        auto r_mk2 = type_string(engine, "sogoushurufa");
+        assert(r_mk2.candidates.has_value() && !r_mk2.candidates->items.empty() && r_mk2.candidates->items[0].text == "搜狗输入法");
+        engine.reset();
+        auto r_mk3 = type_string(engine, "dianao");
+        assert(r_mk3.candidates.has_value() && !r_mk3.candidates->items.empty() && r_mk3.candidates->items[0].text == "电脑");
+        engine.reset();
+        std::cout << "[PASS] Test 5: Personal Bigram, Dynamic Auto-Phrase Creation & Missing-Key Typo Recovery\n";
     }
 
     // Test 6: Multi-format Lexicon Import (Auto-Pinyin TXT + Sogou .scel)

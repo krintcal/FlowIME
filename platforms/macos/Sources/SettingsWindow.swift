@@ -2,6 +2,66 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct CuratedPackItem: Identifiable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let icon: String
+    let remoteURL: String
+    let localFileName: String?
+
+    static let catalog: [CuratedPackItem] = [
+        CuratedPackItem(
+            id: "medical",
+            name: "医学临床综合词库",
+            subtitle: "1.9 万条 · 临床疾病、检查与常见读音",
+            icon: "cross.case",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_medical.txt",
+            localFileName: "医学临床综合词库.txt"
+        ),
+        CuratedPackItem(
+            id: "drug",
+            name: "临床药品与原研药词库",
+            subtitle: "5,900 条 · 处方药、通用名与原研药",
+            icon: "pills",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_medical.txt",
+            localFileName: "临床药品与原研药词库.txt"
+        ),
+        CuratedPackItem(
+            id: "it",
+            name: "计算机与编程",
+            subtitle: "1.8 万条 · 软件开发、网络与算法术语",
+            icon: "chevron.left.forwardslash.chevron.right",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_it.txt",
+            localFileName: nil
+        ),
+        CuratedPackItem(
+            id: "law",
+            name: "法律专业",
+            subtitle: "1.8 万条 · 司法、法条与合规词汇",
+            icon: "scale.3d",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_law.txt",
+            localFileName: nil
+        ),
+        CuratedPackItem(
+            id: "caijing",
+            name: "财经金融",
+            subtitle: "3.7 万条 · 财税、证券与商业术语",
+            icon: "chart.line.uptrend.xyaxis",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_caijing.txt",
+            localFileName: nil
+        ),
+        CuratedPackItem(
+            id: "chengyu",
+            name: "成语俗语",
+            subtitle: "8,500 条 · 常用成语、典故与俗语",
+            icon: "text.book.closed",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_chengyu.txt",
+            localFileName: nil
+        ),
+    ]
+}
+
 // MARK: - ViewModel (zero @State macro dependency for standalone CommandLineTools builds)
 
 final class SettingsViewModel: ObservableObject {
@@ -53,6 +113,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var snippets: [FlowSnippetInfo] = []
     @Published var appRules: [FlowAppModeRule] = []
     @Published var isDropTargeted: Bool = false
+    @Published var downloadingPackId: String? = nil
     @Published var syncDir: String = AppearanceSettings.shared.syncDirectory
     @Published var lastSyncSummary: String = ""
 
@@ -238,6 +299,69 @@ final class SettingsViewModel: ObservableObject {
 
     // MARK: - Lexicon, Personal Dict, Snippets, App Rules & Sync
 
+    func isCuratedInstalled(_ item: CuratedPackItem) -> Bool {
+        packs.contains { !$0.isSystem && $0.name == item.name }
+    }
+
+    func installCuratedPack(_ item: CuratedPackItem) {
+        guard downloadingPackId == nil else { return }
+
+        // Check if enriched local copy exists in user Downloads / FlowIME workspace packs folder first
+        if let localName = item.localFileName {
+            let home = NSHomeDirectory()
+            let candidatePaths = [
+                (home as NSString).appendingPathComponent("Downloads/\(localName)"),
+                (home as NSString).appendingPathComponent(".gemini/antigravity/scratch/FlowIME/data/packs/\(localName)"),
+                (home as NSString).appendingPathComponent("Library/Application Support/FlowIME/packs/\(localName)"),
+            ]
+            for path in candidatePaths where FileManager.default.fileExists(atPath: path) {
+                importLexiconFile(url: URL(fileURLWithPath: path), asPack: true)
+                return
+            }
+        }
+
+        guard let url = URL(string: item.remoteURL) else {
+            showStatus("无效的词库地址", isError: true)
+            return
+        }
+
+        downloadingPackId = item.id
+        showStatus("正在下载「\(item.name)」...")
+
+        let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard let self = self else { return }
+            if let error = error {
+                DispatchQueue.main.async {
+                    self.downloadingPackId = nil
+                    self.showStatus("下载失败：\(error.localizedDescription)", isError: true)
+                }
+                return
+            }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200, let data = data, !data.isEmpty else {
+                DispatchQueue.main.async {
+                    self.downloadingPackId = nil
+                    self.showStatus("词库源暂不可用，也可将本地 .txt / .scel 文件拖入上方导入", isError: true)
+                }
+                return
+            }
+            let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(item.name).txt")
+            do {
+                try data.write(to: tmpURL, options: .atomic)
+                DispatchQueue.main.async {
+                    self.downloadingPackId = nil
+                    self.importLexiconFile(url: tmpURL, asPack: true)
+                    try? FileManager.default.removeItem(at: tmpURL)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.downloadingPackId = nil
+                    self.showStatus("写入临时文件失败：\(error.localizedDescription)", isError: true)
+                }
+            }
+        }.resume()
+    }
+
     func importLexiconFile(url: URL, asPack: Bool) {
         let name = url.deletingPathExtension().lastPathComponent
         let report = EngineBridge.shared.importLexicon(sourcePath: url.path, packName: name, asPack: asPack)
@@ -375,7 +499,7 @@ struct SettingsRootView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 14, weight: .semibold))
-                        Text("v0.3.1-beta").font(.system(size: 11)).foregroundColor(.secondary)
+                        Text("v0.4.0-beta").font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -569,7 +693,7 @@ struct SettingsRootView: View {
                 title: "输入习惯",
                 footer: "快捷键：Ctrl+Z 撤销上屏 · Option+←/→ 改字 · Shift+←/→ 句内锁词 · Option+↓ 展开网格"
             ) {
-                switchRow("拼写纠错", subtitle: "自动纠正邻键误触、多敲与按键倒序", isOn: $vm.typoCorrection) { vm.pushConfig() }
+                switchRow("拼写纠错", subtitle: "自动纠正邻键误触、漏键、多敲与倒序", isOn: $vm.typoCorrection) { vm.pushConfig() }
                 rowDivider()
                 switchRow("智能标点", subtitle: "数字后的小数点与冒号自动输出半角", isOn: $vm.smartPunctuation) { vm.pushConfig() }
                 rowDivider()
@@ -903,6 +1027,42 @@ struct SettingsRootView: View {
                     Text("将专业词库（如医学、编程、法律）拖入上方后，会显示在这里供随时开关或移除。")
                         .font(.system(size: 11.5)).foregroundColor(.secondary)
                         .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+            }
+
+            // Online Curated Specialty Lexicon Store (on-demand download/compile)
+            settingsSection(title: "精选专业词库（按需安装）", footer: "基础安装包保持精简；按需安装的词库将保存在个人目录，软件升级不会丢失。") {
+                ForEach(CuratedPackItem.catalog) { item in
+                    let installed = vm.isCuratedInstalled(item)
+                    let busy = (vm.downloadingPackId == item.id)
+                    HStack(spacing: 10) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 14))
+                            .foregroundColor(installed ? accentSwiftUI : .secondary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).font(.system(size: 13, weight: .medium))
+                            Text(item.subtitle).font(.system(size: 11.5)).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if installed {
+                            Text("已安装")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(accentSwiftUI)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(accentSwiftUI.opacity(0.12))
+                                .cornerRadius(6)
+                        } else if busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button("安装") { vm.installCuratedPack(item) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(vm.downloadingPackId != nil)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    if item.id != CuratedPackItem.catalog.last?.id { rowDivider() }
                 }
             }
 

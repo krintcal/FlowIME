@@ -283,27 +283,29 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
                 // Strong whole-phrase typo tolerance for valid-syllable slips (e.g. "weixingshurifa" -> "微信输入法":
                 // "xing"->"xin" nasal slip + "ri"->"ru" QWERTY i<->u vowel neighbor slip).
-                // Only activates on multi-syllable inputs (dag.length >= 6) with calibrated penalty so exact matches win!
-                if (config.typo_correction && dag.length >= 6 && len >= 2 && len <= 5) {
-                    auto add_typo_edge = [&](const std::string& cand, double pen) {
-                        if (cand == sub || !is_valid_syllable(cand)) return;
-                        for (const auto& existing : dag.edges_from[i]) {
-                            if (existing.end == i + len && existing.syllable == cand) return;
-                        }
-                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, cand, false, pen});
-                    };
+                // Only activates on longer multi-syllable inputs (dag.length >= 7) with calibrated penalty so exact matches win & latency stays low!
+                auto add_typo_edge = [&](size_t end_pos, const std::string& cand, double pen) {
+                    if (end_pos == i + len && cand == sub) return;
+                    for (const auto& existing : dag.edges_from[i]) {
+                        if (existing.end == end_pos && existing.syllable == cand) return;
+                    }
+                    dag.edges_from[i].push_back(SyllableEdge{i, end_pos, cand, false, pen});
+                };
 
+                if (config.typo_correction && dag.length >= 8 && len >= 2 && len <= 5) {
                     // A) Nasal slip (-in <-> -ing, -en <-> -eng, -an <-> -ang)
                     if (len >= 3) {
                         std::string s(sub);
                         if (s.size() >= 3 && s.back() == 'g' && s[s.size() - 2] == 'n') {
-                            add_typo_edge(s.substr(0, s.size() - 1), 2.0);
+                            std::string c = s.substr(0, s.size() - 1);
+                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.0);
                         } else if (s.size() >= 2 && s.back() == 'n') {
-                            add_typo_edge(s + "g", 2.0);
+                            std::string c = s + "g";
+                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.0);
                         }
                     }
 
-                    // B) Adjacent QWERTY vowel-key slip on final vowel (i<->u, o<->i, e<->w/r) e.g. ri->ru, shi->shu, ji->ju
+                    // B) Adjacent QWERTY vowel-key slip on final vowel (i<->u, o<->i) e.g. ri->ru, shi->shu, ji->ju
                     char last_ch = sub.back();
                     const char* vowel_swaps = nullptr;
                     if (last_ch == 'i') vowel_swaps = "uo";
@@ -313,18 +315,62 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         for (const char* p = vowel_swaps; *p; ++p) {
                             std::string cand(sub);
                             cand.back() = *p;
-                            add_typo_edge(cand, 2.1);
+                            if (is_valid_syllable(cand)) add_typo_edge(i + len, cand, 2.1);
+                        }
+                    }
+                }
+
+                // C) Controlled valid-syllable missing-key recovery (O(1) table for fast-typing vowel/nasal omissions
+                //    such as jintan->jintian, mingtan->mingtian, xihun->xihuan, pengyu->pengyou, sheme->shenme, zhida->zhidao)
+                if (config.typo_correction && dag.length >= 5 && len >= 2 && len <= 4) {
+                    static const std::unordered_map<std::string_view, const char*> kValidMissingKey = {
+                        {"tan", "tian"}, {"dan", "dian"}, {"lan", "lian"}, {"man", "mian"},
+                        {"nan", "nian"}, {"pan", "pian"}, {"ban", "bian"},
+                        {"hun", "huan"}, {"gun", "guan"}, {"kun", "kuan"},
+                        {"zhun", "zhuan"}, {"shun", "shuan"}, {"chun", "chuan"},
+                        {"yu", "you"}, {"xu", "xiu"}, {"ju", "jiu"}, {"qu", "qiu"},
+                        {"she", "shen"}, {"zhe", "zhen"}, {"re", "ren"}, {"me", "men"},
+                        {"he", "hen"}, {"ge", "gen"},
+                        {"da", "dao"}, {"ha", "hao"}, {"ga", "gao"}, {"ka", "kao"},
+                        {"la", "lao"}, {"ma", "mao"}, {"ba", "bao"}, {"ya", "yao"},
+                        {"sha", "shao"}, {"zha", "zhao"}, {"ji", "jia"}, {"xi", "xia"}
+                    };
+                    auto mit = kValidMissingKey.find(sub);
+                    if (mit != kValidMissingKey.end()) {
+                        add_typo_edge(i + len, mit->second, 1.95);
+                    }
+
+                    // D) Cross-syllable double-'n' elision (e.g. "dianao" -> "dian nao", "renai" -> "ren nai")
+                    if (len >= 2 && sub.back() == 'n' && i + len < dag.length) {
+                        size_t rem_max = std::min<size_t>(4, dag.length - (i + len));
+                        for (size_t rlen = rem_max; rlen >= 1; --rlen) {
+                            std::string_view tail(lower.data() + i + len, rlen);
+                            if (tail.find('\'') != std::string_view::npos) continue;
+                            std::string n_tail = "n";
+                            n_tail.append(tail);
+                            if (is_valid_syllable(n_tail)) {
+                                add_typo_edge(i + len + rlen, std::string(sub) + " " + n_tail, 2.05);
+                                break;
+                            }
                         }
                     }
                 }
             } else if (config.typo_correction && len >= 2) {
+                auto add_invalid_typo = [&](const std::string& cand, double pen) {
+                    for (const auto& existing : dag.edges_from[i]) {
+                        if (existing.end == i + len && existing.syllable == cand) return false;
+                    }
+                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, cand, false, pen});
+                    return true;
+                };
+
                 // Common typo: trailing "gn" -> "ng" (e.g., "zhogn" -> "zhong")
                 std::string fixed(sub);
                 if (fixed.size() >= 3 && fixed[fixed.size() - 2] == 'g' && fixed[fixed.size() - 1] == 'n') {
                     fixed[fixed.size() - 2] = 'n';
                     fixed[fixed.size() - 1] = 'g';
                     if (is_valid_syllable(fixed)) {
-                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, fixed, false, 1.8});
+                        add_invalid_typo(fixed, 1.8);
                     }
                 }
                 // "uen" -> "un", "iou" -> "iu", "uei" -> "ui"
@@ -334,7 +380,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     if (pos != std::string::npos) {
                         s.replace(pos, from.size(), to);
                         if (is_valid_syllable(s)) {
-                            dag.edges_from[i].push_back(SyllableEdge{i, i + len, s, false, 1.6});
+                            add_invalid_typo(s, 1.6);
                         }
                     }
                 };
@@ -348,7 +394,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     std::string swapped(sub);
                     std::swap(swapped[sw], swapped[sw + 1]);
                     if (is_valid_syllable(swapped)) {
-                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, swapped, false, 1.85});
+                        add_invalid_typo(swapped, 1.85);
                         break;
                     }
                 }
@@ -361,7 +407,26 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         if (dedup.empty() || dedup.back() != ch) dedup.push_back(ch);
                     }
                     if (dedup.size() < len && is_valid_syllable(dedup)) {
-                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, dedup, false, 1.75});
+                        add_invalid_typo(dedup, 1.75);
+                    }
+                }
+
+                // 2b) Missing-key single vowel/nasal insertion (e.g. "so"->"sou", "we"->"wei", "jng"->"jing", "sh"->"shu" in "shrufa")
+                // Try trailing position first (pos_ins = len down to 1) since omitted final letters are most common in fast typing.
+                if ((len >= 3 && len <= 5) || (len == 2 && dag.length >= 4)) {
+                    static constexpr const char kInsertChars[] = "iuoaeng";
+                    size_t added_ins = 0;
+                    for (size_t pos_ins = len; pos_ins >= 1 && added_ins < 3; --pos_ins) {
+                        for (const char* cp = kInsertChars; *cp && added_ins < 3; ++cp) {
+                            std::string cand;
+                            cand.reserve(len + 1);
+                            cand.append(sub.data(), pos_ins);
+                            cand.push_back(*cp);
+                            cand.append(sub.data() + pos_ins, len - pos_ins);
+                            if (is_valid_syllable(cand) && add_invalid_typo(cand, 1.95)) {
+                                ++added_ins;
+                            }
+                        }
                     }
                 }
 
@@ -382,8 +447,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         for (const char* np = nit->second; *np && added_typos < 2; ++np) {
                             std::string cand(sub);
                             cand[pos_c] = *np;
-                            if (is_valid_syllable(cand)) {
-                                dag.edges_from[i].push_back(SyllableEdge{i, i + len, cand, false, 2.3});
+                            if (is_valid_syllable(cand) && add_invalid_typo(cand, 2.3)) {
                                 ++added_typos;
                             }
                         }
@@ -421,10 +485,11 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
         }
 
         // Initial abbreviation edges (single letter or zh/ch/sh)
-        if (i + 2 <= dag.length) {
+        if (i + 2 <= dag.length && dag.length >= 3) {
             std::string_view sub2(lower.data() + i, 2);
             if (sub2 == "zh" || sub2 == "ch" || sub2 == "sh") {
-                // Keep exact "zh"/"ch"/"sh" prefix for strict mixed-span verification!
+                // Keep exact "zh"/"ch"/"sh" prefix for strict mixed-span verification in 3+ char inputs.
+                // For exact 2-letter inputs ("sh", "zh", "ch"), let s+h / z+h / c+h return 2-char abbreviations (上海/生活/中国)!
                 dag.edges_from[i].push_back(SyllableEdge{i, i + 2, std::string(sub2), true, 2.2});
             }
         }

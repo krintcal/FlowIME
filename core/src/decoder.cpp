@@ -148,7 +148,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     // Step 0: Determine reusable prefix from Incremental Session Cache
     // Lookback of 36 bytes covers up to 8-syllable phrases (e.g. 急性肺血栓栓塞症 = 30 chars)
     // Bypass cache when mid-sentence locked spans are active so Trigram re-optimizes the whole sentence!
-    constexpr size_t kSafetyLookback = 36;
+    constexpr size_t kSafetyLookback = 32;
     size_t reuse_lattice_until = 0;
     size_t reuse_beam_until = 0;
 
@@ -167,7 +167,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     }
 
     constexpr size_t kMaxSpanSyllables = 8;
-    constexpr size_t kMaxExpandedPathsPerStart = 128;
+    constexpr size_t kMaxExpandedPathsStart0 = 64;
+    constexpr size_t kMaxExpandedPathsMid = 28;
 
     struct SpanPart {
         std::string text;
@@ -234,9 +235,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             }
         }
 
-        size_t dict_limit = (sk.start == 0) ? (sk.end == n ? 220 : 24) : 10;
+        size_t dict_limit = (sk.start == 0) ? ((sk.end == n && sk.penalty == 0.0) ? 220 : 20) : 10;
         if (sk.is_initials) {
-            dict_limit = has_mixed_full ? ((sk.start == 0) ? 64 : 24) : ((sk.start == 0) ? 16 : 6);
+            dict_limit = has_mixed_full ? ((sk.start == 0) ? 48 : 20) : ((sk.start == 0) ? 16 : 6);
         }
 
         if (!sk.is_initials) {
@@ -308,9 +309,19 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         size_t paths_explored = 0;
         std::unordered_set<std::string> visited_span;
 
-        while (!pq.empty() && paths_explored < kMaxExpandedPathsPerStart) {
+        const size_t max_paths_here = (start == 0) ? kMaxExpandedPathsStart0 : kMaxExpandedPathsMid;
+        while (!pq.empty() && paths_explored < max_paths_here) {
             SearchFrame cur = pq.top();
             pq.pop();
+
+            // Lookup on pop so ALL zero-penalty full-syllable spans (depth 1..8, e.g. 急性肺血栓栓塞症)
+            // are guaranteed to be evaluated before ANY typo/abbrev paths consume the expansion budget!
+            if (cur.depth > 0) {
+                ++paths_explored;
+                add_nodes_for_span(SpanKey{
+                    start, cur.pos, cur.has_abbrev ? cur.init_key : cur.full_key, cur.has_abbrev, cur.penalty, cur.parts
+                });
+            }
 
             if (cur.depth >= kMaxSpanSyllables || cur.pos >= n) continue;
 
@@ -320,6 +331,15 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     continue;
                 }
 
+                bool next_abbrev = cur.has_abbrev || e.is_abbrev;
+                double next_pen = cur.penalty + e.penalty;
+
+                // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
+                // while preserving multi-letter initial abbreviations at start == 0 (e.g. zgr -> 中国人, wxsrf -> 微信输入法)!
+                if (!next_abbrev && next_pen > 4.4) continue;
+                if (next_abbrev && start == 0 && next_pen > 17.5) continue;
+                if (next_abbrev && start > 0 && (cur.depth >= 1 || next_pen > 4.4)) continue;
+
                 std::string next_full = cur.full_key;
                 if (!next_full.empty()) next_full.push_back(' ');
                 next_full += e.syllable;
@@ -328,23 +348,12 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 if (!next_init.empty()) next_init.push_back(' ');
                 next_init.push_back(e.syllable[0]);
 
+                std::string dedup_sig = std::to_string(e.end) + "|" + (next_abbrev ? ("M:" + next_full) : ("F:" + next_full));
+                if (!visited_span.insert(dedup_sig).second) continue;
+
                 auto next_parts = cur.parts;
                 next_parts.push_back(SpanPart{e.syllable, e.is_abbrev});
-
-                bool next_abbrev = cur.has_abbrev || e.is_abbrev;
-                double next_pen = cur.penalty + e.penalty;
-
-                std::string dedup_sig = std::to_string(e.end) + "|" + (next_abbrev ? ("M:" + next_full) : ("F:" + next_full));
-                if (visited_span.insert(dedup_sig).second) {
-                    ++paths_explored;
-                    add_nodes_for_span(SpanKey{
-                        start, e.end, next_abbrev ? next_init : next_full, next_abbrev, next_pen, next_parts
-                    });
-                }
-
-                if (cur.depth + 1 < kMaxSpanSyllables && e.end < n && paths_explored < kMaxExpandedPathsPerStart) {
-                    pq.push(SearchFrame{e.end, cur.depth + 1, next_full, next_init, next_abbrev, next_pen, std::move(next_parts)});
-                }
+                pq.push(SearchFrame{e.end, cur.depth + 1, std::move(next_full), std::move(next_init), next_abbrev, next_pen, std::move(next_parts)});
             }
         }
 
@@ -508,11 +517,13 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
     // 3a. Exact full-span dictionary matches (preserve Rime-Ice 2026 ordering; do NOT let legacy ARPA unigram re-shuffle!)
     bool has_zero_pen_exact_cn = false;
+    double best_zero_pen_cn_score = -1e9;
     for (const auto& node : lattice_from[0]) {
         if (node.end == n && node.extra_bonus >= -0.5 &&
             node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
             has_zero_pen_exact_cn = true;
-            break;
+            double zsc = node.unigram_score + node.extra_bonus + 0.35;
+            if (zsc > best_zero_pen_cn_score) best_zero_pen_cn_score = zsc;
         }
     }
 
@@ -520,12 +531,6 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     double best_exact_cn_score = -1e9;
     for (const auto& node : lattice_from[0]) {
         if (node.end == n) {
-            // If zero-penalty exact phrase(s) already exist (e.g. 输入法), skip heavily penalized typo-only full matches
-            // so clean prefix phrases (输入) stay immediately at #2!
-            if (has_zero_pen_exact_cn && node.extra_bonus <= -1.5 &&
-                node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
-                continue;
-            }
             double ctx_bg_bonus = 0.0;
             if (init_ctx != "<s>") {
                 NgramScoreResult ng = lexicon_.score_ngram("", init_ctx, node.word, static_cast<float>(node.unigram_score));
@@ -535,6 +540,13 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             }
             double user_bg = user_db_.lookup_user_bigram_boost(init_ctx, node.word, now_sec);
             double sc = node.unigram_score + node.extra_bonus + user_bg + ctx_bg_bonus + 0.35;
+            // If a strong zero-penalty exact phrase already exists (e.g. 输入法), skip weaker typo-only full matches
+            // so clean prefix phrases (输入) stay at #2 — but KEEP typo recoveries that genuinely beat obscure words
+            // (e.g. pengyu -> 朋友 beats 彭玉, zhida -> 知道 beats 之大, jintan -> 今天 beats 金坛)!
+            if (has_zero_pen_exact_cn && node.extra_bonus <= -1.5 && sc < best_zero_pen_cn_score - 0.10 &&
+                node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
+                continue;
+            }
             if (node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
                 has_exact_full_cn = true;
                 if (sc > best_exact_cn_score) best_exact_cn_score = sc;
