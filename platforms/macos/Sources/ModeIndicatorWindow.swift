@@ -27,18 +27,19 @@ final class ModeIndicatorWindow: NSPanel {
         effectView.blendingMode = .behindWindow
         effectView.state = .active
         effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 8
+        effectView.layer?.cornerRadius = 9
+        effectView.layer?.cornerCurve = .continuous
         effectView.layer?.masksToBounds = true
-        effectView.layer?.borderWidth = 0.75
-        effectView.frame = NSRect(x: 0, y: 0, width: 42, height: 28)
+        effectView.layer?.borderWidth = 0.5
+        effectView.frame = NSRect(x: 0, y: 0, width: 42, height: 26)
 
         tintView.wantsLayer = true
         tintView.frame = effectView.bounds
         effectView.addSubview(tintView)
 
         label.alignment = .center
-        label.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        label.frame = NSRect(x: 0, y: 5, width: 42, height: 18)
+        label.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        label.frame = NSRect(x: 0, y: 4, width: 42, height: 18)
         effectView.addSubview(label)
 
         contentView = effectView
@@ -50,24 +51,24 @@ final class ModeIndicatorWindow: NSPanel {
         let dark = AppearanceSettings.shared.resolvedIsDark
         effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         effectView.material = dark ? .hudWindow : .popover
-        effectView.layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.10)).cgColor
+        effectView.layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.08)).cgColor
         tintView.layer?.backgroundColor = (dark
-            ? NSColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 0.80)
-            : NSColor(white: 1.0, alpha: 0.82)
+            ? NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.54)
+            : NSColor(white: 1.0, alpha: 0.62)
         ).cgColor
 
         let isChinese = (badge == "中")
         label.stringValue = badge
         label.textColor = (isChinese || badge.hasPrefix("短语"))
             ? AppearanceSettings.shared.effectiveAccentColor
-            : (dark ? NSColor.white.withAlphaComponent(0.84) : NSColor.black.withAlphaComponent(0.75))
+            : (dark ? NSColor.white.withAlphaComponent(0.86) : NSColor.black.withAlphaComponent(0.76))
 
-        let measuredW = badge.size(withAttributes: [.font: label.font ?? NSFont.systemFont(ofSize: 13, weight: .semibold)]).width
-        let width: CGFloat = max(isChinese ? 36 : 44, ceil(measuredW + 18))
-        let size = NSSize(width: width, height: 28)
+        let measuredW = badge.size(withAttributes: [.font: label.font ?? NSFont.systemFont(ofSize: 12.5, weight: .medium)]).width
+        let width: CGFloat = max(isChinese ? 34 : 42, ceil(measuredW + 18))
+        let size = NSSize(width: width, height: 26)
         effectView.frame = NSRect(origin: .zero, size: size)
         tintView.frame = NSRect(origin: .zero, size: size)
-        label.frame = NSRect(x: 0, y: 5, width: width, height: 18)
+        label.frame = NSRect(x: 0, y: 4, width: width, height: 18)
 
         let origin = NSPoint(x: round(caret.minX), y: round(caret.minY - size.height - 8))
         setFrame(NSRect(origin: origin, size: size), display: true)

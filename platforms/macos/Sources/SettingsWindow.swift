@@ -497,13 +497,14 @@ struct SettingsRootView: View {
                         .interpolation(.high)
                         .frame(width: 34, height: 34)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("FlowIME").font(.system(size: 14, weight: .semibold))
-                        Text("v0.4.0-beta").font(.system(size: 11)).foregroundColor(.secondary)
+                        Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
+                        Text("v0.4.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
+                .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
 
                 // Clean 5-Tab Navigation
                 List(selection: $vm.selectedTab) {
@@ -515,16 +516,16 @@ struct SettingsRootView: View {
                 }
                 .listStyle(.sidebar)
 
-                Divider()
+                Divider().opacity(0.6)
 
                 // Compact Input Source Status Footer
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 7) {
                         Circle()
                             .fill(vm.imeEnabled ? Color.green : (vm.imeRegistered ? Color.orange : Color.secondary))
                             .frame(width: 7, height: 7)
                         Text(vm.imeEnabled ? "输入法已启用" : (vm.imeRegistered ? "已注册 · 未启用" : "未在系统启用"))
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(.secondary)
                     }
                     if !vm.imeEnabled {
@@ -537,28 +538,29 @@ struct SettingsRootView: View {
                         .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 14).padding(.vertical, 12)
             }
-            .navigationSplitViewColumnWidth(min: 175, ideal: 185, max: 205)
+            .navigationSplitViewColumnWidth(min: 185, ideal: 196, max: 215)
         } detail: {
             VStack(spacing: 0) {
                 if !vm.statusBanner.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: vm.statusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 12.5))
                             .foregroundColor(vm.statusIsError ? .orange : accentSwiftUI)
                         Text(vm.statusBanner).font(.system(size: 12.5))
                         Spacer()
                         Button { vm.statusBanner = "" } label: {
-                            Image(systemName: "xmark").font(.system(size: 11))
+                            Image(systemName: "xmark").font(.system(size: 10.5, weight: .medium))
                         }.buttonStyle(.plain).foregroundColor(.secondary)
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background((vm.statusIsError ? Color.orange : accentSwiftUI).opacity(0.10))
-                    Divider()
+                    .padding(.horizontal, 20).padding(.vertical, 9)
+                    .background((vm.statusIsError ? Color.orange : accentSwiftUI).opacity(0.08))
+                    Divider().opacity(0.6)
                 }
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 24) {
                         switch vm.selectedTab {
                         case 0: inputTab
                         case 1: appearanceTab
@@ -567,23 +569,24 @@ struct SettingsRootView: View {
                         default: advancedTab
                         }
                     }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 22)
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 26)
                     .frame(maxWidth: 740, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
         }
-        .frame(minWidth: 780, minHeight: 560)
+        .frame(minWidth: 800, minHeight: 580)
     }
 
     // MARK: - Native macOS Grouped Row Helpers
 
     private func settingsSection<Content: View>(title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             if let t = title {
                 Text(t)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.secondary)
                     .padding(.leading, 4)
             }
@@ -591,8 +594,12 @@ struct SettingsRootView: View {
                 content()
             }
             .background(Color(nsColor: .controlBackgroundColor))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.07), lineWidth: 0.75))
-            .cornerRadius(10)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.primary.opacity(0.075), lineWidth: 0.5)
+            )
+            .shadow(color: Color.black.opacity(0.03), radius: 2, x: 0, y: 1)
 
             if let f = footer {
                 Text(f)
@@ -605,8 +612,8 @@ struct SettingsRootView: View {
     }
 
     private func switchRow(_ title: String, subtitle: String? = nil, isOn: Binding<Bool>, onChange: @escaping () -> Void) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 Text(title).font(.system(size: 13))
                 if let sub = subtitle {
                     Text(sub).font(.system(size: 11.5)).foregroundColor(.secondary)
@@ -620,12 +627,36 @@ struct SettingsRootView: View {
                 .tint(accentSwiftUI)
                 .onChange(of: isOn.wrappedValue) { onChange() }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
     }
 
     private func rowDivider() -> some View {
-        Divider().padding(.leading, 14)
+        Divider().opacity(0.55).padding(.leading, 16)
+    }
+
+    private func iconBadge(_ systemName: String, active: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(active ? accentSwiftUI.opacity(0.12) : Color.primary.opacity(0.05))
+                .frame(width: 28, height: 28)
+            Image(systemName: systemName)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(active ? accentSwiftUI : .secondary)
+        }
+    }
+
+    private func shortcutPill(_ key: String, _ desc: String) -> some View {
+        HStack(spacing: 4) {
+            Text(key)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            Text(desc)
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+        }
     }
 
     // MARK: - Tab 0: 输入 (Clean Default Landing Page)
@@ -635,24 +666,33 @@ struct SettingsRootView: View {
             Text("输入").font(.title2).fontWeight(.semibold)
 
             settingsSection(title: "拼音方案") {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 6) {
-                        schemaButton("全拼", tag: 0)
-                        schemaButton("小鹤双拼", tag: 1)
-                        schemaButton("自然码", tag: 2)
-                        schemaButton("微软双拼", tag: 3)
-                        schemaButton("搜狗双拼", tag: 4)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("输入方案").font(.system(size: 13))
+                        Spacer()
+                        Picker("", selection: $vm.schema) {
+                            Text("全拼").tag(UInt32(0))
+                            Text("小鹤双拼").tag(UInt32(1))
+                            Text("自然码").tag(UInt32(2))
+                            Text("微软双拼").tag(UInt32(3))
+                            Text("搜狗双拼").tag(UInt32(4))
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        .onChange(of: vm.schema) { vm.pushConfig() }
                     }
+
                     if vm.schema != 0 && vm.showDoublePinyinMap {
                         Text("声母：V=zh I=ch U=sh  ·  韵母：Q=iu W=ei R=uan T=ue Y=un O=uo P=ie S=ong D=ai F=en G=eng H=ang J=an K=ing L=iang Z=ou X=ia C=ao V=ui B=in N=iao M=ian")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(.secondary)
-                            .padding(8)
-                            .background(Color.primary.opacity(0.04))
-                            .cornerRadius(6)
+                            .padding(10)
+                            .background(Color.primary.opacity(0.035))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                 }
-                .padding(14)
+                .padding(.horizontal, 16).padding(.vertical, 13)
 
                 rowDivider()
 
@@ -669,7 +709,7 @@ struct SettingsRootView: View {
                         .font(.system(size: 13))
                         .onChange(of: vm.pageSize) { vm.pushConfig() }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
+                .padding(.horizontal, 16).padding(.vertical, 11)
 
                 rowDivider()
 
@@ -686,13 +726,10 @@ struct SettingsRootView: View {
                     .frame(width: 120)
                     .onChange(of: vm.shiftMode) { vm.pushConfig() }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 9)
+                .padding(.horizontal, 16).padding(.vertical, 10)
             }
 
-            settingsSection(
-                title: "输入习惯",
-                footer: "快捷键：Ctrl+Z 撤销上屏 · Option+←/→ 改字 · Shift+←/→ 句内锁词 · Option+↓ 展开网格"
-            ) {
+            settingsSection(title: "输入习惯") {
                 switchRow("拼写纠错", subtitle: "自动纠正邻键误触、漏键、多敲与倒序", isOn: $vm.typoCorrection) { vm.pushConfig() }
                 rowDivider()
                 switchRow("智能标点", subtitle: "数字后的小数点与冒号自动输出半角", isOn: $vm.smartPunctuation) { vm.pushConfig() }
@@ -707,6 +744,16 @@ struct SettingsRootView: View {
                 rowDivider()
                 switchRow("Esc 自动切英文", subtitle: "在终端与代码编辑器中按 Esc 切回英文", isOn: $vm.escAutoEnglish) { vm.pushConfig() }
             }
+
+            HStack(spacing: 14) {
+                shortcutPill("⌃Z", "撤销上屏")
+                shortcutPill("⌥←→", "移动光标")
+                shortcutPill("⇧←→", "句内锁词")
+                shortcutPill("⌥↓", "选字网格")
+                Spacer()
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, -10)
 
             settingsSection(title: "联想与混输") {
                 switchRow("中英混输", subtitle: "中文模式下自动识别英文单词", isOn: $vm.englishMixed) { vm.pushConfig() }
@@ -761,62 +808,69 @@ struct SettingsRootView: View {
         }
     }
 
-    private func schemaButton(_ title: String, tag: UInt32) -> some View {
-        let active = (vm.schema == tag)
-        return Button {
-            vm.schema = tag
-            vm.pushConfig()
-        } label: {
-            Text(title)
-                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(active ? accentSwiftUI : Color.primary.opacity(0.05))
-                .foregroundColor(active ? .white : .primary)
-                .cornerRadius(7)
-        }.buttonStyle(.plain)
-    }
-
     // MARK: - Tab 1: 外观
 
     private var appearanceTab: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("外观").font(.title2).fontWeight(.semibold)
 
-            // Live Candidate Preview Stage
+            // Live Candidate Preview Stage (macOS subtle ambient wallpaper gradient)
             ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(vm.previewDarkMode
-                          ? Color(red: 0.12, green: 0.13, blue: 0.15)
-                          : Color(red: 0.94, green: 0.95, blue: 0.97))
-                    .frame(height: vm.layout == .vertical ? 230 : 126)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: vm.previewDarkMode
+                                ? [Color(red: 0.10, green: 0.12, blue: 0.16), Color(red: 0.14, green: 0.15, blue: 0.20)]
+                                : [Color(red: 0.92, green: 0.94, blue: 0.97), Color(red: 0.96, green: 0.95, blue: 0.97)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.primary.opacity(0.07), lineWidth: 0.5)
+                    )
+                    .frame(height: vm.layout == .vertical ? 248 : 142)
 
-                liveCandidateCard(
-                    preedit: "jin'tian'tian'qi",
-                    auxHint: nil,
-                    items: [
-                        FlowCandidateItem(index: 0, text: "今天天气", comment: nil, source: 3),
-                        FlowCandidateItem(index: 1, text: "今天", comment: nil, source: 0),
-                        FlowCandidateItem(index: 2, text: "今", comment: nil, source: 0),
-                        FlowCandidateItem(index: 3, text: "近", comment: nil, source: 0),
-                        FlowCandidateItem(index: 4, text: "进", comment: nil, source: 0),
-                    ],
-                    highlighted: vm.previewHighlightIdx,
-                    hasPrev: false, hasNext: true, expandedGrid: false,
-                    darkOverride: vm.previewDarkMode,
-                    onSelect: { idx in withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) { vm.previewHighlightIdx = idx } },
-                    onPage: { _ in }, onExpand: {}
-                )
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 1) {
+                        Text("jin'tian'tian'qi")
+                            .font(.system(size: 13))
+                            .underline(true, color: accentSwiftUI)
+                            .foregroundColor(vm.previewDarkMode ? .white.opacity(0.85) : .black.opacity(0.75))
+                        Rectangle()
+                            .fill(accentSwiftUI)
+                            .frame(width: 1.5, height: 15)
+                    }
+                    .padding(.leading, 4)
+
+                    liveCandidateCard(
+                        preedit: "jin'tian'tian'qi",
+                        auxHint: nil,
+                        items: [
+                            FlowCandidateItem(index: 0, text: "今天天气", comment: nil, source: 3),
+                            FlowCandidateItem(index: 1, text: "今天", comment: nil, source: 0),
+                            FlowCandidateItem(index: 2, text: "今", comment: nil, source: 0),
+                            FlowCandidateItem(index: 3, text: "近", comment: nil, source: 0),
+                            FlowCandidateItem(index: 4, text: "进", comment: nil, source: 0),
+                        ],
+                        highlighted: vm.previewHighlightIdx,
+                        hasPrev: false, hasNext: true, expandedGrid: false,
+                        darkOverride: vm.previewDarkMode,
+                        onSelect: { idx in withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) { vm.previewHighlightIdx = idx } },
+                        onPage: { _ in }, onExpand: {}
+                    )
+                }
             }
             .overlay(alignment: .topTrailing) {
                 Button {
                     vm.previewDarkMode.toggle()
                 } label: {
                     Image(systemName: vm.previewDarkMode ? "sun.max.fill" : "moon.fill")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundColor(vm.previewDarkMode ? .white.opacity(0.8) : .secondary)
                         .padding(7)
-                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.85))
+                        .background((vm.previewDarkMode ? Color.white.opacity(0.12) : Color.white.opacity(0.75)))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -980,18 +1034,16 @@ struct SettingsRootView: View {
             let userPacksCount = vm.packs.filter { !$0.isSystem }.count
             settingsSection(title: "已安装词库（\(userPacksCount) 个扩展词包）") {
                 ForEach(vm.packs) { pack in
-                    HStack(spacing: 10) {
-                        Image(systemName: pack.isSystem ? "book.closed" : "books.vertical")
-                            .font(.system(size: 15))
-                            .foregroundColor(pack.enabled ? accentSwiftUI : .secondary)
-                            .frame(width: 24)
+                    HStack(spacing: 12) {
+                        iconBadge(pack.isSystem ? "book.closed" : "books.vertical", active: pack.enabled)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(pack.name).font(.system(size: 13, weight: .medium))
                                 if pack.isSystem {
                                     Text("内置").font(.system(size: 10.5))
                                         .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(Color.primary.opacity(0.06)).foregroundColor(.secondary).cornerRadius(4)
+                                        .background(Color.primary.opacity(0.06)).foregroundColor(.secondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                             }
                             Text("\(vm.formatCount(pack.entryCount)) 词条")
@@ -1019,14 +1071,14 @@ struct SettingsRootView: View {
                             }.buttonStyle(.borderless).foregroundColor(.secondary)
                         }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
                     if pack.id != vm.packs.last?.id { rowDivider() }
                 }
                 if userPacksCount == 0 {
                     rowDivider()
-                    Text("将专业词库（如医学、编程、法律）拖入上方后，会显示在这里供随时开关或移除。")
+                    Text("将专业词库（如医学、编程、法律）拖入上方，或在下方一键按需安装。")
                         .font(.system(size: 11.5)).foregroundColor(.secondary)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
                 }
             }
 
@@ -1035,11 +1087,8 @@ struct SettingsRootView: View {
                 ForEach(CuratedPackItem.catalog) { item in
                     let installed = vm.isCuratedInstalled(item)
                     let busy = (vm.downloadingPackId == item.id)
-                    HStack(spacing: 10) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 14))
-                            .foregroundColor(installed ? accentSwiftUI : .secondary)
-                            .frame(width: 24)
+                    HStack(spacing: 12) {
+                        iconBadge(item.icon, active: installed)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name).font(.system(size: 13, weight: .medium))
                             Text(item.subtitle).font(.system(size: 11.5)).foregroundColor(.secondary)
@@ -1050,8 +1099,8 @@ struct SettingsRootView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundColor(accentSwiftUI)
                                 .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(accentSwiftUI.opacity(0.12))
-                                .cornerRadius(6)
+                                .background(accentSwiftUI.opacity(0.11))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         } else if busy {
                             ProgressView().controlSize(.small)
                         } else {
@@ -1061,7 +1110,7 @@ struct SettingsRootView: View {
                                 .disabled(vm.downloadingPackId != nil)
                         }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
                     if item.id != CuratedPackItem.catalog.last?.id { rowDivider() }
                 }
             }
@@ -1325,75 +1374,92 @@ struct SettingsRootView: View {
         onExpand: @escaping () -> Void
     ) -> some View {
         let isDark = darkOverride ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-        let cardBg = isDark ? Color(red: 0.14, green: 0.15, blue: 0.17).opacity(vm.panelOpacity) : Color.white.opacity(vm.panelOpacity)
-        let textPrimary = isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
+        let cardBg = isDark ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(vm.panelOpacity * 0.88) : Color.white.opacity(vm.panelOpacity * 0.86)
+        let textPrimary = isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.88)
         let textSecondary = isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42)
-        let pillRadius = max(5, vm.cornerRadius - 4)
+        let pillRadius = max(6, vm.cornerRadius - 4)
 
         return VStack(alignment: .leading, spacing: 6) {
             if vm.showPreeditInPanel && (!preedit.isEmpty || auxHint != nil) {
                 HStack {
                     if !preedit.isEmpty {
                         Text(preedit)
-                            .font(.system(size: vm.fontSize - 2, weight: .medium))
-                            .foregroundColor(isDark ? .white.opacity(0.78) : .black.opacity(0.68))
+                            .font(.system(size: vm.fontSize - 2.2, weight: .medium))
+                            .foregroundColor(isDark ? .white.opacity(0.80) : .black.opacity(0.70))
                     }
                     Spacer()
                     if let hint = auxHint {
-                        Text(hint).font(.system(size: vm.fontSize - 3.5, weight: .medium)).foregroundColor(accentSwiftUI)
+                        Text(hint).font(.system(size: vm.fontSize - 3.2, weight: .medium)).foregroundColor(accentSwiftUI)
                     }
                 }
                 .padding(.horizontal, 6)
-                Rectangle().fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)).frame(height: 0.6)
+                Rectangle().fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.065)).frame(height: 0.5)
             }
 
             if vm.layout == .horizontal {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         let sel = (idx == highlighted)
                         Button { onSelect(idx) } label: {
-                            HStack(spacing: 4) {
-                                Text("\(idx + 1)").font(.system(size: vm.fontSize - 2.5, weight: .medium, design: .monospaced))
-                                    .foregroundColor(sel ? .white.opacity(0.84) : textSecondary)
+                            HStack(spacing: 5) {
+                                Text("\(idx + 1)").font(.system(size: vm.fontSize - 3.0, weight: .regular, design: .monospaced))
+                                    .foregroundColor(sel ? .white.opacity(0.85) : textSecondary)
                                 Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(sel ? .white : textPrimary)
                             }
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(sel ? accentSwiftUI : Color.clear).cornerRadius(pillRadius)
+                            .padding(.horizontal, 9).padding(.vertical, 5.5)
+                            .background(sel ? accentSwiftUI : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: pillRadius, style: .continuous))
                         }.buttonStyle(.plain)
                     }
                     if hasPrev || hasNext {
-                        HStack(spacing: 3) {
-                            Button("‹") { onPage(-1) }.buttonStyle(.plain).foregroundColor(hasPrev ? textPrimary : textSecondary.opacity(0.3))
-                            Button("›") { onPage(1) }.buttonStyle(.plain).foregroundColor(hasNext ? textPrimary : textSecondary.opacity(0.3))
-                            Button("⌄") { onExpand() }.buttonStyle(.plain).foregroundColor(accentSwiftUI)
-                        }.padding(.leading, 4)
+                        Rectangle()
+                            .fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
+                            .frame(width: 0.5, height: 14)
+                            .padding(.horizontal, 2)
+                        HStack(spacing: 6) {
+                            Button { onPage(-1) } label: {
+                                Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                            }.buttonStyle(.plain).foregroundColor(hasPrev ? textPrimary.opacity(0.76) : textSecondary.opacity(0.25))
+                            Button { onPage(1) } label: {
+                                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                            }.buttonStyle(.plain).foregroundColor(hasNext ? textPrimary.opacity(0.76) : textSecondary.opacity(0.25))
+                            Button { onExpand() } label: {
+                                Image(systemName: expandedGrid ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold))
+                            }.buttonStyle(.plain).foregroundColor(accentSwiftUI)
+                        }
+                        .padding(.trailing, 2)
                     }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         let sel = (idx == highlighted)
                         Button { onSelect(idx) } label: {
-                            HStack(spacing: 7) {
-                                Text("\(idx + 1)").font(.system(size: vm.fontSize - 2.5, weight: .medium, design: .monospaced))
-                                    .foregroundColor(sel ? .white.opacity(0.84) : textSecondary)
+                            HStack(spacing: 8) {
+                                Text("\(idx + 1)").font(.system(size: vm.fontSize - 3.0, weight: .regular, design: .monospaced))
+                                    .foregroundColor(sel ? .white.opacity(0.85) : textSecondary)
                                 Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(sel ? .white : textPrimary)
-                                Spacer(minLength: 16)
+                                Spacer(minLength: 18)
                             }
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(sel ? accentSwiftUI : Color.clear).cornerRadius(pillRadius)
+                            .padding(.horizontal, 10).padding(.vertical, 5.5)
+                            .background(sel ? accentSwiftUI : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: pillRadius, style: .continuous))
                         }.buttonStyle(.plain)
                     }
-                }.frame(minWidth: 185)
+                }.frame(minWidth: 192)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(.ultraThinMaterial)
         .background(cardBg)
-        .overlay(RoundedRectangle(cornerRadius: vm.cornerRadius).stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.7))
-        .cornerRadius(vm.cornerRadius)
-        .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14), radius: 14, x: 0, y: 6)
+        .clipShape(RoundedRectangle(cornerRadius: vm.cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: vm.cornerRadius, style: .continuous)
+                .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.5)
+        )
+        .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 14, x: 0, y: 6)
     }
 
     private func pickAndImport(asPack: Bool) {
@@ -1417,9 +1483,12 @@ final class SettingsWindowController: NSWindowController {
         let hosting = NSHostingController(rootView: SettingsRootView())
         let win = NSWindow(contentViewController: hosting)
         win.title = "FlowIME"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.toolbarStyle = .unified
+        win.isMovableByWindowBackground = true
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        win.titlebarAppearsTransparent = false
-        win.setContentSize(NSSize(width: 820, height: 600))
+        win.setContentSize(NSSize(width: 840, height: 620))
         win.center()
         super.init(window: win)
     }

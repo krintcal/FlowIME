@@ -213,13 +213,16 @@ final class CandidateCanvasView: NSView {
     private var prevBtnRect: NSRect = .zero
     private var nextBtnRect: NSRect = .zero
     private var expandBtnRect: NSRect = .zero
+    private var controlDividerX: CGFloat? = nil
     private var hoveredIndex: Int? = nil
+    private var hoveredControl: Int = 0 // 0=none, 1=prev, 2=next, 3=expand
 
-    // Dedicated subview stack: backdropView (flipped: tint + hover + sliding highlight) -> foregroundView (crisp text)
+    // Dedicated subview stack: backdropView (flipped: tint + rim + hover + sliding highlight) -> foregroundView (crisp text)
     private let backdropView = CandidateBackdropView()
     private let foregroundView = CandidateForegroundView()
 
     private let tintLayer = CALayer()
+    private let rimLayer = CALayer()
     private let hoverLayer = CALayer()
     private let highlightLayer = CALayer()
     private var hasAnimatedHighlight = false
@@ -235,12 +238,15 @@ final class CandidateCanvasView: NSView {
         backdropView.layer?.isGeometryFlipped = true
         backdropView.layer?.masksToBounds = false
         backdropView.layer?.addSublayer(tintLayer)
+        backdropView.layer?.addSublayer(rimLayer)
 
         hoverLayer.cornerRadius = 7
+        hoverLayer.cornerCurve = .continuous
         hoverLayer.opacity = 0
         backdropView.layer?.addSublayer(hoverLayer)
 
         highlightLayer.cornerRadius = 7
+        highlightLayer.cornerCurve = .continuous
         highlightLayer.opacity = 0
         backdropView.layer?.addSublayer(highlightLayer)
 
@@ -278,17 +284,22 @@ final class CandidateCanvasView: NSView {
         foregroundView.frame = boundsRect
 
         let cr = AppearanceSettings.shared.cornerRadius
-        let pillCr = max(5, cr - 4)
+        let pillCr = max(6, cr - 4)
         let dark = isDark
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         tintLayer.frame = boundsRect
-        // Subtle porcelain-white (light) / deep charcoal (dark) tint prevents behind-window dark apps
-        // from muddying the light-mode candidate bar into low-contrast gray
+        // Restrained translucent glaze lets native macOS vibrancy breathe while preserving legibility
         tintLayer.backgroundColor = (dark
-            ? NSColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 0.78)
-            : NSColor(white: 1.0, alpha: 0.80)
+            ? NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.56)
+            : NSColor(white: 1.0, alpha: 0.58)
+        ).cgColor
+        // Subtle 0.5pt top inner rim highlight (classic native macOS popover glass bevel)
+        rimLayer.frame = NSRect(x: cr * 0.5, y: 0.5, width: max(0, boundsRect.width - cr), height: 0.5)
+        rimLayer.backgroundColor = (dark
+            ? NSColor.white.withAlphaComponent(0.14)
+            : NSColor.white.withAlphaComponent(0.68)
         ).cgColor
         highlightLayer.cornerRadius = pillCr
         hoverLayer.cornerRadius = pillCr
@@ -313,31 +324,32 @@ final class CandidateCanvasView: NSView {
     private func computeLayout(for resp: FlowResponse) -> NSSize {
         let settings = AppearanceSettings.shared
         let activeFont = NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
-        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 2.5, weight: .medium)
-        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
-        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.0, weight: .medium)
+        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
+        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
+        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
 
         let padX: CGFloat = 10
-        let padY: CGFloat = 7
+        let padY: CGFloat = 8
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
-        let headerHeight: CGFloat = showHeader ? 27 : 0
+        let headerHeight: CGFloat = showHeader ? 30 : 0
 
         itemRects.removeAll()
         prevBtnRect = .zero
         nextBtnRect = .zero
         expandBtnRect = .zero
+        controlDividerX = nil
 
         // Mode A: 5x5 Expandable Multi-Row Candidate Grid
         if resp.expandedGrid {
             let cols = 5
-            let rowHeight: CGFloat = settings.fontSize + 13
-            var colW: CGFloat = 78
+            let rowHeight: CGFloat = settings.fontSize + 15
+            var colW: CGFloat = 82
             for item in resp.candidates {
-                let tw = item.text.size(withAttributes: [.font: activeFont]).width + 34
-                colW = max(colW, min(tw, 134))
+                let tw = item.text.size(withAttributes: [.font: activeFont]).width + 38
+                colW = max(colW, min(tw, 138))
             }
-            let gapX: CGFloat = 4
-            let gapY: CGFloat = 3
+            let gapX: CGFloat = 5
+            let gapY: CGFloat = 4
             let startY = padY + headerHeight
             let rows = max(1, (resp.candidates.count + cols - 1) / cols)
 
@@ -350,18 +362,18 @@ final class CandidateCanvasView: NSView {
             }
 
             let totalW = padX * 2 + CGFloat(cols) * colW + CGFloat(cols - 1) * gapX
-            let footY = startY + CGFloat(rows) * (rowHeight + gapY) + 2
-            prevBtnRect = NSRect(x: totalW - padX - 60, y: footY, width: 18, height: 18)
-            nextBtnRect = NSRect(x: totalW - padX - 40, y: footY, width: 18, height: 18)
-            expandBtnRect = NSRect(x: totalW - padX - 20, y: footY, width: 20, height: 18)
-            return NSSize(width: ceil(totalW), height: ceil(footY + 22 + padY))
+            let footY = startY + CGFloat(rows) * (rowHeight + gapY) + 4
+            prevBtnRect = NSRect(x: totalW - padX - 64, y: footY, width: 20, height: 20)
+            nextBtnRect = NSRect(x: totalW - padX - 42, y: footY, width: 20, height: 20)
+            expandBtnRect = NSRect(x: totalW - padX - 20, y: footY, width: 20, height: 20)
+            return NSSize(width: ceil(totalW), height: ceil(footY + 24 + padY))
         }
 
-        // Mode B: Horizontal Single-Row (WeChat default)
+        // Mode B: Horizontal Single-Row
         if settings.layout == .horizontal {
             var curX: CGFloat = padX
             let rowY: CGFloat = padY + headerHeight
-            let rowHeight: CGFloat = settings.fontSize + 13
+            let rowHeight: CGFloat = settings.fontSize + 14
 
             let maxItemTextW: CGFloat = 220
             for (idx, item) in resp.candidates.enumerated() {
@@ -370,44 +382,47 @@ final class CandidateCanvasView: NSView {
                 let clampedTextW = min(rawTextW, maxItemTextW)
                 var commentW: CGFloat = 0
                 if let c = item.comment, !c.isEmpty {
-                    commentW = min(c.size(withAttributes: [.font: commentFont]).width, 64) + 5
+                    commentW = min(c.size(withAttributes: [.font: commentFont]).width, 64) + 6
                 }
-                let w = ceil(8 + numSize.width + 5 + clampedTextW + commentW + 10)
+                let w = ceil(9 + numSize.width + 6 + clampedTextW + commentW + 10)
                 itemRects.append(NSRect(x: curX, y: rowY, width: w, height: rowHeight))
-                curX += w + 4
+                curX += w + 5
             }
 
             if resp.hasPrevPage || resp.hasNextPage {
-                curX += 2
-                prevBtnRect = NSRect(x: curX, y: rowY + (rowHeight - 20) / 2, width: 17, height: 20)
-                curX += 17
-                nextBtnRect = NSRect(x: curX, y: rowY + (rowHeight - 20) / 2, width: 17, height: 20)
-                curX += 18
-                expandBtnRect = NSRect(x: curX, y: rowY + (rowHeight - 20) / 2, width: 18, height: 20)
-                curX += 18
+                curX += 1
+                controlDividerX = curX
+                curX += 6
+                let btnY = rowY + (rowHeight - 20) / 2
+                prevBtnRect = NSRect(x: curX, y: btnY, width: 19, height: 20)
+                curX += 19
+                nextBtnRect = NSRect(x: curX, y: btnY, width: 19, height: 20)
+                curX += 20
+                expandBtnRect = NSRect(x: curX, y: btnY, width: 20, height: 20)
+                curX += 20
             }
 
             var headerW: CGFloat = 0
             if showHeader {
                 let preText = resp.preeditDisplay ?? ""
-                headerW = preText.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 16
+                headerW = preText.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 18
                 if let hint = resp.auxHint {
-                    headerW += hint.size(withAttributes: [.font: commentFont]).width + 18
+                    headerW += hint.size(withAttributes: [.font: commentFont]).width + 20
                 }
             }
 
-            let totalW = max(curX + padX - 4, max(headerW, 136))
+            let totalW = max(curX + padX - 4, max(headerW, 144))
             let totalH = rowY + rowHeight + padY
             return NSSize(width: ceil(totalW), height: ceil(totalH))
         }
 
         // Mode C: Vertical List
         var curY: CGFloat = padY + headerHeight
-        let rowHeight: CGFloat = settings.fontSize + 12
-        var maxW: CGFloat = 176
+        let rowHeight: CGFloat = settings.fontSize + 14
+        var maxW: CGFloat = 186
 
         if showHeader, let pre = resp.preeditDisplay {
-            maxW = max(maxW, pre.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 20)
+            maxW = max(maxW, pre.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 24)
         }
 
         for (idx, item) in resp.candidates.enumerated() {
@@ -417,21 +432,21 @@ final class CandidateCanvasView: NSView {
             if let c = item.comment, !c.isEmpty {
                 commentW = c.size(withAttributes: [.font: commentFont]).width + 8
             }
-            let w = 10 + numSize.width + 7 + min(textSize.width, 260) + commentW + 14
+            let w = 10 + numSize.width + 8 + min(textSize.width, 260) + commentW + 16
             maxW = min(max(maxW, w + padX * 2), 340)
         }
 
         for _ in 0..<resp.candidates.count {
             itemRects.append(NSRect(x: padX, y: curY, width: maxW - padX * 2, height: rowHeight))
-            curY += rowHeight + 2
+            curY += rowHeight + 3
         }
 
         if resp.hasPrevPage || resp.hasNextPage {
-            let footY = curY + 2
-            prevBtnRect = NSRect(x: maxW - padX - 60, y: footY, width: 18, height: 18)
-            nextBtnRect = NSRect(x: maxW - padX - 40, y: footY, width: 18, height: 18)
-            expandBtnRect = NSRect(x: maxW - padX - 20, y: footY, width: 18, height: 18)
-            curY += 22
+            let footY = curY + 3
+            prevBtnRect = NSRect(x: maxW - padX - 64, y: footY, width: 20, height: 20)
+            nextBtnRect = NSRect(x: maxW - padX - 42, y: footY, width: 20, height: 20)
+            expandBtnRect = NSRect(x: maxW - padX - 20, y: footY, width: 20, height: 20)
+            curY += 24
         }
 
         return NSSize(width: ceil(maxW), height: ceil(curY + padY - 2))
@@ -473,18 +488,37 @@ final class CandidateCanvasView: NSView {
         }
     }
 
+    private func drawSymbol(_ name: String, in rect: NSRect, color: NSColor, pointSize: CGFloat = 10.5) {
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else { return }
+        let tinted = NSImage(size: base.size, flipped: false) { r in
+            color.setFill()
+            r.fill()
+            base.draw(in: r, from: .zero, operation: .destinationIn, fraction: 1.0)
+            return true
+        }
+        let sz = tinted.size
+        let dest = NSRect(
+            x: round(rect.midX - sz.width / 2),
+            y: round(rect.midY - sz.height / 2),
+            width: sz.width,
+            height: sz.height
+        )
+        tinted.draw(in: dest)
+    }
+
     private func drawForeground(_ dirtyRect: NSRect) {
         guard let resp = response else { return }
         let settings = AppearanceSettings.shared
         let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
         let activeFont = NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
-        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 2.5, weight: .medium)
-        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
-        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.0, weight: .medium)
+        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
+        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
+        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
 
         let dark = isDark
         let primaryText = dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88)
-        let secondaryText = dark ? NSColor.white.withAlphaComponent(0.48) : NSColor.black.withAlphaComponent(0.44)
+        let secondaryText = dark ? NSColor.white.withAlphaComponent(0.46) : NSColor.black.withAlphaComponent(0.42)
         let accent = settings.effectiveAccentColor
 
         let truncStyle = NSMutableParagraphStyle()
@@ -493,56 +527,56 @@ final class CandidateCanvasView: NSView {
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
         if showHeader {
             let preText = resp.preeditDisplay ?? ""
-            let hintText = resp.auxHint ?? (resp.expandedGrid ? "多行选字网格 · Esc 收起" : nil)
+            let hintText = resp.auxHint ?? (resp.expandedGrid ? "选字网格 · Esc 收起" : nil)
             var hintReservedW: CGFloat = 0
             if let hint = hintText {
                 let attrs: [NSAttributedString.Key: Any] = [.font: commentFont, .foregroundColor: accent]
                 let hs = hint.size(withAttributes: attrs)
-                hintReservedW = hs.width + 14
-                let hx = preText.isEmpty ? 13 : max(13, bounds.width - hs.width - 12)
-                hint.draw(at: NSPoint(x: hx, y: 8), withAttributes: attrs)
+                hintReservedW = hs.width + 16
+                let hx = preText.isEmpty ? 14 : max(14, bounds.width - hs.width - 13)
+                hint.draw(at: NSPoint(x: hx, y: 9.5), withAttributes: attrs)
             }
 
             if !preText.isEmpty {
-                let maxPreW = max(40, bounds.width - 26 - hintReservedW)
-                let preRect = NSRect(x: 13, y: 7, width: maxPreW, height: 18)
+                let maxPreW = max(40, bounds.width - 28 - hintReservedW)
+                let preRect = NSRect(x: 14, y: 8.5, width: maxPreW, height: 19)
                 preText.draw(in: preRect, withAttributes: [
                     .font: preeditFont,
-                    .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.72),
+                    .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.80) : NSColor.black.withAlphaComponent(0.70),
                     .paragraphStyle: truncStyle
                 ])
             }
 
-            let sepColor = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.07)
+            let sepColor = dark ? NSColor.white.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.065)
             sepColor.setFill()
-            NSRect(x: 10, y: 28.5, width: bounds.width - 20, height: 0.5).fill()
+            NSRect(x: 12, y: 31.5, width: bounds.width - 24, height: 0.5).fill()
         }
 
         for (idx, item) in resp.candidates.enumerated() where idx < itemRects.count {
             let rect = itemRects[idx]
             let isSelected = (idx == resp.highlightedIndex)
 
-            let numColor = isSelected ? NSColor.white.withAlphaComponent(0.86) : secondaryText
+            let numColor = isSelected ? NSColor.white.withAlphaComponent(0.85) : secondaryText
             let textColor = isSelected ? NSColor.white : primaryText
-            let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.82) : secondaryText
+            let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.80) : secondaryText
 
             let labelStr = resp.expandedGrid ? (idx < 9 ? "\(idx + 1)" : "·") : "\(idx + 1)"
             let numSize = labelStr.size(withAttributes: [.font: numFont])
             let useFont = isSelected ? activeFont : font
             let textSize = item.text.size(withAttributes: [.font: useFont])
 
-            let xNum = rect.minX + 8
+            let xNum = rect.minX + 9
             let yNum = rect.minY + (rect.height - numSize.height) / 2 + 0.5
             labelStr.draw(at: NSPoint(x: xNum, y: yNum), withAttributes: [.font: numFont, .foregroundColor: numColor])
 
             var commentW: CGFloat = 0
             if !resp.expandedGrid, let comment = item.comment, !comment.isEmpty {
-                commentW = min(comment.size(withAttributes: [.font: commentFont]).width, 64) + 5
+                commentW = min(comment.size(withAttributes: [.font: commentFont]).width, 64) + 6
             }
 
-            let xText = xNum + numSize.width + 5
+            let xText = xNum + numSize.width + 6
             let yText = rect.minY + (rect.height - textSize.height) / 2
-            let availTextW = max(16, rect.maxX - xText - commentW - 8)
+            let availTextW = max(16, rect.maxX - xText - commentW - 9)
             let drawW = min(ceil(textSize.width + 1), availTextW)
             item.text.draw(
                 in: NSRect(x: xText, y: yText, width: drawW, height: ceil(textSize.height + 2)),
@@ -551,9 +585,9 @@ final class CandidateCanvasView: NSView {
 
             if !resp.expandedGrid, let comment = item.comment, !comment.isEmpty {
                 let cSize = comment.size(withAttributes: [.font: commentFont])
-                let xC = xText + drawW + 4
+                let xC = xText + drawW + 5
                 let yC = rect.minY + (rect.height - cSize.height) / 2 + 0.5
-                let availCW = max(12, rect.maxX - xC - 6)
+                let availCW = max(12, rect.maxX - xC - 7)
                 comment.draw(
                     in: NSRect(x: xC, y: yC, width: availCW, height: ceil(cSize.height + 2)),
                     withAttributes: [.font: commentFont, .foregroundColor: commentColor, .paragraphStyle: truncStyle]
@@ -562,14 +596,42 @@ final class CandidateCanvasView: NSView {
         }
 
         if prevBtnRect != .zero {
-            let pFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-            let prevColor = resp.hasPrevPage ? primaryText : secondaryText.withAlphaComponent(0.28)
-            let nextColor = resp.hasNextPage ? primaryText : secondaryText.withAlphaComponent(0.28)
-            "‹".draw(at: NSPoint(x: prevBtnRect.minX + 5, y: prevBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: prevColor])
-            "›".draw(at: NSPoint(x: nextBtnRect.minX + 5, y: nextBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: nextColor])
+            // Subtle vertical hairline between candidates and pager buttons in horizontal mode
+            if let divX = controlDividerX {
+                let divColor = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.07)
+                divColor.setFill()
+                NSRect(x: divX, y: prevBtnRect.minY + 3, width: 0.5, height: prevBtnRect.height - 6).fill()
+            }
+
+            // Grid footer page count on left
+            if resp.expandedGrid {
+                let totalPages = max(1, (resp.totalCandidates + 24) / 25)
+                let pageLabel = "第 \(resp.pageIndex + 1) / \(totalPages) 页"
+                pageLabel.draw(
+                    at: NSPoint(x: 13, y: prevBtnRect.minY + 3),
+                    withAttributes: [.font: commentFont, .foregroundColor: secondaryText]
+                )
+            }
+
+            let hoverBg = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.06)
+            if hoveredControl == 1 && resp.hasPrevPage {
+                hoverBg.setFill()
+                NSBezierPath(roundedRect: prevBtnRect, xRadius: 5, yRadius: 5).fill()
+            } else if hoveredControl == 2 && resp.hasNextPage {
+                hoverBg.setFill()
+                NSBezierPath(roundedRect: nextBtnRect, xRadius: 5, yRadius: 5).fill()
+            } else if hoveredControl == 3 {
+                hoverBg.setFill()
+                NSBezierPath(roundedRect: expandBtnRect, xRadius: 5, yRadius: 5).fill()
+            }
+
+            let prevColor = resp.hasPrevPage ? primaryText.withAlphaComponent(0.76) : secondaryText.withAlphaComponent(0.24)
+            let nextColor = resp.hasNextPage ? primaryText.withAlphaComponent(0.76) : secondaryText.withAlphaComponent(0.24)
+            drawSymbol("chevron.left", in: prevBtnRect, color: prevColor, pointSize: 10.0)
+            drawSymbol("chevron.right", in: nextBtnRect, color: nextColor, pointSize: 10.0)
             if expandBtnRect != .zero {
-                let glyph = resp.expandedGrid ? "⌃" : "⌄"
-                glyph.draw(at: NSPoint(x: expandBtnRect.minX + 4, y: expandBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: accent])
+                let sym = resp.expandedGrid ? "chevron.up" : "chevron.down"
+                drawSymbol(sym, in: expandBtnRect, color: accent, pointSize: 10.0)
             }
         }
     }
@@ -584,18 +646,28 @@ final class CandidateCanvasView: NSView {
             CATransaction.setDisableActions(true)
             if let idx = found, idx != response?.highlightedIndex {
                 hoverLayer.frame = itemRects[idx]
-                hoverLayer.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.06)).cgColor
+                hoverLayer.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.045)).cgColor
                 hoverLayer.opacity = 1
             } else {
                 hoverLayer.opacity = 0
             }
             CATransaction.commit()
         }
+
+        let ctrl = prevBtnRect.contains(pt) ? 1 : (nextBtnRect.contains(pt) ? 2 : (expandBtnRect.contains(pt) ? 3 : 0))
+        if ctrl != hoveredControl {
+            hoveredControl = ctrl
+            foregroundView.needsDisplay = true
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         hoveredIndex = nil
         hoverLayer.opacity = 0
+        if hoveredControl != 0 {
+            hoveredControl = 0
+            foregroundView.needsDisplay = true
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -707,8 +779,9 @@ final class CandidatePanel: NSPanel {
         effectView.state = .active
         effectView.wantsLayer = true
         effectView.layer?.cornerRadius = AppearanceSettings.shared.cornerRadius
+        effectView.layer?.cornerCurve = .continuous
         effectView.layer?.masksToBounds = true
-        effectView.layer?.borderWidth = 0.75
+        effectView.layer?.borderWidth = 0.5
         effectView.addSubview(canvasView)
 
         contentView = effectView
@@ -740,8 +813,8 @@ final class CandidatePanel: NSPanel {
             lastMaskCornerRadius = cr
         }
         effectView.layer?.borderColor = (dark
-            ? NSColor.white.withAlphaComponent(0.16)
-            : NSColor.black.withAlphaComponent(0.10)
+            ? NSColor.white.withAlphaComponent(0.14)
+            : NSColor.black.withAlphaComponent(0.08)
         ).cgColor
 
         let size = canvasView.update(with: response)
