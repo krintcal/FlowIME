@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 final class SettingsViewModel: ObservableObject {
     @Published var selectedTab: Int = 0
+    @Published var rulesSubTab: Int = 0 // 0=短语, 1=应用规则
 
     // Input & Schema
     @Published var schema: UInt32 = 0
@@ -14,16 +15,17 @@ final class SettingsViewModel: ObservableObject {
     @Published var autoSpace: Bool = true
     @Published var smartPunctuation: Bool = true
     @Published var autoPairQuotes: Bool = true
-    @Published var englishMixed: Bool = true
-    @Published var emojiSuggestions: Bool = true
+    @Published var englishMixed: Bool = false
+    @Published var emojiSuggestions: Bool = false
     @Published var typoCorrection: Bool = true
     @Published var bracketSelect: Bool = true
     @Published var clipboardEnabled: Bool = false
     @Published var rerankerEnabled: Bool = true
-    @Published var nextWordPrediction: Bool = true
+    @Published var nextWordPrediction: Bool = false
     @Published var escAutoEnglish: Bool = true
     @Published var auxCodeEnabled: Bool = true
     @Published var fuzzyFlags: UInt32 = 0
+    @Published var showFuzzyGrid: Bool = false
     @Published var showDoublePinyinMap: Bool = false
 
     // Appearance
@@ -63,11 +65,10 @@ final class SettingsViewModel: ObservableObject {
     @Published var newAppBundleId: String = ""
     @Published var newAppChineseMode: Bool = false
 
-    // Live Typing Playground
+    // Lightweight Typing Test (in Advanced tab)
     @Published var playgroundCommitted: String = ""
     @Published var playgroundRawInput: String = ""
     @Published var playgroundResponse: FlowResponse? = nil
-    @Published var playgroundLatencyMs: Double = 0.0
 
     // Feedback banner & system TIS registration status
     @Published var statusBanner: String = ""
@@ -83,6 +84,12 @@ final class SettingsViewModel: ObservableObject {
     var effectiveAccentColor: Color {
         if useCustomAccent { return customColor }
         return Color(nsColor: theme.accentColor)
+    }
+
+    var enabledFuzzyCount: Int {
+        var c = 0
+        for i in 0..<11 where (fuzzyFlags & (1 << i)) != 0 { c += 1 }
+        return c
     }
 
     func reloadAll() {
@@ -177,18 +184,16 @@ final class SettingsViewModel: ObservableObject {
         statusIsError = isError
     }
 
-    // MARK: - Live Playground Driver
+    // MARK: - Lightweight Typing Test
 
     func runPlaygroundInput(_ text: String) {
         playgroundRawInput = text
-        let t0 = CFAbsoluteTimeGetCurrent()
         _ = EngineBridge.shared.reset()
         EngineBridge.shared.setContext(appBundleId: "com.flowime.playground", surroundingBefore: playgroundCommitted)
         EngineBridge.shared.setChineseMode(true, rememberForApp: false)
 
         if text.isEmpty {
             playgroundResponse = nil
-            playgroundLatencyMs = 0
             return
         }
 
@@ -196,8 +201,6 @@ final class SettingsViewModel: ObservableObject {
         for ch in text {
             lastResp = EngineBridge.shared.handleKey(code: FLOW_KEY_CHAR, modifiers: 0, text: String(ch))
         }
-        let dt = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-        playgroundLatencyMs = dt / Double(max(1, text.count))
         playgroundResponse = lastResp
     }
 
@@ -206,7 +209,7 @@ final class SettingsViewModel: ObservableObject {
         if let committed = resp.commitText, !committed.isEmpty {
             playgroundCommitted += committed
             playgroundRawInput = ""
-            playgroundResponse = nil
+            playgroundResponse = resp.predictionMode ? resp : nil
             userWords = EngineBridge.shared.searchUserWords(query: userWordQuery)
         } else {
             playgroundResponse = resp
@@ -233,14 +236,14 @@ final class SettingsViewModel: ObservableObject {
         _ = EngineBridge.shared.reset()
     }
 
-    // MARK: - Lexicon, Personal Dict, Snippets, App Rules & CRDT Sync
+    // MARK: - Lexicon, Personal Dict, Snippets, App Rules & Sync
 
     func importLexiconFile(url: URL, asPack: Bool) {
         let name = url.deletingPathExtension().lastPathComponent
         let report = EngineBridge.shared.importLexicon(sourcePath: url.path, packName: name, asPack: asPack)
         if report.success {
             FlowNotifications.broadcastSettingsChanged()
-            showStatus("导入成功：共 \(report.importedCount) 条词条（自动注音 \(report.autoAnnotatedCount) 条），已热加载生效")
+            showStatus("已导入「\(name)」（\(report.importedCount) 条）")
             packs = EngineBridge.shared.listPacks()
             stats = EngineBridge.shared.getStats()
             userWords = EngineBridge.shared.searchUserWords(query: userWordQuery)
@@ -254,12 +257,13 @@ final class SettingsViewModel: ObservableObject {
         let p = newWordPinyin.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !w.isEmpty else { return }
         if EngineBridge.shared.addUserWord(word: w, pinyin: p) {
-            showStatus("已录入词条「\(w)」并置顶生效")
+            FlowNotifications.broadcastSettingsChanged()
+            showStatus("已添加词条「\(w)」")
             newWordText = ""
             newWordPinyin = ""
             userWords = EngineBridge.shared.searchUserWords(query: userWordQuery)
         } else {
-            showStatus("无法自动注音，请手动填写空格分隔拼音（例如：xing ji）", isError: true)
+            showStatus("自动注音失败，请用空格分隔填写拼音", isError: true)
         }
     }
 
@@ -270,14 +274,14 @@ final class SettingsViewModel: ObservableObject {
 
     func exportUserBackup() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "flowime_user_backup.json"
+        panel.nameFieldStringValue = "flowime_backup.json"
         panel.allowedContentTypes = [.json]
-        panel.title = "导出个人词库、自学习 Bigram 与自定义短语备份"
+        panel.title = "导出个人词库备份"
         if panel.runModal() == .OK, let url = panel.url {
             let json = EngineBridge.shared.exportBackupJson()
             do {
                 try json.write(to: url, atomically: true, encoding: .utf8)
-                showStatus("个人词库备份已导出至：\(url.lastPathComponent)")
+                showStatus("已导出至 \(url.lastPathComponent)")
             } catch {
                 showStatus("导出失败：\(error.localizedDescription)", isError: true)
             }
@@ -297,7 +301,7 @@ final class SettingsViewModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.title = "选择多端同步目录（如 iCloud Drive / Dropbox / Syncthing 文件夹）"
+        panel.title = "选择同步文件夹"
         if panel.runModal() == .OK, let url = panel.url {
             syncDir = url.path
             AppearanceSettings.shared.syncDirectory = syncDir
@@ -309,6 +313,7 @@ final class SettingsViewModel: ObservableObject {
         let e = newSnippetExpansion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !c.isEmpty && !e.isEmpty else { return }
         _ = EngineBridge.shared.upsertSnippet(code: c, expansion: e, isDynamic: newSnippetDynamic)
+        FlowNotifications.broadcastSettingsChanged()
         newSnippetCode = ""
         newSnippetExpansion = ""
         snippets = EngineBridge.shared.listSnippets()
@@ -324,9 +329,10 @@ final class SettingsViewModel: ObservableObject {
         let bid = newAppBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bid.isEmpty else { return }
         EngineBridge.shared.setAppModeRule(bundleId: bid, chineseMode: newAppChineseMode)
+        FlowNotifications.broadcastSettingsChanged()
         newAppBundleId = ""
         appRules = EngineBridge.shared.listAppModes()
-        showStatus("已保存应用规则：\(bid)")
+        showStatus("已添加应用规则")
     }
 
     func pickAppForRule() {
@@ -335,11 +341,12 @@ final class SettingsViewModel: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.title = "选择要配置默认中/英状态的应用程序"
+        panel.title = "选择应用程序"
         if panel.runModal() == .OK, let url = panel.url, let bundle = Bundle(url: url), let bid = bundle.bundleIdentifier {
             EngineBridge.shared.setAppModeRule(bundleId: bid, chineseMode: newAppChineseMode)
+            FlowNotifications.broadcastSettingsChanged()
             appRules = EngineBridge.shared.listAppModes()
-            showStatus("已添加应用：\(url.deletingPathExtension().lastPathComponent) (\(bid))")
+            showStatus("已添加 \(url.deletingPathExtension().lastPathComponent)")
         }
     }
 
@@ -349,7 +356,7 @@ final class SettingsViewModel: ObservableObject {
     }
 }
 
-// MARK: - Root Settings View
+// MARK: - Root Settings View (Native macOS Sequoia Minimalist Style)
 
 struct SettingsRootView: View {
     @StateObject private var vm = SettingsViewModel()
@@ -359,51 +366,45 @@ struct SettingsRootView: View {
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
+                // Brand Header
                 HStack(spacing: 10) {
                     Image(nsImage: NSApp.applicationIconImage)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("FlowIME").font(.system(size: 14.5, weight: .semibold))
-                        Text("v0.3.0-beta").font(.system(size: 11)).foregroundColor(.secondary)
+                        Text("FlowIME").font(.system(size: 14, weight: .semibold))
+                        Text("v0.3.1-beta").font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
                 .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
 
+                // Clean 5-Tab Navigation
                 List(selection: $vm.selectedTab) {
-                    Section("体验与样式") {
-                        Label("实时打字演练", systemImage: "sparkles").tag(0)
-                        Label("外观与皮肤", systemImage: "paintbrush.pointed").tag(1)
-                        Label("输入与方案", systemImage: "keyboard").tag(2)
-                    }
-                    Section("词库与效率") {
-                        Label("词库与个人词典", systemImage: "books.vertical").tag(3)
-                        Label("自定义短语", systemImage: "text.badge.plus").tag(4)
-                        Label("应用默认模式", systemImage: "app.badge.checkmark").tag(5)
-                    }
-                    Section("同步与智能") {
-                        Label("多端同步与高阶", systemImage: "icloud.and.arrow.up").tag(6)
-                    }
+                    Label("输入", systemImage: "keyboard").tag(0)
+                    Label("外观", systemImage: "paintbrush").tag(1)
+                    Label("词库", systemImage: "books.vertical").tag(2)
+                    Label("短语与规则", systemImage: "text.quote").tag(3)
+                    Label("高级", systemImage: "gearshape").tag(4)
                 }
                 .listStyle(.sidebar)
 
                 Divider()
 
-                // One-click macOS TIS Input Source Status & Instant Registration Footer
+                // Compact Input Source Status Footer
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(vm.imeEnabled ? Color.green : (vm.imeRegistered ? Color.orange : Color.secondary))
                             .frame(width: 7, height: 7)
-                        Text(vm.imeEnabled ? "输入法已在系统启用" : (vm.imeRegistered ? "已注册 · 可在系统启用" : "未在系统注册"))
-                            .font(.system(size: 11, weight: .medium))
+                        Text(vm.imeEnabled ? "输入法已启用" : (vm.imeRegistered ? "已注册 · 未启用" : "未在系统启用"))
+                            .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
                     }
                     if !vm.imeEnabled {
-                        Button("一键注册并启用") {
+                        Button("启用输入法") {
                             vm.registerAndEnableInSystem()
                         }
                         .buttonStyle(.borderedProminent)
@@ -414,7 +415,7 @@ struct SettingsRootView: View {
                 }
                 .padding(12)
             }
-            .navigationSplitViewColumnWidth(min: 195, ideal: 205, max: 230)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 185, max: 205)
         } detail: {
             VStack(spacing: 0) {
                 if !vm.statusBanner.isEmpty {
@@ -423,289 +424,732 @@ struct SettingsRootView: View {
                             .foregroundColor(vm.statusIsError ? .orange : accentSwiftUI)
                         Text(vm.statusBanner).font(.system(size: 12.5))
                         Spacer()
-                        Button("关闭") { vm.statusBanner = "" }
-                            .buttonStyle(.plain).font(.caption).foregroundColor(.secondary)
+                        Button { vm.statusBanner = "" } label: {
+                            Image(systemName: "xmark").font(.system(size: 11))
+                        }.buttonStyle(.plain).foregroundColor(.secondary)
                     }
-                    .padding(.horizontal, 18).padding(.vertical, 9)
-                    .background((vm.statusIsError ? Color.orange : accentSwiftUI).opacity(0.12))
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background((vm.statusIsError ? Color.orange : accentSwiftUI).opacity(0.10))
+                    Divider()
                 }
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         switch vm.selectedTab {
-                        case 0: playgroundTab
+                        case 0: inputTab
                         case 1: appearanceTab
-                        case 2: inputTab
-                        case 3: lexiconTab
-                        case 4: snippetsTab
-                        case 5: appRulesTab
-                        default: syncAndPowerTab
+                        case 2: lexiconTab
+                        case 3: rulesTab
+                        default: advancedTab
                         }
                     }
-                    .padding(26)
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 22)
+                    .frame(maxWidth: 740, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .frame(minWidth: 850, minHeight: 610)
+        .frame(minWidth: 780, minHeight: 560)
     }
 
-    // MARK: - Tab 0: Live Typing Playground
+    // MARK: - Native macOS Grouped Row Helpers
 
-    private var playgroundTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("实时打字演练场").font(.title2).bold()
-                    Text("直连 FDICT003 187 万词库 + 140 万 Bigram/Trigram 增量引擎，支持句中中英混输与 5×5 网格展开")
-                        .font(.subheadline).foregroundColor(.secondary)
-                }
-                Spacer()
-                if vm.playgroundLatencyMs > 0 {
-                    HStack(spacing: 4) {
-                        Circle().fill(Color.green).frame(width: 7, height: 7)
-                        Text(String(format: "单键 %.2f ms", vm.playgroundLatencyMs))
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Color.green.opacity(0.12)).cornerRadius(20)
-                }
+    private func settingsSection<Content: View>(title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let t = title {
+                Text(t)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .padding(.leading, 4)
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("一键试打示例（含句中中英混输 / 邻键容错 / 扩展模式）").font(.caption).foregroundColor(.secondary)
-                HStack(spacing: 7) {
-                    samplePill("句中中英混输", code: "woyongmacoskaifapython")
-                    samplePill("长句整句", code: "zhegefanganyouhenduowenti")
-                    samplePill("邻键容错", code: "weiximshurufa")
-                    samplePill("V计算器", code: "v12*(3+4)")
-                    samplePill("V财务大写", code: "v123.45")
-                    samplePill("U拆字", code: "uhuohuohuo")
-                    samplePill("动态日期", code: "rq")
-                }
+            VStack(spacing: 0) {
+                content()
             }
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("已上屏文本").font(.caption).foregroundColor(.secondary)
-                    Spacer()
-                    Button("清空画布") { vm.playgroundClearAll() }.buttonStyle(.borderless).font(.caption)
-                }
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color(nsColor: .textBackgroundColor))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 1))
-                        .frame(minHeight: 84)
-                    Text(vm.playgroundCommitted.isEmpty ? "在这里体验打字结果：在下方输入拼音，回车或点击候选词即可上屏..." : vm.playgroundCommitted)
-                        .font(.system(size: 16))
-                        .foregroundColor(vm.playgroundCommitted.isEmpty ? .secondary.opacity(0.6) : .primary)
-                        .padding(14)
-                        .textSelection(.enabled)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Image(systemName: "character.cursor.ibeam").foregroundColor(accentSwiftUI).font(.system(size: 16, weight: .medium))
-                TextField("键入拼音（试试 woyongmacoskaifapython / weixinshurufa / v12*34）...", text: Binding(
-                    get: { vm.playgroundRawInput },
-                    set: { vm.runPlaygroundInput($0) }
-                ))
-                .textFieldStyle(.plain)
-                .font(.system(size: 15, design: .monospaced))
-                .onSubmit { vm.playgroundCommitTop() }
-
-                if vm.playgroundResponse != nil {
-                    Button(vm.playgroundResponse?.expandedGrid == true ? "收起网格 ⌃" : "展开网格 ⌄") {
-                        vm.playgroundToggleGrid()
-                    }.buttonStyle(.bordered)
-
-                    Button("上屏首选 ⏎") { vm.playgroundCommitTop() }
-                        .buttonStyle(.borderedProminent).tint(accentSwiftUI)
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 11)
             .background(Color(nsColor: .controlBackgroundColor))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(accentSwiftUI.opacity(0.45), lineWidth: 1.5))
-            .cornerRadius(11)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.07), lineWidth: 0.75))
+            .cornerRadius(10)
 
-            if let resp = vm.playgroundResponse, resp.composing {
-                liveCandidateCard(
-                    preedit: resp.preeditDisplay ?? vm.playgroundRawInput,
-                    auxHint: resp.auxHint,
-                    items: resp.candidates,
-                    highlighted: resp.highlightedIndex,
-                    hasPrev: resp.hasPrevPage,
-                    hasNext: resp.hasNextPage,
-                    expandedGrid: resp.expandedGrid,
-                    darkOverride: nil,
-                    onSelect: { idx in vm.playgroundSelect(idx) },
-                    onPage: { delta in vm.playgroundPage(delta) },
-                    onExpand: { vm.playgroundToggleGrid() }
-                )
-            }
-
-            HStack(spacing: 12) {
-                kpiBadge(title: "中文词条", value: vm.formatCount(vm.stats.entries), icon: "character.book.closed")
-                kpiBadge(title: "Bigram 转移", value: vm.formatCount(vm.stats.bigrams), icon: "arrow.triangle.branch")
-                kpiBadge(title: "Trigram 转移", value: vm.formatCount(vm.stats.trigrams), icon: "point.3.connected.trianglepath.dotted")
-                kpiBadge(title: "英文词库", value: vm.formatCount(vm.stats.english), icon: "a.magnify")
+            if let f = footer {
+                Text(f)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                    .padding(.leading, 4)
+                    .padding(.top, 1)
             }
         }
     }
 
-    private func samplePill(_ title: String, code: String) -> some View {
-        Button { vm.runPlaygroundInput(code) } label: {
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(accentSwiftUI.opacity(0.11)).foregroundColor(accentSwiftUI).cornerRadius(14)
-        }.buttonStyle(.plain)
-    }
-
-    private func kpiBadge(title: String, value: String, icon: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 15)).foregroundColor(accentSwiftUI)
-                .frame(width: 28, height: 28).background(accentSwiftUI.opacity(0.12)).cornerRadius(8)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(value).font(.system(size: 13.5, weight: .bold))
-                Text(title).font(.system(size: 10.5)).foregroundColor(.secondary)
+    private func switchRow(_ title: String, subtitle: String? = nil, isOn: Binding<Bool>, onChange: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13))
+                if let sub = subtitle {
+                    Text(sub).font(.system(size: 11.5)).foregroundColor(.secondary)
+                }
             }
             Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(accentSwiftUI)
+                .onChange(of: isOn.wrappedValue) { onChange() }
         }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.06), lineWidth: 1))
-        .cornerRadius(11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
-    // MARK: - Tab 1: Appearance & Custom RGB Skin
+    private func rowDivider() -> some View {
+        Divider().padding(.leading, 14)
+    }
 
-    private var appearanceTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("外观与皮肤定制").font(.title2).bold()
+    // MARK: - Tab 0: 输入 (Clean Default Landing Page)
 
-            VStack(alignment: .leading, spacing: 12) {
+    private var inputTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("输入").font(.title2).fontWeight(.semibold)
+
+            settingsSection(title: "拼音方案") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 6) {
+                        schemaButton("全拼", tag: 0)
+                        schemaButton("小鹤双拼", tag: 1)
+                        schemaButton("自然码", tag: 2)
+                        schemaButton("微软双拼", tag: 3)
+                        schemaButton("搜狗双拼", tag: 4)
+                    }
+                    if vm.schema != 0 && vm.showDoublePinyinMap {
+                        Text("声母：V=zh I=ch U=sh  ·  韵母：Q=iu W=ei R=uan T=ue Y=un O=uo P=ie S=ong D=ai F=en G=eng H=ang J=an K=ing L=iang Z=ou X=ia C=ao V=ui B=in N=iao M=ian")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .padding(8)
+                            .background(Color.primary.opacity(0.04))
+                            .cornerRadius(6)
+                    }
+                }
+                .padding(14)
+
+                rowDivider()
+
                 HStack {
-                    Text("实时候选窗预览（点击候选词体验高亮胶囊）").font(.caption).foregroundColor(.secondary)
+                    Text("每页候选数").font(.system(size: 13))
                     Spacer()
-                    Picker("预览背景", selection: $vm.previewDarkMode) {
-                        Text("浅色背景").tag(false)
-                        Text("深色背景").tag(true)
-                    }.pickerStyle(.segmented).frame(width: 170)
+                    if vm.schema != 0 {
+                        Button(vm.showDoublePinyinMap ? "隐藏键位" : "查看键位") {
+                            vm.showDoublePinyinMap.toggle()
+                        }.buttonStyle(.borderless).font(.system(size: 12)).foregroundColor(accentSwiftUI)
+                            .padding(.trailing, 8)
+                    }
+                    Stepper("\(vm.pageSize) 个", value: $vm.pageSize, in: 3...9)
+                        .font(.system(size: 13))
+                        .onChange(of: vm.pageSize) { vm.pushConfig() }
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
 
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(
-                            vm.previewDarkMode
-                            ? LinearGradient(colors: [Color(red: 0.11, green: 0.12, blue: 0.15), Color(red: 0.16, green: 0.18, blue: 0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                            : LinearGradient(colors: [Color(red: 0.92, green: 0.95, blue: 0.97), Color(red: 0.96, green: 0.95, blue: 0.98)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        )
-                        .frame(minHeight: vm.layout == .horizontal ? 130 : 240)
+                rowDivider()
 
-                    liveCandidateCard(
-                        preedit: "wo'yong'macOS'kai'fa",
-                        auxHint: nil,
-                        items: [
-                            FlowCandidateItem(index: 0, text: "我用 macOS 开发", comment: nil, source: 3),
-                            FlowCandidateItem(index: 1, text: "我用", comment: nil, source: 0),
-                            FlowCandidateItem(index: 2, text: "我", comment: nil, source: 0),
-                            FlowCandidateItem(index: 3, text: "握", comment: nil, source: 0),
-                            FlowCandidateItem(index: 4, text: "卧", comment: nil, source: 0),
-                        ],
-                        highlighted: vm.previewHighlightIdx,
-                        hasPrev: false, hasNext: true, expandedGrid: false,
-                        darkOverride: vm.previewDarkMode,
-                        onSelect: { idx in withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) { vm.previewHighlightIdx = idx } },
-                        onPage: { _ in }, onExpand: {}
-                    )
-                    .padding(18)
+                HStack {
+                    Text("Shift 切换中英文").font(.system(size: 13))
+                    Spacer()
+                    Picker("", selection: $vm.shiftMode) {
+                        Text("左右均可").tag(UInt32(0))
+                        Text("仅左键").tag(UInt32(1))
+                        Text("仅右键").tag(UInt32(2))
+                        Text("关闭").tag(UInt32(3))
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .onChange(of: vm.shiftMode) { vm.pushConfig() }
                 }
+                .padding(.horizontal, 14).padding(.vertical, 9)
             }
 
-            settingsCard(title: "主题配色与自定义 RGB 取色器") {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 14) {
-                        ForEach(FlowThemeStyle.allCases) { style in
-                            Button {
-                                vm.theme = style
-                                vm.useCustomAccent = false
-                                vm.pushAppearance()
-                            } label: {
-                                VStack(spacing: 6) {
-                                    ZStack {
-                                        Circle().fill(Color(nsColor: style.accentColor)).frame(width: 34, height: 34)
-                                        if !vm.useCustomAccent && vm.theme == style {
-                                            Circle().stroke(Color.primary, lineWidth: 2).frame(width: 42, height: 42)
-                                            Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundColor(.white)
-                                        }
-                                    }
-                                    Text(style.title)
-                                        .font(.system(size: 11.5, weight: (!vm.useCustomAccent && vm.theme == style) ? .semibold : .regular))
-                                        .foregroundColor((!vm.useCustomAccent && vm.theme == style) ? .primary : .secondary)
+            settingsSection(
+                title: "输入习惯",
+                footer: "快捷键：Ctrl+Z 撤销上屏 · Option+←/→ 改字 · Shift+←/→ 句内锁词 · Option+↓ 展开网格"
+            ) {
+                switchRow("拼写纠错", subtitle: "自动纠正邻键误触、多敲与按键倒序", isOn: $vm.typoCorrection) { vm.pushConfig() }
+                rowDivider()
+                switchRow("智能标点", subtitle: "数字后的小数点与冒号自动输出半角", isOn: $vm.smartPunctuation) { vm.pushConfig() }
+                rowDivider()
+                switchRow("成对引号", subtitle: "中文引号自动左右交替", isOn: $vm.autoPairQuotes) { vm.pushConfig() }
+                rowDivider()
+                switchRow("中英自动空格", subtitle: "中英文交界处自动保留空格", isOn: $vm.autoSpace) { vm.pushConfig() }
+                rowDivider()
+                switchRow("以词定字", subtitle: "按 [ 选首字，] 选尾字", isOn: $vm.bracketSelect) { vm.pushConfig() }
+                rowDivider()
+                switchRow("声形辅助码", subtitle: "拼音末尾输入 ;偏旁 筛选重码（如 li;m → 李）", isOn: $vm.auxCodeEnabled) { vm.pushConfig() }
+                rowDivider()
+                switchRow("Esc 自动切英文", subtitle: "在终端与代码编辑器中按 Esc 切回英文", isOn: $vm.escAutoEnglish) { vm.pushConfig() }
+            }
+
+            settingsSection(title: "联想与混输") {
+                switchRow("中英混输", subtitle: "中文模式下自动识别英文单词", isOn: $vm.englishMixed) { vm.pushConfig() }
+                rowDivider()
+                switchRow("下一词预测", subtitle: "上屏后提示高频后续词，按数字或 Tab 选词", isOn: $vm.nextWordPrediction) { vm.pushConfig() }
+                rowDivider()
+                switchRow("Emoji 联想", subtitle: "输入高频词时推荐对应表情", isOn: $vm.emojiSuggestions) { vm.pushConfig() }
+            }
+
+            settingsSection(title: "模糊音") {
+                Button {
+                    vm.showFuzzyGrid.toggle()
+                } label: {
+                    HStack {
+                        Text("模糊音设置").font(.system(size: 13)).foregroundColor(.primary)
+                        Spacer()
+                        Text(vm.enabledFuzzyCount == 0 ? "已关闭" : "已开启 \(vm.enabledFuzzyCount) 项")
+                            .font(.system(size: 12)).foregroundColor(.secondary)
+                        Image(systemName: vm.showFuzzyGrid ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11)).foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+
+                if vm.showFuzzyGrid {
+                    rowDivider()
+                    let fuzzyItems: [(String, UInt32)] = [
+                        ("zh = z", 1 << 0), ("ch = c", 1 << 1), ("sh = s", 1 << 2),
+                        ("l = n", 1 << 3), ("f = h", 1 << 4), ("r = l", 1 << 5),
+                        ("an = ang", 1 << 6), ("en = eng", 1 << 7), ("in = ing", 1 << 8),
+                        ("ian = iang", 1 << 9), ("uan = uang", 1 << 10),
+                    ]
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
+                        ForEach(fuzzyItems, id: \.1) { label, bit in
+                            let on = vm.isFuzzyEnabled(bit)
+                            Button { vm.toggleFuzzyBit(bit) } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 11.5))
+                                    Text(label).font(.system(size: 12, weight: on ? .medium : .regular, design: .monospaced))
                                 }
-                                .frame(maxWidth: .infinity).padding(.vertical, 4)
+                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                .background(on ? accentSwiftUI.opacity(0.14) : Color.primary.opacity(0.04))
+                                .foregroundColor(on ? accentSwiftUI : .primary)
+                                .cornerRadius(7)
                             }.buttonStyle(.plain)
                         }
                     }
-
-                    Divider()
-
-                    HStack {
-                        Toggle("使用自定义 RGB 主题色", isOn: $vm.useCustomAccent)
-                            .onChange(of: vm.useCustomAccent) { vm.pushAppearance() }
-                        Spacer()
-                        ColorPicker("选择任意强调色", selection: $vm.customColor, supportsOpacity: false)
-                            .onChange(of: vm.customColor) {
-                                vm.useCustomAccent = true
-                                vm.pushAppearance()
-                            }
-                    }
-                }
-            }
-
-            settingsCard(title: "排版、外观与毛玻璃透明度") {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("候选窗明暗").frame(width: 110, alignment: .leading)
-                        Picker("", selection: $vm.appearanceMode) {
-                            ForEach(FlowAppearanceMode.allCases) { m in Text(m.title).tag(m) }
-                        }.pickerStyle(.segmented).labelsHidden()
-                            .onChange(of: vm.appearanceMode) {
-                                vm.pushAppearance()
-                                if vm.appearanceMode == .dark { vm.previewDarkMode = true }
-                                else if vm.appearanceMode == .light { vm.previewDarkMode = false }
-                            }
-                    }
-                    HStack {
-                        Text("默认排列方向").frame(width: 110, alignment: .leading)
-                        Picker("", selection: $vm.layout) {
-                            ForEach(FlowLayoutMode.allCases) { l in Text(l.title).tag(l) }
-                        }.pickerStyle(.segmented).labelsHidden()
-                            .onChange(of: vm.layout) { vm.pushAppearance() }
-                    }
-                    HStack {
-                        Text("字号大小").frame(width: 110, alignment: .leading)
-                        Slider(value: $vm.fontSize, in: 13...21, step: 0.5).onChange(of: vm.fontSize) { vm.pushAppearance() }
-                        Text(String(format: "%.1f pt", vm.fontSize)).font(.system(.caption, design: .monospaced)).frame(width: 54, alignment: .trailing)
-                    }
-                    HStack {
-                        Text("窗口圆角").frame(width: 110, alignment: .leading)
-                        Slider(value: $vm.cornerRadius, in: 6...16, step: 1).onChange(of: vm.cornerRadius) { vm.pushAppearance() }
-                        Text("\(Int(vm.cornerRadius)) px").font(.system(.caption, design: .monospaced)).frame(width: 54, alignment: .trailing)
-                    }
-                    HStack {
-                        Text("窗口透明度").frame(width: 110, alignment: .leading)
-                        Slider(value: $vm.panelOpacity, in: 0.75...1.0, step: 0.01).onChange(of: vm.panelOpacity) { vm.pushAppearance() }
-                        Text("\(Int(vm.panelOpacity * 100))%").font(.system(.caption, design: .monospaced)).frame(width: 54, alignment: .trailing)
-                    }
-                    Toggle("在候选窗顶部显示拼音编码与模式提示栏", isOn: $vm.showPreeditInPanel)
-                        .onChange(of: vm.showPreeditInPanel) { vm.pushAppearance() }
+                    .padding(14)
                 }
             }
         }
     }
+
+    private func schemaButton(_ title: String, tag: UInt32) -> some View {
+        let active = (vm.schema == tag)
+        return Button {
+            vm.schema = tag
+            vm.pushConfig()
+        } label: {
+            Text(title)
+                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(active ? accentSwiftUI : Color.primary.opacity(0.05))
+                .foregroundColor(active ? .white : .primary)
+                .cornerRadius(7)
+        }.buttonStyle(.plain)
+    }
+
+    // MARK: - Tab 1: 外观
+
+    private var appearanceTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("外观").font(.title2).fontWeight(.semibold)
+
+            // Live Candidate Preview Stage
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(vm.previewDarkMode
+                          ? Color(red: 0.12, green: 0.13, blue: 0.15)
+                          : Color(red: 0.94, green: 0.95, blue: 0.97))
+                    .frame(height: vm.layout == .vertical ? 230 : 126)
+
+                liveCandidateCard(
+                    preedit: "jin'tian'tian'qi",
+                    auxHint: nil,
+                    items: [
+                        FlowCandidateItem(index: 0, text: "今天天气", comment: nil, source: 3),
+                        FlowCandidateItem(index: 1, text: "今天", comment: nil, source: 0),
+                        FlowCandidateItem(index: 2, text: "今", comment: nil, source: 0),
+                        FlowCandidateItem(index: 3, text: "近", comment: nil, source: 0),
+                        FlowCandidateItem(index: 4, text: "进", comment: nil, source: 0),
+                    ],
+                    highlighted: vm.previewHighlightIdx,
+                    hasPrev: false, hasNext: true, expandedGrid: false,
+                    darkOverride: vm.previewDarkMode,
+                    onSelect: { idx in withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) { vm.previewHighlightIdx = idx } },
+                    onPage: { _ in }, onExpand: {}
+                )
+            }
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    vm.previewDarkMode.toggle()
+                } label: {
+                    Image(systemName: vm.previewDarkMode ? "sun.max.fill" : "moon.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .padding(7)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.85))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+            }
+
+            settingsSection(title: "主题色") {
+                HStack(spacing: 12) {
+                    ForEach(FlowThemeStyle.allCases) { style in
+                        let selected = !vm.useCustomAccent && vm.theme == style
+                        Button {
+                            vm.theme = style
+                            vm.useCustomAccent = false
+                            vm.pushAppearance()
+                        } label: {
+                            VStack(spacing: 5) {
+                                ZStack {
+                                    Circle().fill(Color(nsColor: style.accentColor)).frame(width: 28, height: 28)
+                                    if selected {
+                                        Circle().stroke(Color.primary.opacity(0.6), lineWidth: 2).frame(width: 34, height: 34)
+                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(.white)
+                                    }
+                                }
+                                Text(style.title).font(.system(size: 11)).foregroundColor(selected ? .primary : .secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(14)
+
+                rowDivider()
+
+                HStack {
+                    Text("自定义强调色").font(.system(size: 13))
+                    Spacer()
+                    ColorPicker("", selection: $vm.customColor, supportsOpacity: false)
+                        .labelsHidden()
+                        .onChange(of: vm.customColor) {
+                            vm.useCustomAccent = true
+                            vm.pushAppearance()
+                        }
+                    Toggle("", isOn: $vm.useCustomAccent)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(accentSwiftUI)
+                        .onChange(of: vm.useCustomAccent) { vm.pushAppearance() }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            }
+
+            settingsSection(title: "候选窗样式") {
+                HStack {
+                    Text("明暗模式").font(.system(size: 13))
+                    Spacer()
+                    Picker("", selection: $vm.appearanceMode) {
+                        ForEach(FlowAppearanceMode.allCases) { m in Text(m.title).tag(m) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                    .onChange(of: vm.appearanceMode) {
+                        vm.pushAppearance()
+                        if vm.appearanceMode == .dark { vm.previewDarkMode = true }
+                        else if vm.appearanceMode == .light { vm.previewDarkMode = false }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+
+                rowDivider()
+
+                HStack {
+                    Text("排列方向").font(.system(size: 13))
+                    Spacer()
+                    Picker("", selection: $vm.layout) {
+                        Text("横排").tag(FlowLayoutMode.horizontal)
+                        Text("竖排").tag(FlowLayoutMode.vertical)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 160)
+                    .onChange(of: vm.layout) { vm.pushAppearance() }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+
+                rowDivider()
+
+                HStack {
+                    Text("字号").font(.system(size: 13)).frame(width: 72, alignment: .leading)
+                    Slider(value: $vm.fontSize, in: 13...21, step: 0.5).tint(accentSwiftUI)
+                        .onChange(of: vm.fontSize) { vm.pushAppearance() }
+                    Text(String(format: "%.1f", vm.fontSize)).font(.system(size: 12, design: .monospaced)).foregroundColor(.secondary).frame(width: 38, alignment: .trailing)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+
+                rowDivider()
+
+                HStack {
+                    Text("圆角").font(.system(size: 13)).frame(width: 72, alignment: .leading)
+                    Slider(value: $vm.cornerRadius, in: 6...16, step: 1).tint(accentSwiftUI)
+                        .onChange(of: vm.cornerRadius) { vm.pushAppearance() }
+                    Text("\(Int(vm.cornerRadius)) px").font(.system(size: 12, design: .monospaced)).foregroundColor(.secondary).frame(width: 38, alignment: .trailing)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+
+                rowDivider()
+
+                HStack {
+                    Text("不透明度").font(.system(size: 13)).frame(width: 72, alignment: .leading)
+                    Slider(value: $vm.panelOpacity, in: 0.78...1.0, step: 0.01).tint(accentSwiftUI)
+                        .onChange(of: vm.panelOpacity) { vm.pushAppearance() }
+                    Text("\(Int(vm.panelOpacity * 100))%").font(.system(size: 12, design: .monospaced)).foregroundColor(.secondary).frame(width: 38, alignment: .trailing)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+
+                rowDivider()
+
+                switchRow("显示顶部拼音栏", isOn: $vm.showPreeditInPanel) { vm.pushAppearance() }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: 词库
+
+    private var lexiconTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("词库").font(.title2).fontWeight(.semibold)
+                    Text("共载入 \(vm.formatCount(vm.stats.entries)) 词条")
+                        .font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("导出备份") { vm.exportUserBackup() }.buttonStyle(.bordered)
+            }
+
+            // Drag & Drop Zone
+            VStack(spacing: 8) {
+                Image(systemName: "arrow.down.doc").font(.system(size: 22))
+                    .foregroundColor(vm.isDropTargeted ? accentSwiftUI : .secondary)
+                Text("拖入词库文件导入").font(.system(size: 13.5, weight: .medium))
+                Text("支持 .scel · .dict.yaml · .txt / .tsv（纯中文自动注音）")
+                    .font(.system(size: 11.5)).foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Button("导入为词库包...") { pickAndImport(asPack: true) }
+                        .buttonStyle(.borderedProminent).tint(accentSwiftUI).controlSize(.small)
+                    Button("合并到个人词典...") { pickAndImport(asPack: false) }
+                        .buttonStyle(.bordered).controlSize(.small)
+                }.padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 16)
+            .background(vm.isDropTargeted ? accentSwiftUI.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(vm.isDropTargeted ? accentSwiftUI : Color.primary.opacity(0.14), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])))
+            .cornerRadius(10)
+            .onDrop(of: [.fileURL], isTargeted: $vm.isDropTargeted) { providers in
+                for provider in providers {
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                        if let url = url {
+                            DispatchQueue.main.async { vm.importLexiconFile(url: url, asPack: true) }
+                        }
+                    }
+                }
+                return true
+            }
+
+            // Mounted Packs Manager (directly visible below dropzone)
+            let userPacksCount = vm.packs.filter { !$0.isSystem }.count
+            settingsSection(title: "已安装词库（\(userPacksCount) 个扩展词包）") {
+                ForEach(vm.packs) { pack in
+                    HStack(spacing: 10) {
+                        Image(systemName: pack.isSystem ? "book.closed" : "books.vertical")
+                            .font(.system(size: 15))
+                            .foregroundColor(pack.enabled ? accentSwiftUI : .secondary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(pack.name).font(.system(size: 13, weight: .medium))
+                                if pack.isSystem {
+                                    Text("内置").font(.system(size: 10.5))
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Color.primary.opacity(0.06)).foregroundColor(.secondary).cornerRadius(4)
+                                }
+                            }
+                            Text("\(vm.formatCount(pack.entryCount)) 词条")
+                                .font(.system(size: 11.5)).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if !pack.isSystem {
+                            Toggle("", isOn: Binding(
+                                get: { pack.enabled },
+                                set: { val in
+                                    _ = EngineBridge.shared.setPackEnabled(id: pack.id, enabled: val)
+                                    FlowNotifications.broadcastSettingsChanged()
+                                    vm.packs = EngineBridge.shared.listPacks()
+                                    vm.stats = EngineBridge.shared.getStats()
+                                }
+                            )).labelsHidden().toggleStyle(.switch).controlSize(.small).tint(accentSwiftUI)
+                            Button(role: .destructive) {
+                                _ = EngineBridge.shared.removePack(id: pack.id)
+                                FlowNotifications.broadcastSettingsChanged()
+                                vm.packs = EngineBridge.shared.listPacks()
+                                vm.stats = EngineBridge.shared.getStats()
+                                vm.showStatus("已移除「\(pack.name)」")
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 12.5))
+                            }.buttonStyle(.borderless).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    if pack.id != vm.packs.last?.id { rowDivider() }
+                }
+                if userPacksCount == 0 {
+                    rowDivider()
+                    Text("将专业词库（如医学、编程、法律）拖入上方后，会显示在这里供随时开关或移除。")
+                        .font(.system(size: 11.5)).foregroundColor(.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+            }
+
+            settingsSection(title: "手动添加词条") {
+                HStack(spacing: 8) {
+                    TextField("词条", text: $vm.newWordText).textFieldStyle(.roundedBorder)
+                    TextField("拼音（可留空自动注音）", text: $vm.newWordPinyin).textFieldStyle(.roundedBorder)
+                    Button("添加") { vm.addQuickWord() }
+                        .buttonStyle(.borderedProminent).tint(accentSwiftUI).controlSize(.regular)
+                }
+                .padding(14)
+            }
+
+            settingsSection(title: "个人词典（\(vm.userWords.count) 条）") {
+                HStack(spacing: 8) {
+                    TextField("搜索词条或拼音...", text: $vm.userWordQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: vm.userWordQuery) { vm.refreshUserWords() }
+                    Button("刷新") { vm.refreshUserWords() }.buttonStyle(.bordered)
+                }
+                .padding(14)
+
+                if vm.userWords.isEmpty {
+                    rowDivider()
+                    Text("日常打字积累的常用词将显示在这里。")
+                        .font(.system(size: 12)).foregroundColor(.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                } else {
+                    ForEach(vm.userWords.prefix(25)) { item in
+                        rowDivider()
+                        HStack {
+                            Text(item.word).font(.system(size: 13, weight: .medium))
+                            Text(item.pinyin).font(.system(size: 11.5, design: .monospaced)).foregroundColor(.secondary)
+                            Spacer()
+                            Button {
+                                _ = EngineBridge.shared.setUserWordPinned(pinyin: item.pinyin, word: item.word, pinned: !item.pinned)
+                                vm.refreshUserWords()
+                            } label: {
+                                Image(systemName: item.pinned ? "pin.fill" : "pin")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(item.pinned ? accentSwiftUI : .secondary)
+                            }.buttonStyle(.borderless)
+                            Button(role: .destructive) {
+                                _ = EngineBridge.shared.deleteUserWord(pinyin: item.pinyin, word: item.word)
+                                vm.refreshUserWords()
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 11.5))
+                            }.buttonStyle(.borderless).foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                    }
+                }
+            }
+
+            if !vm.blockedWords.isEmpty {
+                settingsSection(title: "已屏蔽词条（\(vm.blockedWords.count) 条）") {
+                    ForEach(vm.blockedWords) { bw in
+                        HStack {
+                            Text(bw.word).font(.system(size: 13))
+                            Text(bw.pinyin).font(.system(size: 11.5)).foregroundColor(.secondary)
+                            Spacer()
+                            Button("恢复") {
+                                _ = EngineBridge.shared.unblockWord(pinyin: bw.pinyin, word: bw.word)
+                                vm.refreshUserWords()
+                            }.buttonStyle(.bordered).controlSize(.small)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        if bw.id != vm.blockedWords.last?.id { rowDivider() }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: 短语与规则 (Merged Cleanly)
+
+    private var rulesTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Text("短语与规则").font(.title2).fontWeight(.semibold)
+                Spacer()
+                Picker("", selection: $vm.rulesSubTab) {
+                    Text("自定义短语").tag(0)
+                    Text("应用默认模式").tag(1)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 210)
+            }
+
+            if vm.rulesSubTab == 0 {
+                settingsSection(title: "添加短语") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            TextField("触发码（如 rq）", text: $vm.newSnippetCode).textFieldStyle(.roundedBorder).frame(width: 150)
+                            TextField("展开内容（如 {{YYYY}}-{{MM}}-{{DD}}）", text: $vm.newSnippetExpansion).textFieldStyle(.roundedBorder)
+                            Button("添加") { vm.addSnippet() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                        }
+                        HStack(spacing: 6) {
+                            Text("快捷变量：").font(.system(size: 11.5)).foregroundColor(.secondary)
+                            ForEach([("日期", "{{YYYY}}-{{MM}}-{{DD}}"), ("时间", "{{HH}}:{{mm}}"), ("星期", "{{WEEK}}")], id: \.0) { label, token in
+                                Button(label) { vm.insertVariable(token) }.buttonStyle(.bordered).controlSize(.mini)
+                            }
+                            Spacer()
+                            Toggle("动态模板", isOn: $vm.newSnippetDynamic).toggleStyle(.switch).controlSize(.mini).tint(accentSwiftUI)
+                        }
+                    }
+                    .padding(14)
+                }
+
+                settingsSection(title: "已配置短语（\(vm.snippets.count) 条）") {
+                    if vm.snippets.isEmpty {
+                        Text("暂无自定义短语").font(.system(size: 12)).foregroundColor(.secondary).padding(14)
+                    } else {
+                        ForEach(vm.snippets) { s in
+                            HStack(spacing: 10) {
+                                Text(s.code)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(accentSwiftUI.opacity(0.12)).foregroundColor(accentSwiftUI).cornerRadius(5)
+                                Text(s.expansion).font(.system(size: 13)).lineLimit(1)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    _ = EngineBridge.shared.deleteSnippet(code: s.code, expansion: s.expansion)
+                                    vm.snippets = EngineBridge.shared.listSnippets()
+                                } label: { Image(systemName: "trash").font(.system(size: 12)) }
+                                    .buttonStyle(.borderless).foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            if s.id != vm.snippets.last?.id { rowDivider() }
+                        }
+                    }
+                }
+            } else {
+                settingsSection(title: "添加应用规则", footer: "切换至指定应用时自动切换中/英文状态。") {
+                    HStack(spacing: 8) {
+                        Button("选择应用...") { vm.pickAppForRule() }.buttonStyle(.bordered)
+                        TextField("或输入 Bundle ID", text: $vm.newAppBundleId).textFieldStyle(.roundedBorder)
+                        Picker("", selection: $vm.newAppChineseMode) {
+                            Text("默认英文").tag(false)
+                            Text("默认中文").tag(true)
+                        }.labelsHidden().frame(width: 96)
+                        Button("添加") { vm.addAppRule() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                    }
+                    .padding(14)
+                }
+
+                settingsSection(title: "已配置应用（\(vm.appRules.count) 个）") {
+                    if vm.appRules.isEmpty {
+                        Text("暂无应用规则").font(.system(size: 12)).foregroundColor(.secondary).padding(14)
+                    } else {
+                        ForEach(vm.appRules) { r in
+                            HStack {
+                                Text(r.bundleId).font(.system(size: 12.5, design: .monospaced))
+                                Spacer()
+                                Picker("", selection: Binding(
+                                    get: { r.chineseMode },
+                                    set: { val in
+                                        EngineBridge.shared.setAppModeRule(bundleId: r.bundleId, chineseMode: val)
+                                        vm.appRules = EngineBridge.shared.listAppModes()
+                                    }
+                                )) {
+                                    Text("英文").tag(false)
+                                    Text("中文").tag(true)
+                                }.pickerStyle(.segmented).labelsHidden().frame(width: 110)
+                                Button(role: .destructive) {
+                                    EngineBridge.shared.deleteAppModeRule(bundleId: r.bundleId)
+                                    vm.appRules = EngineBridge.shared.listAppModes()
+                                } label: { Image(systemName: "trash").font(.system(size: 12)) }
+                                    .buttonStyle(.borderless).foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            if r.id != vm.appRules.last?.id { rowDivider() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 4: 高级
+
+    private var advancedTab: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("高级").font(.title2).fontWeight(.semibold)
+
+            settingsSection(title: "多端同步", footer: "支持通过 iCloud Drive 或任意网盘目录增量合并词库与短语。") {
+                HStack(spacing: 8) {
+                    TextField("同步目录路径", text: $vm.syncDir).textFieldStyle(.roundedBorder)
+                    Button("选择...") { vm.pickSyncDirectory() }.buttonStyle(.bordered)
+                    Button("立即同步") { vm.runCrdtSync() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                }
+                .padding(14)
+                if !vm.lastSyncSummary.isEmpty {
+                    rowDivider()
+                    Text(vm.lastSyncSummary).font(.system(size: 11.5)).foregroundColor(.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                }
+            }
+
+            settingsSection(title: "实验与隐私") {
+                switchRow("剪贴板历史", subtitle: "仅保存在内存，输入 jqb 快速粘贴", isOn: $vm.clipboardEnabled) { vm.pushConfig() }
+                rowDivider()
+                switchRow("长句语义重排", subtitle: "本地辅助优化长句通顺度", isOn: $vm.rerankerEnabled) { vm.pushConfig() }
+            }
+
+            settingsSection(title: "打字测试") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        TextField("输入拼音测试当前配置（回车上屏）", text: Binding(
+                            get: { vm.playgroundRawInput },
+                            set: { vm.runPlaygroundInput($0) }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { vm.playgroundCommitTop() }
+                        if !vm.playgroundCommitted.isEmpty || !vm.playgroundRawInput.isEmpty {
+                            Button("清空") { vm.playgroundClearAll() }.buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
+                    if !vm.playgroundCommitted.isEmpty {
+                        Text(vm.playgroundCommitted)
+                            .font(.system(size: 13.5))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(Color.primary.opacity(0.04))
+                            .cornerRadius(6)
+                    }
+                    if let resp = vm.playgroundResponse, !resp.candidates.isEmpty {
+                        liveCandidateCard(
+                            preedit: resp.preeditDisplay ?? vm.playgroundRawInput,
+                            auxHint: resp.auxHint,
+                            items: resp.candidates,
+                            highlighted: resp.highlightedIndex,
+                            hasPrev: resp.hasPrevPage,
+                            hasNext: resp.hasNextPage,
+                            expandedGrid: resp.expandedGrid,
+                            darkOverride: nil,
+                            onSelect: { vm.playgroundSelect($0) },
+                            onPage: { vm.playgroundPage($0) },
+                            onExpand: { vm.playgroundToggleGrid() }
+                        )
+                    }
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    // MARK: - Candidate Preview Card
 
     private func liveCandidateCard(
         preedit: String,
@@ -721,19 +1165,21 @@ struct SettingsRootView: View {
         onExpand: @escaping () -> Void
     ) -> some View {
         let isDark = darkOverride ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-        let cardBg = isDark ? Color(red: 0.16, green: 0.17, blue: 0.19).opacity(vm.panelOpacity) : Color.white.opacity(vm.panelOpacity)
+        let cardBg = isDark ? Color(red: 0.14, green: 0.15, blue: 0.17).opacity(vm.panelOpacity) : Color.white.opacity(vm.panelOpacity)
         let textPrimary = isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
-        let textSecondary = isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.42)
+        let textSecondary = isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42)
         let pillRadius = max(5, vm.cornerRadius - 4)
 
         return VStack(alignment: .leading, spacing: 6) {
-            if vm.showPreeditInPanel {
+            if vm.showPreeditInPanel && (!preedit.isEmpty || auxHint != nil) {
                 HStack {
-                    Text(preedit)
-                        .font(.system(size: vm.fontSize - 2, weight: .medium))
-                        .foregroundColor(isDark ? .white.opacity(0.76) : .black.opacity(0.68))
+                    if !preedit.isEmpty {
+                        Text(preedit)
+                            .font(.system(size: vm.fontSize - 2, weight: .medium))
+                            .foregroundColor(isDark ? .white.opacity(0.78) : .black.opacity(0.68))
+                    }
                     Spacer()
-                    if let hint = auxHint ?? (expandedGrid ? "5×5 多行候选网格" : nil) {
+                    if let hint = auxHint {
                         Text(hint).font(.system(size: vm.fontSize - 3.5, weight: .medium)).foregroundColor(accentSwiftUI)
                     }
                 }
@@ -741,45 +1187,16 @@ struct SettingsRootView: View {
                 Rectangle().fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)).frame(height: 0.6)
             }
 
-            if expandedGrid {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 4) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
-                        let sel = (idx == highlighted)
-                        Button { onSelect(idx) } label: {
-                            HStack(spacing: 4) {
-                                Text(idx < 9 ? "\(idx + 1)" : "·")
-                                    .font(.system(size: vm.fontSize - 2.5, weight: .medium, design: .monospaced))
-                                    .foregroundColor(sel ? .white.opacity(0.82) : textSecondary)
-                                Text(item.text).lineLimit(1)
-                                    .font(.system(size: vm.fontSize - 0.5, weight: sel ? .medium : .regular))
-                                    .foregroundColor(sel ? .white : textPrimary)
-                                Spacer(minLength: 2)
-                            }
-                            .padding(.horizontal, 7).padding(.vertical, 5)
-                            .background(sel ? accentSwiftUI : Color.clear).cornerRadius(pillRadius)
-                        }.buttonStyle(.plain)
-                    }
-                }
-                HStack {
-                    Spacer()
-                    Button("‹") { onPage(-1) }.buttonStyle(.plain).foregroundColor(hasPrev ? textPrimary : textSecondary.opacity(0.3))
-                    Button("›") { onPage(1) }.buttonStyle(.plain).foregroundColor(hasNext ? textPrimary : textSecondary.opacity(0.3))
-                    Button("⌃") { onExpand() }.buttonStyle(.plain).foregroundColor(accentSwiftUI)
-                }
-            } else if vm.layout == .horizontal {
+            if vm.layout == .horizontal {
                 HStack(spacing: 4) {
                     ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         let sel = (idx == highlighted)
                         Button { onSelect(idx) } label: {
                             HStack(spacing: 4) {
                                 Text("\(idx + 1)").font(.system(size: vm.fontSize - 2.5, weight: .medium, design: .monospaced))
-                                    .foregroundColor(sel ? .white.opacity(0.82) : textSecondary)
+                                    .foregroundColor(sel ? .white.opacity(0.84) : textSecondary)
                                 Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(sel ? .white : textPrimary)
-                                if let c = item.comment, !c.isEmpty {
-                                    Text(c).font(.system(size: vm.fontSize - 3.5))
-                                        .foregroundColor(sel ? .white.opacity(0.8) : textSecondary)
-                                }
                             }
                             .padding(.horizontal, 8).padding(.vertical, 5)
                             .background(sel ? accentSwiftUI : Color.clear).cornerRadius(pillRadius)
@@ -800,7 +1217,7 @@ struct SettingsRootView: View {
                         Button { onSelect(idx) } label: {
                             HStack(spacing: 7) {
                                 Text("\(idx + 1)").font(.system(size: vm.fontSize - 2.5, weight: .medium, design: .monospaced))
-                                    .foregroundColor(sel ? .white.opacity(0.82) : textSecondary)
+                                    .foregroundColor(sel ? .white.opacity(0.84) : textSecondary)
                                 Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(sel ? .white : textPrimary)
                                 Spacer(minLength: 16)
@@ -809,7 +1226,7 @@ struct SettingsRootView: View {
                             .background(sel ? accentSwiftUI : Color.clear).cornerRadius(pillRadius)
                         }.buttonStyle(.plain)
                     }
-                }.frame(minWidth: 190)
+                }.frame(minWidth: 185)
             }
         }
         .padding(10)
@@ -819,450 +1236,16 @@ struct SettingsRootView: View {
         .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14), radius: 14, x: 0, y: 6)
     }
 
-    // MARK: - Tab 2: Input Schemes & Shortcuts
-
-    private var inputTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("输入方案与智能习惯").font(.title2).bold()
-
-            settingsCard(title: "拼音输入方案") {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        schemaTile("全拼", subtitle: "标准全拼", tag: 0)
-                        schemaTile("小鹤双拼", subtitle: "主流高效", tag: 1)
-                        schemaTile("自然码", subtitle: "经典双拼", tag: 2)
-                        schemaTile("微软双拼", subtitle: "Windows 习惯", tag: 3)
-                        schemaTile("搜狗双拼", subtitle: "搜狗兼容", tag: 4)
-                    }
-
-                    HStack {
-                        Stepper("每页候选词数量：\(vm.pageSize) 个", value: $vm.pageSize, in: 3...9)
-                            .onChange(of: vm.pageSize) { vm.pushConfig() }
-                        Spacer()
-                        if vm.schema != 0 {
-                            Button(vm.showDoublePinyinMap ? "收起双拼键位图" : "查看小鹤双拼键位速查") {
-                                vm.showDoublePinyinMap.toggle()
-                            }.buttonStyle(.bordered).font(.caption)
-                        }
-                    }
-
-                    if vm.showDoublePinyinMap {
-                        Text("声母：V=zh  I=ch  U=sh  |  韵母：Q=iu W=ei R=uan T=ue/ve Y=un O=o/uo P=ie S=ong/iong D=ai F=en G=eng H=ang J=an K=ing/uai L=iang/uang Z=ou X=ia/ua C=ao V=ui/v B=in N=iao M=ian")
-                            .font(.system(size: 11.5, design: .monospaced)).foregroundColor(.secondary)
-                            .padding(10).background(Color.primary.opacity(0.04)).cornerRadius(8)
-                    }
-                }
-            }
-
-            settingsCard(title: "中英切换快捷键策略") {
-                Picker("Shift 单按切换中英文", selection: $vm.shiftMode) {
-                    Text("左右 Shift 均可").tag(UInt32(0))
-                    Text("仅左 Shift").tag(UInt32(1))
-                    Text("仅右 Shift").tag(UInt32(2))
-                    Text("关闭 Shift 切换").tag(UInt32(3))
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: vm.shiftMode) { vm.pushConfig() }
-                Text("快捷键：Ctrl+Z 撤销上屏 · Option+←/→ 改字 · Shift+←/→ 句内锁词重算 · Option+↓ 5×5 网格 · [ / ] 以词定字")
-                    .font(.caption).foregroundColor(.secondary)
-            }
-
-            settingsCard(title: "文本输入强相关增强") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle("上屏后下一词智能预测（复用 85 万 Bigram + 个人习惯，数字/Tab 连打）", isOn: $vm.nextWordPrediction).onChange(of: vm.nextWordPrediction) { vm.pushConfig() }
-                    Toggle("声形辅助码（全拼/双拼后输入 ;偏旁，如 li;m → 李、he;s → 河）", isOn: $vm.auxCodeEnabled).onChange(of: vm.auxCodeEnabled) { vm.pushConfig() }
-                    Toggle("Vim / 终端 / IDE 按 Esc 自动切回英文模式", isOn: $vm.escAutoEnglish).onChange(of: vm.escAutoEnglish) { vm.pushConfig() }
-                    Divider()
-                    Toggle("中英文智能自动空格（含句中中英混输自动空格）", isOn: $vm.autoSpace).onChange(of: vm.autoSpace) { vm.pushConfig() }
-                    Toggle("句中中英混输与 2.2 万英文词联想", isOn: $vm.englishMixed).onChange(of: vm.englishMixed) { vm.pushConfig() }
-                    Toggle("智能标点（数字后小数点自动输出半角 .）", isOn: $vm.smartPunctuation).onChange(of: vm.smartPunctuation) { vm.pushConfig() }
-                    Toggle("智能中英文成对引号（自动交替 “ ” / ‘ ’）", isOn: $vm.autoPairQuotes).onChange(of: vm.autoPairQuotes) { vm.pushConfig() }
-                    Toggle("Emoji 语义联想", isOn: $vm.emojiSuggestions).onChange(of: vm.emojiSuggestions) { vm.pushConfig() }
-                    Toggle("拼音智能容错纠错（韵母颠倒 + QWERTY 物理邻键容错）", isOn: $vm.typoCorrection).onChange(of: vm.typoCorrection) { vm.pushConfig() }
-                    Toggle("以词定字（按 [ 选首字，] 选尾字）", isOn: $vm.bracketSelect).onChange(of: vm.bracketSelect) { vm.pushConfig() }
-                }
-            }
-
-            settingsCard(title: "模糊音配置") {
-                let fuzzyItems: [(String, UInt32)] = [
-                    ("zh = z", 1 << 0), ("ch = c", 1 << 1), ("sh = s", 1 << 2),
-                    ("l = n", 1 << 3), ("f = h", 1 << 4), ("r = l", 1 << 5),
-                    ("an = ang", 1 << 6), ("en = eng", 1 << 7), ("in = ing", 1 << 8),
-                    ("ian = iang", 1 << 9), ("uan = uang", 1 << 10),
-                ]
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) {
-                    ForEach(fuzzyItems, id: \.1) { label, bit in
-                        let on = vm.isFuzzyEnabled(bit)
-                        Button { vm.toggleFuzzyBit(bit) } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 12))
-                                Text(label).font(.system(size: 12.5, weight: on ? .semibold : .regular, design: .monospaced))
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 7)
-                            .background(on ? accentSwiftUI.opacity(0.15) : Color.primary.opacity(0.04))
-                            .foregroundColor(on ? accentSwiftUI : .primary)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? accentSwiftUI.opacity(0.5) : Color.clear, lineWidth: 1))
-                            .cornerRadius(8)
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    private func schemaTile(_ title: String, subtitle: String, tag: UInt32) -> some View {
-        let active = (vm.schema == tag)
-        return Button {
-            vm.schema = tag; vm.pushConfig()
-        } label: {
-            VStack(spacing: 3) {
-                Text(title).font(.system(size: 13, weight: active ? .semibold : .medium))
-                Text(subtitle).font(.system(size: 10.5)).foregroundColor(active ? .white.opacity(0.85) : .secondary)
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 10)
-            .background(active ? accentSwiftUI : Color.primary.opacity(0.045))
-            .foregroundColor(active ? .white : .primary).cornerRadius(10)
-        }.buttonStyle(.plain)
-    }
-
-    // MARK: - Tab 3: Lexicon & Personal Dictionary Studio
-
-    private var lexiconTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("词库录入与个人词典管理").font(.title2).bold()
-                Spacer()
-                Button { vm.exportUserBackup() } label: {
-                    Label("导出个人词库备份", systemImage: "square.and.arrow.up")
-                }.buttonStyle(.bordered)
-            }
-
-            HStack(spacing: 12) {
-                kpiBadge(title: "已载入总词条", value: vm.formatCount(vm.stats.entries), icon: "character.book.closed")
-                kpiBadge(title: "Unigram 词表", value: vm.formatCount(vm.stats.unigrams), icon: "chart.bar")
-                kpiBadge(title: "Bigram 模型", value: vm.formatCount(vm.stats.bigrams), icon: "arrow.triangle.branch")
-                kpiBadge(title: "Trigram 模型", value: vm.formatCount(vm.stats.trigrams), icon: "network")
-            }
-
-            // Drag & Drop Zone
-            VStack(spacing: 10) {
-                Image(systemName: "arrow.down.doc.fill").font(.system(size: 26))
-                    .foregroundColor(vm.isDropTargeted ? accentSwiftUI : .secondary)
-                Text("将词库文件拖放到此处立即编译并热加载").font(.system(size: 14, weight: .semibold))
-                Text("支持 搜狗细胞词库 (.scel) · Rime (.dict.yaml) · TSV/CSV · 纯中文术语表 (.txt 自动注音)")
-                    .font(.caption).foregroundColor(.secondary)
-                HStack(spacing: 10) {
-                    Button("选择文件编译为独立词库包...") { pickAndImport(asPack: true) }
-                        .buttonStyle(.borderedProminent).tint(accentSwiftUI)
-                    Button("合并到个人动态词库...") { pickAndImport(asPack: false) }.buttonStyle(.bordered)
-                }.padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 18)
-            .background(vm.isDropTargeted ? accentSwiftUI.opacity(0.10) : Color(nsColor: .controlBackgroundColor))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(vm.isDropTargeted ? accentSwiftUI : Color.primary.opacity(0.14), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
-            .cornerRadius(12)
-            .onDrop(of: [.fileURL], isTargeted: $vm.isDropTargeted) { providers in
-                for provider in providers {
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        if let url = url {
-                            DispatchQueue.main.async { vm.importLexiconFile(url: url, asPack: true) }
-                        }
-                    }
-                }
-                return true
-            }
-
-            // Mounted Packs Manager (prominently placed directly below Drag & Drop Zone!)
-            let userPacksCount = vm.packs.filter { !$0.isSystem }.count
-            settingsCard(title: "已挂载词库包管理（系统底座 + \(userPacksCount) 个已导入扩展词库 · 实时热生效）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(vm.packs) { pack in
-                        HStack(spacing: 12) {
-                            Image(systemName: pack.isSystem ? "cpu" : "books.vertical.fill")
-                                .font(.system(size: 16)).foregroundColor(pack.enabled ? accentSwiftUI : .secondary).frame(width: 26)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(pack.name).font(.system(size: 13.5, weight: .semibold))
-                                    if pack.isSystem {
-                                        Text("系统底座").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(accentSwiftUI.opacity(0.14)).foregroundColor(accentSwiftUI).cornerRadius(5)
-                                    } else {
-                                        Text(pack.enabled ? "已启用" : "已停用").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background((pack.enabled ? Color.green : Color.secondary).opacity(0.14))
-                                            .foregroundColor(pack.enabled ? .green : .secondary).cornerRadius(5)
-                                    }
-                                }
-                                Text("\(pack.entryCount) 条词条  ·  \(pack.path)").font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer()
-                            if !pack.isSystem {
-                                Toggle("", isOn: Binding(
-                                    get: { pack.enabled },
-                                    set: { val in
-                                        _ = EngineBridge.shared.setPackEnabled(id: pack.id, enabled: val)
-                                        FlowNotifications.broadcastSettingsChanged()
-                                        vm.packs = EngineBridge.shared.listPacks()
-                                        vm.stats = EngineBridge.shared.getStats()
-                                    }
-                                )).labelsHidden()
-                                Button(role: .destructive) {
-                                    _ = EngineBridge.shared.removePack(id: pack.id)
-                                    FlowNotifications.broadcastSettingsChanged()
-                                    vm.packs = EngineBridge.shared.listPacks()
-                                    vm.stats = EngineBridge.shared.getStats()
-                                    vm.showStatus("已卸载扩展词库「\(pack.name)」")
-                                } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
-                                    .help("卸载并移除该词库包")
-                            }
-                        }
-                        if pack.id != vm.packs.last?.id { Divider() }
-                    }
-                    if userPacksCount == 0 {
-                        Divider()
-                        HStack(spacing: 6) {
-                            Image(systemName: "info.circle").foregroundColor(.secondary)
-                            Text("暂未导入外部词库包。将 .scel / .dict.yaml / .txt 词库拖入上方虚线框后，会立刻显示在这里供随时开关或卸载。")
-                                .font(.caption).foregroundColor(.secondary)
-                        }
-                    }
-                }
-            }
-
-            settingsCard(title: "单条极速录词（实时置顶生效）") {
-                HStack(spacing: 10) {
-                    TextField("输入词条（如：FlowIME、具身智能）", text: $vm.newWordText).textFieldStyle(.roundedBorder)
-                    TextField("拼音（留空自动 G2P 注音）", text: $vm.newWordPinyin).textFieldStyle(.roundedBorder)
-                    Button("立即录入") { vm.addQuickWord() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
-                }
-            }
-
-            // Personal Learned Dictionary Browser
-            settingsCard(title: "个人自学习词库（共 \(vm.userWords.count) 条 · 支持搜索、置顶与删除）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        TextField("搜索词条或拼音...", text: $vm.userWordQuery)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: vm.userWordQuery) { vm.refreshUserWords() }
-                        Button("刷新") { vm.refreshUserWords() }.buttonStyle(.bordered)
-                    }
-                    if vm.userWords.isEmpty {
-                        Text("暂无个人自学习词条，正常打字或上方录词后将自动积累于此。").font(.caption).foregroundColor(.secondary).padding(.vertical, 6)
-                    } else {
-                        ForEach(vm.userWords.prefix(30)) { item in
-                            HStack {
-                                Text(item.word).font(.system(size: 13.5, weight: .medium))
-                                Text(item.pinyin).font(.system(size: 12, design: .monospaced)).foregroundColor(.secondary)
-                                Spacer()
-                                Text(String(format: "频次 %.1f", item.freq)).font(.caption).foregroundColor(.secondary)
-                                Button {
-                                    _ = EngineBridge.shared.setUserWordPinned(pinyin: item.pinyin, word: item.word, pinned: !item.pinned)
-                                    vm.refreshUserWords()
-                                } label: {
-                                    Image(systemName: item.pinned ? "pin.fill" : "pin")
-                                        .foregroundColor(item.pinned ? accentSwiftUI : .secondary)
-                                }.buttonStyle(.borderless)
-                                Button(role: .destructive) {
-                                    _ = EngineBridge.shared.deleteUserWord(pinyin: item.pinyin, word: item.word)
-                                    vm.refreshUserWords()
-                                } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
-                            }
-                            Divider()
-                        }
-                    }
-                }
-            }
-
-            // Blocked Words Recovery
-            if !vm.blockedWords.isEmpty {
-                settingsCard(title: "已屏蔽误词黑名单（\(vm.blockedWords.count) 条）") {
-                    ForEach(vm.blockedWords) { bw in
-                        HStack {
-                            Text(bw.word).font(.system(size: 13))
-                            Text(bw.pinyin).font(.caption).foregroundColor(.secondary)
-                            Spacer()
-                            Button("恢复候选") {
-                                _ = EngineBridge.shared.unblockWord(pinyin: bw.pinyin, word: bw.word)
-                                vm.refreshUserWords()
-                            }.buttonStyle(.bordered).font(.caption)
-                        }
-                        if bw.id != vm.blockedWords.last?.id { Divider() }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Tab 4: Snippets
-
-    private var snippetsTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("自定义短语与动态模板").font(.title2).bold()
-
-            settingsCard(title: "新建短语") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        TextField("触发码（如 yx / dz）", text: $vm.newSnippetCode).textFieldStyle(.roundedBorder).frame(width: 145)
-                        TextField("展开内容（如 me@example.com 或 $date）", text: $vm.newSnippetExpansion).textFieldStyle(.roundedBorder)
-                        Toggle("动态", isOn: $vm.newSnippetDynamic)
-                        Button("添加") { vm.addSnippet() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
-                    }
-                    HStack(spacing: 6) {
-                        Text("点击插入动态变量：").font(.caption).foregroundColor(.secondary)
-                        ForEach(["$date", "$time", "$datetime", "$year", "$weekday"], id: \.self) { token in
-                            Button(token) { vm.insertVariable(token) }.buttonStyle(.bordered).font(.system(size: 11, design: .monospaced))
-                        }
-                    }
-                }
-            }
-
-            settingsCard(title: "当前短语列表（\(vm.snippets.count) 条）") {
-                VStack(spacing: 8) {
-                    ForEach(vm.snippets) { s in
-                        HStack {
-                            Text(s.code).font(.system(size: 13, weight: .bold, design: .monospaced))
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(accentSwiftUI.opacity(0.12)).foregroundColor(accentSwiftUI).cornerRadius(6)
-                                .frame(width: 90, alignment: .leading)
-                            Text(s.expansion).lineLimit(1)
-                            Spacer()
-                            if s.isDynamic {
-                                Text("动态模板").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.blue.opacity(0.14)).foregroundColor(.blue).cornerRadius(4)
-                            }
-                            Button(role: .destructive) {
-                                _ = EngineBridge.shared.deleteSnippet(code: s.code, expansion: s.expansion)
-                                vm.snippets = EngineBridge.shared.listSnippets()
-                            } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
-                        }
-                        if s.id != vm.snippets.last?.id { Divider() }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Tab 5: App Rules
-
-    private var appRulesTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("应用级中英文状态记忆").font(.title2).bold()
-            Text("切入指定应用时自动切换为默认语言（例如终端/VSCode/Xcode 默认英文，聊天软件默认中文）。")
-                .font(.subheadline).foregroundColor(.secondary)
-
-            settingsCard(title: "添加应用规则") {
-                HStack(spacing: 10) {
-                    TextField("Bundle ID（例如 com.tencent.xinWeChat）", text: $vm.newAppBundleId).textFieldStyle(.roundedBorder)
-                    Picker("", selection: $vm.newAppChineseMode) {
-                        Text("默认英文").tag(false)
-                        Text("默认中文").tag(true)
-                    }.pickerStyle(.segmented).frame(width: 150)
-                    Button("添加") { vm.addAppRule() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
-                    Button("选择 App...") { vm.pickAppForRule() }.buttonStyle(.bordered)
-                }
-            }
-
-            settingsCard(title: "已配置的应用规则（\(vm.appRules.count) 个）") {
-                VStack(spacing: 8) {
-                    ForEach(vm.appRules) { rule in
-                        HStack {
-                            Image(systemName: "app.fill").foregroundColor(.secondary)
-                            Text(rule.bundleId).font(.system(size: 13, design: .monospaced))
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { rule.chineseMode },
-                                set: { cn in
-                                    EngineBridge.shared.setAppModeRule(bundleId: rule.bundleId, chineseMode: cn)
-                                    vm.appRules = EngineBridge.shared.listAppModes()
-                                }
-                            )) {
-                                Text("英文").tag(false)
-                                Text("中文").tag(true)
-                            }.pickerStyle(.segmented).frame(width: 110)
-                            Button(role: .destructive) {
-                                EngineBridge.shared.deleteAppModeRule(bundleId: rule.bundleId)
-                                vm.appRules = EngineBridge.shared.listAppModes()
-                            } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
-                        }
-                        if rule.id != vm.appRules.last?.id { Divider() }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Tab 6: CRDT Multi-Device Sync, Clipboard History & CoreML Reranker
-
-    private var syncAndPowerTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("多端同步与高阶智能能力").font(.title2).bold()
-
-            // CRDT Sync Card
-            settingsCard(title: "CRDT 增量多端同步（无冲突合并个人词频、Bigram、短语与应用规则）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("默认指向 iCloud Drive 目录，也可指向 Dropbox / Syncthing / 本地网盘同步文件夹，macOS、iOS 与 Windows 共享同一套 CRDT 协议。")
-                        .font(.caption).foregroundColor(.secondary)
-                    HStack(spacing: 8) {
-                        TextField("同步目录路径", text: $vm.syncDir).textFieldStyle(.roundedBorder)
-                        Button("选择目录...") { vm.pickSyncDirectory() }.buttonStyle(.bordered)
-                        Button("立即双向同步") { vm.runCrdtSync() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
-                    }
-                    if !vm.lastSyncSummary.isEmpty {
-                        Text(vm.lastSyncSummary).font(.caption).foregroundColor(accentSwiftUI)
-                    }
-                }
-            }
-
-            // Privacy-First Clipboard History
-            settingsCard(title: "纯本地剪贴板历史快捷粘贴") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("启用本地剪贴板历史（输入 jqb 直接在候选窗粘贴最近 20 条记录）", isOn: $vm.clipboardEnabled)
-                        .onChange(of: vm.clipboardEnabled) { vm.pushConfig() }
-                    Text("隐私保护承诺：默认关闭；开启后仅纯内存缓存、绝不写入明文磁盘，且自动过滤 1Password / Bitwarden / 钥匙串等密码管理器标记的敏感条目。")
-                        .font(.caption).foregroundColor(.secondary)
-                }
-            }
-
-            // On-Device Neural Reranker (CoreML / ANE)
-            settingsCard(title: "端侧长句智能重排（IReranker + CoreML / Apple Neural Engine）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle("启用长句（≥ 6 字符）端侧重排（含 4 ms 超时熔断保护）", isOn: $vm.rerankerEnabled)
-                        .onChange(of: vm.rerankerEnabled) { vm.pushConfig() }
-                    HStack {
-                        Image(systemName: CoreMLRerankerBridge.shared.modelLoaded ? "bolt.circle.fill" : "cpu")
-                            .foregroundColor(accentSwiftUI)
-                        Text(CoreMLRerankerBridge.shared.statusDescription).font(.caption).foregroundColor(.secondary)
-                        Spacer()
-                        Button("打开模型目录") {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: CoreMLRerankerBridge.modelsDirectory))
-                        }.buttonStyle(.bordered).font(.caption)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.system(size: 13.5, weight: .semibold))
-            content()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.06), lineWidth: 1))
-        .cornerRadius(12)
-    }
-
     private func pickAndImport(asPack: Bool) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.title = "选择要录入的词库文件 (.scel / .dict.yaml / .txt / .tsv)"
-        if panel.runModal() == .OK, let url = panel.url {
-            vm.importLexiconFile(url: url, asPack: asPack)
+        panel.allowsMultipleSelection = true
+        panel.title = "选择词库文件"
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                vm.importLexiconFile(url: url, asPack: asPack)
+            }
         }
     }
 }
@@ -1276,7 +1259,7 @@ final class SettingsWindowController: NSWindowController {
         win.title = "FlowIME"
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = false
-        win.setContentSize(NSSize(width: 890, height: 640))
+        win.setContentSize(NSSize(width: 820, height: 600))
         win.center()
         super.init(window: win)
     }

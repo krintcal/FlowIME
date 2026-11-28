@@ -167,7 +167,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     }
 
     constexpr size_t kMaxSpanSyllables = 8;
-    constexpr size_t kMaxExpandedPathsPerStart = 96;
+    constexpr size_t kMaxExpandedPathsPerStart = 128;
 
     struct SpanPart {
         std::string text;
@@ -507,10 +507,25 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     std::vector<CandidateItem> top_full;
 
     // 3a. Exact full-span dictionary matches (preserve Rime-Ice 2026 ordering; do NOT let legacy ARPA unigram re-shuffle!)
+    bool has_zero_pen_exact_cn = false;
+    for (const auto& node : lattice_from[0]) {
+        if (node.end == n && node.extra_bonus >= -0.5 &&
+            node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
+            has_zero_pen_exact_cn = true;
+            break;
+        }
+    }
+
     bool has_exact_full_cn = false;
     double best_exact_cn_score = -1e9;
     for (const auto& node : lattice_from[0]) {
         if (node.end == n) {
+            // If zero-penalty exact phrase(s) already exist (e.g. 输入法), skip heavily penalized typo-only full matches
+            // so clean prefix phrases (输入) stay immediately at #2!
+            if (has_zero_pen_exact_cn && node.extra_bonus <= -1.5 &&
+                node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
+                continue;
+            }
             double ctx_bg_bonus = 0.0;
             if (init_ctx != "<s>") {
                 NgramScoreResult ng = lexicon_.score_ngram("", init_ctx, node.word, static_cast<float>(node.unigram_score));
@@ -667,10 +682,17 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
     for (auto& c : dedup_full) push_candidate(std::move(c));
 
-    // 3e. Longest-prefix phrase candidates
+    // 3e. Longest-prefix phrase candidates (prefer clean full-pinyin prefixes over noisy abbrev prefixes!)
     std::vector<LatticeNode> prefix_nodes;
     for (const auto& node : lattice_from[0]) {
-        if (node.end < n && node.end > 0) prefix_nodes.push_back(node);
+        if (node.end < n && node.end > 0 && node.extra_bonus >= -1.2) {
+            prefix_nodes.push_back(node);
+        }
+    }
+    if (prefix_nodes.empty()) {
+        for (const auto& node : lattice_from[0]) {
+            if (node.end < n && node.end > 0) prefix_nodes.push_back(node);
+        }
     }
     std::sort(prefix_nodes.begin(), prefix_nodes.end(), [](const LatticeNode& a, const LatticeNode& b) {
         if (a.end != b.end) return a.end > b.end;

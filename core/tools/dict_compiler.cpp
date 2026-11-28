@@ -360,6 +360,34 @@ int main(int argc, char** argv) {
             std::cout << "  [extra] merged " << c << " missing/override entries (preserved Rime-Ice 2026 weights).\n";
         }
 
+        // Everyday conversational frequency calibration (fixes notorious 8105/base corpus quirks like 级>几, 此>>词, 派>排, 答不出来>打不出来)
+        {
+            static const std::unordered_map<std::string, float> kDailyOverrides = {
+                {"几\tji", -1.95f}, {"机\tji", -2.05f}, {"记\tji", -2.15f}, {"及\tji", -2.20f},
+                {"级\tji", -2.35f}, {"集\tji", -2.40f},
+                {"词\tci", -2.10f}, {"次\tci", -2.12f}, {"此\tci", -2.25f},
+                {"排\tpai", -2.30f}, {"拍\tpai", -2.35f}, {"派\tpai", -2.45f},
+                {"打不出来\tda bu chu lai", -4.85f},
+                {"等等\tdeng deng", -2.85f},
+                {"微信输入法\twei xin shu ru fa", -3.20f},
+                {"搜狗输入法\tsou gou shu ru fa", -3.30f},
+                {"是的\tshi de", -2.95f},
+                {"好的\thao de", -2.90f},
+                {"真的\tzhen de", -2.95f},
+                {"差不多\tcha bu duo", -3.20f},
+                {"没问题\tmei wen ti", -3.15f},
+                {"不好意思\tbu hao yi si", -3.10f},
+                {"没关系\tmei guan xi", -3.15f},
+                {"确实\tque shi", -3.10f},
+            };
+            for (auto& e : entries) {
+                auto it = kDailyOverrides.find(e.word + "\t" + e.pinyin);
+                if (it != kDailyOverrides.end()) {
+                    e.weight = it->second;
+                }
+            }
+        }
+
         // Load English vocabulary (Rime-Ice en_dicts + curated tech terms)
         std::vector<std::pair<std::string, float>> english;
         auto load_en_yaml = [&](const std::string& file_path) {

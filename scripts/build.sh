@@ -164,7 +164,7 @@ codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"
 echo ""
-echo "✅ FlowIME v0.3.0-beta Build succeeded!"
+echo "✅ FlowIME v0.3.1-beta Build succeeded!"
 echo "   Input Method:   $APP_BUNDLE"
 echo "   Companion App:  $SETTINGS_BUNDLE"
 echo "   Desktop Dict:   $BASE_FDICT"

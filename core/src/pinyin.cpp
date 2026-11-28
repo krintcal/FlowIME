@@ -280,7 +280,44 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 for (const auto& [fsyl, fpen] : fuzzy_list) {
                     dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen});
                 }
-            } else if (config.typo_correction && len >= 3) {
+
+                // Strong whole-phrase typo tolerance for valid-syllable slips (e.g. "weixingshurifa" -> "微信输入法":
+                // "xing"->"xin" nasal slip + "ri"->"ru" QWERTY i<->u vowel neighbor slip).
+                // Only activates on multi-syllable inputs (dag.length >= 6) with calibrated penalty so exact matches win!
+                if (config.typo_correction && dag.length >= 6 && len >= 2 && len <= 5) {
+                    auto add_typo_edge = [&](const std::string& cand, double pen) {
+                        if (cand == sub || !is_valid_syllable(cand)) return;
+                        for (const auto& existing : dag.edges_from[i]) {
+                            if (existing.end == i + len && existing.syllable == cand) return;
+                        }
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, cand, false, pen});
+                    };
+
+                    // A) Nasal slip (-in <-> -ing, -en <-> -eng, -an <-> -ang)
+                    if (len >= 3) {
+                        std::string s(sub);
+                        if (s.size() >= 3 && s.back() == 'g' && s[s.size() - 2] == 'n') {
+                            add_typo_edge(s.substr(0, s.size() - 1), 2.0);
+                        } else if (s.size() >= 2 && s.back() == 'n') {
+                            add_typo_edge(s + "g", 2.0);
+                        }
+                    }
+
+                    // B) Adjacent QWERTY vowel-key slip on final vowel (i<->u, o<->i, e<->w/r) e.g. ri->ru, shi->shu, ji->ju
+                    char last_ch = sub.back();
+                    const char* vowel_swaps = nullptr;
+                    if (last_ch == 'i') vowel_swaps = "uo";
+                    else if (last_ch == 'u') vowel_swaps = "i";
+                    else if (last_ch == 'o') vowel_swaps = "i";
+                    if (vowel_swaps && len <= 3) {
+                        for (const char* p = vowel_swaps; *p; ++p) {
+                            std::string cand(sub);
+                            cand.back() = *p;
+                            add_typo_edge(cand, 2.1);
+                        }
+                    }
+                }
+            } else if (config.typo_correction && len >= 2) {
                 // Common typo: trailing "gn" -> "ng" (e.g., "zhogn" -> "zhong")
                 std::string fixed(sub);
                 if (fixed.size() >= 3 && fixed[fixed.size() - 2] == 'g' && fixed[fixed.size() - 1] == 'n') {
@@ -328,8 +365,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     }
                 }
 
-                // 3) QWERTY physical neighbor single-key typo tolerance (for len 3..5)
-                if (len >= 3 && len <= 5) {
+                // 3) QWERTY physical neighbor single-key typo tolerance (len 3..5 always; len 2 only in multi-syllable words >= 4 chars so 2-letter abbrevs like "dd" stay "等等"!)
+                if ((len >= 3 && len <= 5) || (len == 2 && dag.length >= 4)) {
                     static const std::unordered_map<char, const char*> kNeighbors = {
                         {'q', "wa"}, {'w', "qes"}, {'e', "wrd"}, {'r', "etf"}, {'t', "ryg"},
                         {'y', "tuh"}, {'u', "yij"}, {'i', "uok"}, {'o', "ipl"}, {'p', "ol"},

@@ -109,8 +109,18 @@ int main(int argc, char** argv) {
         std::cout << "[PASS] Test 1: Full Pinyin & Long-Sentence Viterbi (FDICT003 top-1: " << hits << "/" << extra.size() << ")\n";
     }
 
-    // Test 2: Sentence-Level CN-EN Mixed Decoding (M1.1) & Chinese-First Guard
+    // Test 2: Sentence-Level CN-EN Mixed Decoding (M1.1) & Chinese-First Guard & Daily Calibration
     {
+        // Verify clean distraction-free defaults (english_mixed & next_word_prediction OFF by default)
+        auto def_cfg = engine.get_config();
+        assert(!def_cfg.english_mixed);
+        assert(!def_cfg.next_word_prediction);
+
+        // Temporarily enable english_mixed to test CN-EN mixed decoding & Chinese-first guard
+        auto en_cfg = def_cfg;
+        en_cfg.english_mixed = true;
+        engine.set_config(en_cfg);
+
         auto rm = type_string(engine, "woyongmacoskaifapython");
         std::string top1 = rm.candidates->items[0].text;
         std::cout << "    [mixed] woyongmacoskaifapython -> " << top1 << "\n";
@@ -169,9 +179,27 @@ int main(int argc, char** argv) {
         std::cout << "    [medical-long] jixingfeixueshuanshuansaizheng -> " << rlong.candidates->items[0].text << "\n";
         engine.reset();
 
-        // Guard: Rime-Ice 2026 exact-match ordering (是的 #1), clean prefix #2 (输入法 -> #2 输入, NOT 输入发), & full 100+ single-syllable coverage (yi)
+        // Guard: strong valid-syllable typo correction ("weixingshurifa" -> "微信输入法", while "weixing" stays "微型"!)
+        auto rtypo2 = type_string(engine, "weixingshurifa");
+        assert(rtypo2.candidates.has_value() && rtypo2.candidates->items[0].text == "微信输入法");
+        std::cout << "    [strong-typo] weixingshurifa -> #1 " << rtypo2.candidates->items[0].text << "\n";
+        engine.reset();
+
+        auto rwx = type_string(engine, "weixing");
+        assert(rwx.candidates.has_value() && rwx.candidates->items[0].text == "卫星");
+        engine.reset();
+
+        // Guard: Rime-Ice 2026 exact-match ordering & daily calibration (是的 #1, 打不出来 #1, 几 #1) & full 100+ coverage
         auto rshide = type_string(engine, "shide");
         assert(rshide.candidates.has_value() && rshide.candidates->items[0].text == "是的");
+        engine.reset();
+
+        auto rji = type_string(engine, "ji");
+        assert(rji.candidates.has_value() && rji.candidates->items[0].text == "几");
+        engine.reset();
+
+        auto rdabuchulai = type_string(engine, "dabuchulai");
+        assert(rdabuchulai.candidates.has_value() && rdabuchulai.candidates->items[0].text == "打不出来");
         engine.reset();
 
         auto rsrf = type_string(engine, "shurufa");
@@ -183,7 +211,7 @@ int main(int argc, char** argv) {
         auto ryi = type_string(engine, "yi");
         assert(ryi.candidates.has_value() && ryi.candidates->total_candidates >= 100);
         std::cout << "    [coverage] yi total=" << ryi.candidates->total_candidates
-                  << ", shide #1=是的, shurufa #1=输入法 #2=输入\n";
+                  << ", ji #1=几, shide #1=是的, dabuchulai #1=打不出来, shurufa #1=输入法 #2=输入\n";
         engine.reset();
 
         auto rpy = type_string(engine, "python");
@@ -191,7 +219,9 @@ int main(int argc, char** argv) {
         assert(rpy.candidates->items[0].text == "Python" || rpy.candidates->items[0].text == "python");
         engine.reset();
 
-        std::cout << "[PASS] Test 2: Sentence-Level CN-EN Mixed Decoding & Chinese-First Guard\n";
+        // Restore clean defaults
+        engine.set_config(def_cfg);
+        std::cout << "[PASS] Test 2: CN-EN Mixed, Strong Typo, Chinese-First & Daily Lexicon Calibration\n";
     }
 
     // Test 3: Initial Abbreviations, Double Pinyin, Fuzzy & QWERTY Neighbor Typo Tolerance (M1.4)
@@ -371,6 +401,9 @@ int main(int argc, char** argv) {
     // Test 10: v3.0 Features — Next-Word Prediction, Semicolon Aux-Code, and Mid-Sentence Segment Locking
     {
         engine.reset();
+        auto pred_cfg = engine.get_config();
+        pred_cfg.next_word_prediction = true;
+        engine.set_config(pred_cfg);
         // 10a. Next-Word Prediction from 850k Bigram after committing "今天"
         auto rjt = type_string(engine, "jintian");
         assert(rjt.candidates.has_value() && !rjt.candidates->items.empty());

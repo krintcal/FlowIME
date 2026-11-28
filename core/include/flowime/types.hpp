@@ -100,14 +100,14 @@ struct EngineConfig {
     bool auto_space = true;         // Smart CJK-ASCII auto-spacing (both cross-commit & intra-sentence)
     bool smart_punctuation = true;  // Context-aware CN/EN punctuation
     bool auto_pair_quotes = true;   // Smart alternating Chinese quotes
-    bool english_mixed = true;      // Sentence-level & word-level CN-EN mixed input
-    bool emoji_suggestions = true;  // Emoji semantic recall
-    bool typo_correction = true;    // Key order & QWERTY neighbor typo tolerance
-    bool bracket_select = true;     // '[' and ']' 以词定字
-    uint32_t shift_mode = 0;        // 0=Both Shifts, 1=Left Shift only, 2=Right Shift only, 3=Disabled
-    bool clipboard_enabled = false; // Conservative default: OFF until opted in
-    bool reranker_enabled = true;   // Pluggable on-device long-sentence reranker
-    bool next_word_prediction = true; // v3.0: Next-word prediction after commit (85w Bigram + personal Bigram)
+    bool english_mixed = false;       // Sentence-level & word-level CN-EN mixed input (default OFF for pure CN)
+    bool emoji_suggestions = false;   // Emoji semantic recall (default OFF)
+    bool typo_correction = true;      // Key order & QWERTY neighbor typo tolerance
+    bool bracket_select = true;       // '[' and ']' 以词定字
+    uint32_t shift_mode = 0;          // 0=Both Shifts, 1=Left Shift only, 2=Right Shift only, 3=Disabled
+    bool clipboard_enabled = false;   // Conservative default: OFF until opted in
+    bool reranker_enabled = true;     // Pluggable on-device long-sentence reranker
+    bool next_word_prediction = false;// v3.0: Next-word prediction after commit (default OFF)
     bool esc_auto_english = true;     // v3.0: Auto-switch to English on Esc in Vim/Terminals
     bool aux_code_enabled = true;     // v3.0: Semicolon radical auxiliary code filter (e.g. li;m -> 李)
 };
