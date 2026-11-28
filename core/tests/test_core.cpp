@@ -109,14 +109,33 @@ int main(int argc, char** argv) {
         std::cout << "[PASS] Test 1: Full Pinyin & Long-Sentence Viterbi (FDICT003 top-1: " << hits << "/" << extra.size() << ")\n";
     }
 
-    // Test 2: Sentence-Level CN-EN Mixed Decoding (M1.1)
+    // Test 2: Sentence-Level CN-EN Mixed Decoding (M1.1) & Chinese-First Guard
     {
         auto rm = type_string(engine, "woyongmacoskaifapython");
         std::string top1 = rm.candidates->items[0].text;
         std::cout << "    [mixed] woyongmacoskaifapython -> " << top1 << "\n";
         assert(top1 == "我用 macOS 开发 Python");
         engine.reset();
-        std::cout << "[PASS] Test 2: Sentence-Level CN-EN Mixed Decoding (auto-spaced!)\n";
+
+        // Guard: 2-letter lowercase abbrev & pure pinyin must NOT be hijacked by English prefix (e.g. dd -> DDoS, ai -> AI)
+        auto rdd = type_string(engine, "dd");
+        assert(!rdd.candidates->items.empty());
+        assert(rdd.candidates->items[0].source != CandidateSource::English);
+        std::cout << "    [cn-first] dd -> " << rdd.candidates->items[0].text << "\n";
+        engine.reset();
+
+        auto rai = type_string(engine, "ai");
+        assert(!rai.candidates->items.empty());
+        assert(rai.candidates->items[0].source != CandidateSource::English);
+        std::cout << "    [cn-first] ai -> " << rai.candidates->items[0].text << "\n";
+        engine.reset();
+
+        auto rpy = type_string(engine, "python");
+        assert(!rpy.candidates->items.empty());
+        assert(rpy.candidates->items[0].text == "Python" || rpy.candidates->items[0].text == "python");
+        engine.reset();
+
+        std::cout << "[PASS] Test 2: Sentence-Level CN-EN Mixed Decoding & Chinese-First Guard\n";
     }
 
     // Test 3: Initial Abbreviations, Double Pinyin, Fuzzy & QWERTY Neighbor Typo Tolerance (M1.4)

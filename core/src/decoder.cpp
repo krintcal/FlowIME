@@ -68,11 +68,16 @@ bool is_allowed_inline_english(
     size_t start,
     size_t end
 ) {
-    if (is_full_span) return true;
-    // If the substring is a valid zero-penalty Chinese pinyin sequence (like "beijing", "shanghai", "xiaomi"),
+    // If the substring is a valid zero-penalty Chinese pinyin sequence (like "ai", "he", "beijing", "xiaomi"),
     // keep it as Chinese unless the user explicitly typed an uppercase letter!
     if (!user_typed_upper && can_segment_as_pure_pinyin(dag, start, end)) {
         return false;
+    }
+    if (is_full_span) {
+        if (user_typed_upper) return true;
+        // 2-letter lowercase inputs (dd, ok, vs, etc.) belong to Chinese abbreviations first;
+        // exact English matches are offered politely below Chinese in Step 3c.
+        return lower_sub.size() >= 3;
     }
     if (lower_sub.size() >= 5) return true;
     if (lower_sub.size() >= 4 && has_uppercase_or_tech_shape(en_entry.word)) return true;
@@ -444,18 +449,65 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         });
     }
 
-    // 3c. English prefix candidates (for completing typed English words)
+    // 3c. English exact & prefix candidates (polite Chinese-first ranking unless explicitly uppercase / non-pinyin)
     if (config.english_mixed && raw_input.size() >= 2 && is_pure_ascii_alpha_num(raw_input)) {
+        bool has_explicit_upper = false;
+        bool has_digit = false;
+        for (char c : raw_input) {
+            unsigned char uc = static_cast<unsigned char>(c);
+            if (std::isupper(uc)) has_explicit_upper = true;
+            if (std::isdigit(uc)) has_digit = true;
+        }
+
+        // Gather existing Chinese candidate score anchors so English never hijacks 2-letter abbrevs (e.g. dd -> DDoS)
+        std::vector<double> cn_scores;
+        for (const auto& c : top_full) {
+            if (c.source != CandidateSource::English && c.source != CandidateSource::Raw) {
+                cn_scores.push_back(c.score);
+            }
+        }
+        std::sort(cn_scores.begin(), cn_scores.end(), std::greater<double>());
+        bool has_chinese = !cn_scores.empty();
+        double top_cn = has_chinese ? cn_scores[0] : -20.0;
+        double third_cn = has_chinese ? cn_scores[std::min<size_t>(cn_scores.size() - 1, 2)] : -20.0;
+        bool pure_pinyin = (n > 0) && can_segment_as_pure_pinyin(dag, 0, n);
+
         std::string lower_raw = to_lower_ascii(raw_input);
         std::vector<LexiconEntry> en_matches;
         lexicon_.lookup_english_prefix(lower_raw, 5, en_matches);
+        int prefix_emitted = 0;
         for (const auto& em : en_matches) {
             std::string display = em.word;
             if (!raw_input.empty() && std::isupper(static_cast<unsigned char>(raw_input[0])) && !display.empty()) {
                 display[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(display[0])));
             }
             bool exact_en = (to_lower_ascii(em.word) == lower_raw);
-            double en_score = exact_en ? -2.2 : -7.8;
+
+            // Never suggest English prefix completions (e.g. dd -> DDoS) on 2-letter lowercase input
+            if (!exact_en && !has_explicit_upper && !has_digit && raw_input.size() < 3) {
+                continue;
+            }
+            if (!exact_en && has_chinese && !has_explicit_upper && !has_digit && prefix_emitted >= 2) {
+                continue;
+            }
+
+            double en_score = -10.0;
+            if (has_explicit_upper || has_digit || !has_chinese) {
+                en_score = exact_en ? -1.5 : -6.5;
+            } else if (exact_en) {
+                if (pure_pinyin || raw_input.size() <= 2) {
+                    // Keep Chinese at #1; offer exact English politely at #2-#4
+                    en_score = std::min(-2.2, top_cn - (raw_input.size() <= 2 ? 2.5 : 1.5));
+                } else {
+                    // 3+ char non-pinyin exact English (python, macos, github, swift, docker)
+                    en_score = std::max(-2.0, top_cn + 1.2);
+                }
+            } else {
+                // 3+ char prefix completion when Chinese exists: never outrank top 3 Chinese candidates
+                en_score = std::min(-10.0, third_cn - 2.0);
+                ++prefix_emitted;
+            }
+
             top_full.push_back(CandidateItem{
                 display, display, "EN", "", en_score, n, CandidateSource::English
             });
