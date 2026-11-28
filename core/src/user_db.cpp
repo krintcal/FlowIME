@@ -470,6 +470,26 @@ bool UserDatabase::delete_user_word(const std::string& raw_pinyin, const std::st
     return true;
 }
 
+uint64_t UserDatabase::prune_stale_words(int64_t older_than_days, double max_freq) {
+    int64_t now = now_epoch_sec();
+    int64_t cutoff = now - std::max<int64_t>(0, older_than_days) * 86400;
+    std::vector<std::pair<std::string, std::string>> to_delete;
+    {
+        std::shared_lock lk(cache_mu_);
+        for (const auto& [py, vec] : by_pinyin_) {
+            for (const auto& e : vec) {
+                if (!e.pinned && e.freq <= max_freq && e.last_used <= cutoff) {
+                    to_delete.emplace_back(e.pinyin, e.word);
+                }
+            }
+        }
+    }
+    for (const auto& [py, wd] : to_delete) {
+        delete_user_word(py, wd);
+    }
+    return static_cast<uint64_t>(to_delete.size());
+}
+
 bool UserDatabase::block_word(const std::string& raw_pinyin, const std::string& word) {
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (word.empty()) return false;

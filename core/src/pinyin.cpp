@@ -523,11 +523,48 @@ SyllableDAG PinyinProcessor::build_double_pinyin_dag(std::string_view raw_input,
             continue;
         }
         if (i + 2 <= dag.length && lower[i + 1] != '\'') {
-            auto expanded = expand_double_pinyin(std::string_view(lower.data() + i, 2), config.schema);
-            for (const auto& syl : expanded) {
-                auto fuzzy_list = expand_fuzzy(syl, config.fuzzy_flags);
-                for (const auto& [fsyl, fpen] : fuzzy_list) {
-                    dag.edges_from[i].push_back(SyllableEdge{i, i + 2, fsyl, false, fpen});
+            std::string_view pair(lower.data() + i, 2);
+            auto expanded = expand_double_pinyin(pair, config.schema);
+            if (!expanded.empty()) {
+                for (const auto& syl : expanded) {
+                    auto fuzzy_list = expand_fuzzy(syl, config.fuzzy_flags);
+                    for (const auto& [fsyl, fpen] : fuzzy_list) {
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + 2, fsyl, false, fpen});
+                    }
+                }
+            } else if (config.typo_correction && std::isalpha(static_cast<unsigned char>(pair[0])) &&
+                       std::isalpha(static_cast<unsigned char>(pair[1]))) {
+                // Double-pinyin typo recovery: 1) adjacent key transposition (e.g. "bw" -> "wb")
+                std::string swapped;
+                swapped.push_back(pair[1]);
+                swapped.push_back(pair[0]);
+                auto sw_exp = expand_double_pinyin(swapped, config.schema);
+                for (const auto& syl : sw_exp) {
+                    dag.edges_from[i].push_back(SyllableEdge{i, i + 2, syl, false, 1.9});
+                }
+                // 2) QWERTY neighbor slip on final key (pair[1]) when invalid
+                if (sw_exp.empty()) {
+                    static const std::unordered_map<char, const char*> kDpNeighbors = {
+                        {'q',"wa"},{'w',"qes"},{'e',"wrd"},{'r',"etf"},{'t',"ryg"},{'y',"tuh"},
+                        {'u',"yij"},{'i',"uok"},{'o',"ipl"},{'p',"ol"},{'a',"qwsz"},{'s',"awedxz"},
+                        {'d',"serfcx"},{'f',"drtgvc"},{'g',"ftyhbv"},{'h',"gyujnb"},{'j',"huikmn"},
+                        {'k',"jiolm"},{'l',"kop"},{'z',"asx"},{'x',"zsdc"},{'c',"xdfv"},{'v',"cfgb"},
+                        {'b',"vghn"},{'n',"bhjm"},{'m',"njk"}
+                    };
+                    auto nit = kDpNeighbors.find(pair[1]);
+                    if (nit != kDpNeighbors.end()) {
+                        size_t added = 0;
+                        for (const char* np = nit->second; *np && added < 2; ++np) {
+                            std::string cand_pair;
+                            cand_pair.push_back(pair[0]);
+                            cand_pair.push_back(*np);
+                            for (const auto& syl : expand_double_pinyin(cand_pair, config.schema)) {
+                                dag.edges_from[i].push_back(SyllableEdge{i, i + 2, syl, false, 2.2});
+                                ++added;
+                                if (added >= 2) break;
+                            }
+                        }
+                    }
                 }
             }
         }

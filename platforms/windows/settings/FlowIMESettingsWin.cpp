@@ -22,11 +22,16 @@ enum ControlIds {
     ID_IMPORT_BTN   = 108,
     ID_SYNC_BTN     = 109,
     ID_STATUS_BAR   = 110,
+    ID_COMMA_PAGING = 111,
+    ID_CN_PUNCT     = 112,
+    ID_TRADITIONAL  = 113,
+    ID_PRUNE_BTN    = 114,
 };
 
 FlowEngineHandle* g_engine = nullptr;
 HWND g_hPinyin = nullptr, g_hCand = nullptr, g_hOut = nullptr;
 HWND g_hSchema = nullptr, g_hAutoSpace = nullptr, g_hEnMixed = nullptr, g_hStatus = nullptr;
+HWND g_hCommaPaging = nullptr, g_hCnPunct = nullptr, g_hTraditional = nullptr;
 
 std::wstring utf8_to_wide(const char* s) {
     if (!s || !*s) return L"";
@@ -110,6 +115,9 @@ void push_config_from_ui() {
     if (idx >= 0) cfg.schema = static_cast<uint32_t>(idx);
     cfg.auto_space = (SendMessageW(g_hAutoSpace, BM_GETCHECK, 0, 0) == BST_CHECKED);
     cfg.english_mixed = (SendMessageW(g_hEnMixed, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    cfg.comma_period_paging = (SendMessageW(g_hCommaPaging, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    cfg.chinese_punctuation = (SendMessageW(g_hCnPunct, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    cfg.traditional_chinese = (SendMessageW(g_hTraditional, BM_GETCHECK, 0, 0) == BST_CHECKED);
     flow_engine_set_config(g_engine, cfg);
     flow_engine_flush(g_engine);
     refresh_playground();
@@ -126,7 +134,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return c;
             };
 
-            make_ctrl(L"STATIC", L"FlowIME v0.3.0-beta · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
+            make_ctrl(L"STATIC", L"FlowIME v0.5.0-beta · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
             make_ctrl(L"STATIC", L"拼音方案：", 0, 20, 56, 80, 24, 0);
             g_hSchema = make_ctrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 52, 180, 140, ID_SCHEMA_COMBO);
             SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全拼"));
@@ -135,25 +143,32 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"微软双拼"));
             SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"搜狗双拼"));
 
-            g_hAutoSpace = make_ctrl(L"BUTTON", L"中英文自动空格", BS_AUTOCHECKBOX, 300, 54, 150, 24, ID_AUTOSPACE);
-            g_hEnMixed   = make_ctrl(L"BUTTON", L"句中中英混输", BS_AUTOCHECKBOX, 465, 54, 150, 24, ID_EN_MIXED);
+            g_hAutoSpace   = make_ctrl(L"BUTTON", L"中英自动空格", BS_AUTOCHECKBOX, 300, 54, 140, 24, ID_AUTOSPACE);
+            g_hEnMixed     = make_ctrl(L"BUTTON", L"中英混输", BS_AUTOCHECKBOX, 450, 54, 110, 24, ID_EN_MIXED);
+            g_hCommaPaging = make_ctrl(L"BUTTON", L"逗号句号翻页 (, / .)", BS_AUTOCHECKBOX, 20, 88, 175, 24, ID_COMMA_PAGING);
+            g_hCnPunct     = make_ctrl(L"BUTTON", L"中文标点 (Ctrl+.)", BS_AUTOCHECKBOX, 210, 88, 165, 24, ID_CN_PUNCT);
+            g_hTraditional = make_ctrl(L"BUTTON", L"繁体中文输出", BS_AUTOCHECKBOX, 390, 88, 140, 24, ID_TRADITIONAL);
 
-            make_ctrl(L"STATIC", L"实时演练输入：", 0, 20, 98, 110, 24, 0);
-            g_hPinyin = make_ctrl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 130, 94, 420, 28, ID_PINYIN_INPUT);
-            make_ctrl(L"BUTTON", L"上屏首选", BS_PUSHBUTTON, 560, 94, 100, 28, ID_COMMIT_BTN);
+            make_ctrl(L"STATIC", L"实时演练输入：", 0, 20, 126, 110, 24, 0);
+            g_hPinyin = make_ctrl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 130, 122, 420, 28, ID_PINYIN_INPUT);
+            make_ctrl(L"BUTTON", L"上屏首选", BS_PUSHBUTTON, 560, 122, 100, 28, ID_COMMIT_BTN);
 
-            g_hCand = make_ctrl(L"STATIC", L"候选预览：在此输入拼音体验 187 万词库 + 3-gram 解码", 0, 20, 136, 640, 28, ID_CAND_DISPLAY);
-            g_hOut  = make_ctrl(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, 20, 174, 640, 120, ID_OUTPUT_BOX);
+            g_hCand = make_ctrl(L"STATIC", L"候选预览：在此输入拼音体验 187 万词库 + 3-gram 解码", 0, 20, 162, 640, 28, ID_CAND_DISPLAY);
+            g_hOut  = make_ctrl(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, 20, 198, 640, 110, ID_OUTPUT_BOX);
 
-            make_ctrl(L"BUTTON", L"导入词库 (.scel / .dict.yaml / .txt)...", BS_PUSHBUTTON, 20, 312, 260, 32, ID_IMPORT_BTN);
-            make_ctrl(L"BUTTON", L"CRDT 多端目录同步", BS_PUSHBUTTON, 296, 312, 180, 32, ID_SYNC_BTN);
+            make_ctrl(L"BUTTON", L"导入词库 (.scel / .yaml / .txt)...", BS_PUSHBUTTON, 20, 322, 230, 32, ID_IMPORT_BTN);
+            make_ctrl(L"BUTTON", L"清理低频词", BS_PUSHBUTTON, 264, 322, 120, 32, ID_PRUNE_BTN);
+            make_ctrl(L"BUTTON", L"CRDT 多端目录同步", BS_PUSHBUTTON, 398, 322, 180, 32, ID_SYNC_BTN);
 
-            g_hStatus = make_ctrl(L"STATIC", L"就绪：C++20 FDICT003 跨平台引擎已加载", 0, 20, 360, 640, 24, ID_STATUS_BAR);
+            g_hStatus = make_ctrl(L"STATIC", L"就绪：C++20 FDICT003 跨平台引擎已加载", 0, 20, 368, 640, 24, ID_STATUS_BAR);
 
             FlowConfigC cfg = flow_engine_get_config(g_engine);
             SendMessageW(g_hSchema, CB_SETCURSEL, cfg.schema, 0);
             SendMessageW(g_hAutoSpace, BM_SETCHECK, cfg.auto_space ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(g_hEnMixed, BM_SETCHECK, cfg.english_mixed ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(g_hCommaPaging, BM_SETCHECK, cfg.comma_period_paging ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(g_hCnPunct, BM_SETCHECK, cfg.chinese_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(g_hTraditional, BM_SETCHECK, cfg.traditional_chinese ? BST_CHECKED : BST_UNCHECKED, 0);
             return 0;
         }
         case WM_COMMAND: {
@@ -163,8 +178,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 refresh_playground();
             } else if (id == ID_SCHEMA_COMBO && code == CBN_SELCHANGE) {
                 push_config_from_ui();
-            } else if (id == ID_AUTOSPACE || id == ID_EN_MIXED) {
+            } else if (id == ID_AUTOSPACE || id == ID_EN_MIXED ||
+                       id == ID_COMMA_PAGING || id == ID_CN_PUNCT || id == ID_TRADITIONAL) {
                 push_config_from_ui();
+            } else if (id == ID_PRUNE_BTN) {
+                uint64_t n = flow_engine_prune_stale_user_words(g_engine, 30);
+                std::wstring msg = n > 0 ? (L"已清理 " + std::to_wstring(n) + L" 条 30 天未用低频词") : L"暂无需要清理的低频词";
+                SetWindowTextW(g_hStatus, msg.c_str());
             } else if (id == ID_COMMIT_BTN) {
                 FlowResponseC* r = flow_engine_select_candidate(g_engine, 0);
                 if (r && r->commit_text) {

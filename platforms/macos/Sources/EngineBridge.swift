@@ -365,6 +365,14 @@ final class EngineBridge: @unchecked Sendable {
         return String(cString: s)
     }
 
+    func pruneStaleUserWords(olderThanDays: Int64 = 30) -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { return 0 }
+        let n = flow_engine_prune_stale_user_words(h, olderThanDays)
+        flow_engine_flush(h)
+        return n
+    }
+
     func listPacks() -> [FlowPackInfo] {
         lock.lock(); defer { lock.unlock() }
         guard let h = handle, let cstr = flow_engine_list_packs_json(h) else { return [] }

@@ -1,4 +1,5 @@
 #include "flowime/engine.hpp"
+#include "flowime/s2t.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -17,6 +18,39 @@ int64_t now_epoch_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+bool is_tech_passthrough_buffer(std::string_view buf) {
+    if (buf.empty()) return false;
+    auto starts = [&](std::string_view p) {
+        if (buf.size() < p.size()) return false;
+        for (size_t i = 0; i < p.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(buf[i])) != p[i]) return false;
+        }
+        return true;
+    };
+    if (starts("http:") || starts("https:") || starts("www.") ||
+        starts("ftp:") || starts("ssh:") || starts("file:") || starts("mailto:") ||
+        starts("~/") || starts("./")) {
+        return true;
+    }
+    if (buf.find('@') != std::string_view::npos || buf.find("://") != std::string_view::npos) {
+        return true;
+    }
+    return false;
+}
+
+bool would_enter_tech_passthrough(std::string_view buf, char ch) {
+    if (buf.empty()) return false;
+    std::string lower;
+    lower.reserve(buf.size());
+    for (char c : buf) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (ch == ':' && (lower == "http" || lower == "https" || lower == "ftp" || lower == "ssh" || lower == "file" || lower == "mailto")) {
+        return true;
+    }
+    if (ch == '.' && lower == "www") return true;
+    if (ch == '@' && !buf.empty()) return true;
+    return false;
 }
 
 } // namespace
@@ -149,7 +183,16 @@ void FlowEngine::recompute_candidates() {
 
     if (raw_buffer_.empty()) return;
 
-    // 0. Clipboard history quick-paste mode ("jqb") when opted-in
+    // 0a. URL / Email / Path / Tech direct passthrough mode
+    if (is_tech_passthrough_buffer(raw_buffer_)) {
+        all_candidates_.push_back(CandidateItem{
+            raw_buffer_, raw_buffer_, "直出", "", 200.0, raw_buffer_.size(), CandidateSource::Raw
+        });
+        active_aux_hint_ = "直出模式 · 空格/回车原样上屏";
+        return;
+    }
+
+    // 0b. Clipboard history quick-paste mode ("jqb") when opted-in
     if (config_.clipboard_enabled && raw_buffer_ == "jqb" && !clipboard_items_.empty()) {
         for (size_t i = 0; i < std::min<size_t>(clipboard_items_.size(), 15); ++i) {
             const auto& clip = clipboard_items_[i];
@@ -268,6 +311,20 @@ void FlowEngine::recompute_candidates() {
             }
         }
     }
+
+    // 6. Optional Simplified -> Traditional Chinese output conversion
+    if (config_.traditional_chinese) {
+        for (auto& c : all_candidates_) {
+            if (c.source == CandidateSource::English ||
+                c.source == CandidateSource::Raw ||
+                c.source == CandidateSource::Clipboard ||
+                c.source == CandidateSource::ExtensionV) {
+                continue;
+            }
+            c.text = S2TConverter::to_traditional(c.text);
+            c.commit_text = S2TConverter::to_traditional(c.commit_text);
+        }
+    }
 }
 
 void FlowEngine::populate_predictions(const std::string& prev_word) {
@@ -308,6 +365,12 @@ void FlowEngine::populate_predictions(const std::string& prev_word) {
     }
 
     if (!all_candidates_.empty()) {
+        if (config_.traditional_chinese) {
+            for (auto& c : all_candidates_) {
+                c.text = S2TConverter::to_traditional(c.text);
+                c.commit_text = S2TConverter::to_traditional(c.commit_text);
+            }
+        }
         prediction_mode_ = true;
     }
 }
@@ -575,7 +638,7 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
     }
 
     if (consumed >= raw_buffer_.size()) {
-        bool apply_space = (chosen.source != CandidateSource::Clipboard);
+        bool apply_space = (chosen.source != CandidateSource::Clipboard && chosen.source != CandidateSource::Raw);
         return finalize_commit(
             next_prefix_text,
             learnable ? next_prefix_py : "",
@@ -676,6 +739,31 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         resp.consumed = true;
         resp.chinese_mode = config_.chinese_mode;
         resp.mode_badge = config_.chinese_mode ? "中" : "EN";
+        return resp;
+    }
+
+    if (ev.code == KeyCode::TogglePunctuation) {
+        config_.chinese_punctuation = !config_.chinese_punctuation;
+        save_config_file();
+        EngineResponse resp = (!raw_buffer_.empty() || !committed_prefix_text_.empty())
+                                  ? build_composing_response(true)
+                                  : EngineResponse{};
+        resp.consumed = true;
+        resp.chinese_mode = config_.chinese_mode;
+        resp.mode_badge = config_.chinese_punctuation ? "中标" : "英标";
+        return resp;
+    }
+
+    if (ev.code == KeyCode::ToggleTraditional) {
+        config_.traditional_chinese = !config_.traditional_chinese;
+        save_config_file();
+        if (!raw_buffer_.empty()) recompute_candidates();
+        EngineResponse resp = (!raw_buffer_.empty() || !committed_prefix_text_.empty())
+                                  ? build_composing_response(true)
+                                  : EngineResponse{};
+        resp.consumed = true;
+        resp.chinese_mode = config_.chinese_mode;
+        resp.mode_badge = config_.traditional_chinese ? "繁" : "简";
         return resp;
     }
 
@@ -889,6 +977,16 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
     if (ev.code == KeyCode::Char && ev.text.size() == 1) {
         char ch = ev.text[0];
 
+        // Tech / URL / Email direct passthrough handling (e.g. https://github.com, user@gmail.com, www.apple.com)
+        bool in_tech_mode = composing && (is_tech_passthrough_buffer(raw_buffer_) || would_enter_tech_passthrough(raw_buffer_, ch));
+        if (in_tech_mode && ch > 0x20 && ch < 0x7F) {
+            if (raw_caret_pos_ > raw_buffer_.size()) raw_caret_pos_ = raw_buffer_.size();
+            raw_buffer_.insert(raw_caret_pos_, 1, ch);
+            ++raw_caret_pos_;
+            recompute_candidates();
+            return build_composing_response(true);
+        }
+
         bool in_v_mode = composing && config_.schema == InputSchema::FullPinyin && !raw_buffer_.empty() && raw_buffer_[0] == 'v';
         if (in_v_mode) {
             if (std::isalnum(static_cast<unsigned char>(ch)) ||
@@ -908,6 +1006,10 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
 
         if (composing && (ch == '-' || ch == '=')) {
             return page_delta(ch == '-' ? -1 : 1);
+        }
+
+        if (composing && config_.comma_period_paging && (ch == ',' || ch == '.')) {
+            return page_delta(ch == ',' ? -1 : 1);
         }
 
         if (composing && config_.bracket_select && (ch == '[' || ch == ']')) {
@@ -942,10 +1044,13 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
             } else {
                 committed = commit_raw().commit_text.value_or("");
             }
-            auto mapped = extensions_.map_punctuation(
-                ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
-                double_quote_open_, single_quote_open_
-            );
+            std::optional<std::string> mapped;
+            if (config_.chinese_punctuation) {
+                mapped = extensions_.map_punctuation(
+                    ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
+                    double_quote_open_, single_quote_open_
+                );
+            }
             EngineResponse resp;
             resp.consumed = true;
             resp.composing = false;
@@ -955,6 +1060,15 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         }
 
         if (!composing && std::ispunct(static_cast<unsigned char>(ch))) {
+            if (!config_.chinese_punctuation) {
+                surrounding_before_.push_back(ch);
+                last_committed_word_.clear();
+                last_committed_pinyin_.clear();
+                EngineResponse r;
+                r.consumed = false;
+                r.chinese_mode = config_.chinese_mode;
+                return r;
+            }
             auto mapped = extensions_.map_punctuation(
                 ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
                 double_quote_open_, single_quote_open_
@@ -962,6 +1076,7 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
             if (mapped.has_value()) {
                 surrounding_before_ += *mapped;
                 last_committed_word_.clear();
+                last_committed_pinyin_.clear();
                 EngineResponse resp;
                 resp.consumed = true;
                 resp.composing = false;
@@ -1086,6 +1201,12 @@ std::string FlowEngine::export_user_backup_json() const {
     return user_db_.export_backup_json();
 }
 
+uint64_t FlowEngine::prune_stale_user_words(int64_t older_than_days) {
+    uint64_t n = user_db_.prune_stale_words(older_than_days, 1.5);
+    if (n > 0 && decoder_) decoder_->invalidate_cache();
+    return n;
+}
+
 bool FlowEngine::set_pack_enabled(const std::string& pack_id, bool enabled) {
     if (!lexicon_.set_pack_enabled(pack_id, enabled)) return false;
     for (const auto& p : lexicon_.list_packs()) {
@@ -1167,6 +1288,9 @@ void FlowEngine::load_config_file() {
             else if (k == "next_word_prediction") config_.next_word_prediction = (v == "1");
             else if (k == "esc_auto_english") config_.esc_auto_english = (v == "1");
             else if (k == "aux_code_enabled") config_.aux_code_enabled = (v == "1");
+            else if (k == "comma_period_paging") config_.comma_period_paging = (v == "1");
+            else if (k == "chinese_punctuation") config_.chinese_punctuation = (v == "1");
+            else if (k == "traditional_chinese") config_.traditional_chinese = (v == "1");
         } catch (...) {}
     }
 }
@@ -1191,7 +1315,10 @@ void FlowEngine::save_config_file() const {
         << "reranker_enabled=" << (config_.reranker_enabled ? 1 : 0) << "\n"
         << "next_word_prediction=" << (config_.next_word_prediction ? 1 : 0) << "\n"
         << "esc_auto_english=" << (config_.esc_auto_english ? 1 : 0) << "\n"
-        << "aux_code_enabled=" << (config_.aux_code_enabled ? 1 : 0) << "\n";
+        << "aux_code_enabled=" << (config_.aux_code_enabled ? 1 : 0) << "\n"
+        << "comma_period_paging=" << (config_.comma_period_paging ? 1 : 0) << "\n"
+        << "chinese_punctuation=" << (config_.chinese_punctuation ? 1 : 0) << "\n"
+        << "traditional_chinese=" << (config_.traditional_chinese ? 1 : 0) << "\n";
 }
 
 } // namespace flowime

@@ -47,6 +47,8 @@ typedef enum {
     FLOW_KEY_CARET_RIGHT = 20,
     FLOW_KEY_SEGMENT_LEFT = 21,
     FLOW_KEY_SEGMENT_RIGHT = 22,
+    FLOW_KEY_TOGGLE_PUNCTUATION = 23,
+    FLOW_KEY_TOGGLE_TRADITIONAL = 24,
 } FlowKeyCode;
 
 typedef struct {
@@ -67,6 +69,9 @@ typedef struct {
     bool next_word_prediction;
     bool esc_auto_english;
     bool aux_code_enabled;
+    bool comma_period_paging;
+    bool chinese_punctuation;
+    bool traditional_chinese;
 } FlowConfigC;
 
 typedef struct {
@@ -144,6 +149,7 @@ FLOWIME_API bool flow_engine_unblock_word(FlowEngineHandle* engine, const char* 
 FLOWIME_API char* flow_engine_search_user_words_json(FlowEngineHandle* engine, const char* query, size_t limit);
 FLOWIME_API char* flow_engine_list_blocked_words_json(FlowEngineHandle* engine);
 FLOWIME_API char* flow_engine_export_backup_json(FlowEngineHandle* engine);
+FLOWIME_API uint64_t flow_engine_prune_stale_user_words(FlowEngineHandle* engine, int64_t older_than_days);
 
 FLOWIME_API bool flow_engine_set_pack_enabled(FlowEngineHandle* engine, const char* pack_id, bool enabled);
 FLOWIME_API bool flow_engine_remove_pack(FlowEngineHandle* engine, const char* pack_id);

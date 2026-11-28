@@ -62,6 +62,8 @@ enum class KeyCode : uint32_t {
     CaretRight,
     SegmentLeft,
     SegmentRight,
+    TogglePunctuation,
+    ToggleTraditional,
 };
 
 enum class CandidateSource : uint32_t {
@@ -110,6 +112,9 @@ struct EngineConfig {
     bool next_word_prediction = false;// v3.0: Next-word prediction after commit (default OFF)
     bool esc_auto_english = true;     // v3.0: Auto-switch to English on Esc in Vim/Terminals
     bool aux_code_enabled = true;     // v3.0: Semicolon radical auxiliary code filter (e.g. li;m -> 李)
+    bool comma_period_paging = true;  // v0.5: Use ',' and '.' to page candidates while composing
+    bool chinese_punctuation = true;  // v0.5: Full-width CN punctuation (Ctrl+. toggles CN/EN)
+    bool traditional_chinese = false; // v0.5: Simplified -> Traditional output conversion
 };
 
 struct CandidateItem {

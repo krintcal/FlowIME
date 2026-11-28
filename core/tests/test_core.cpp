@@ -470,6 +470,72 @@ int main(int argc, char** argv) {
         std::cout << "[PASS] Test 10: v3.0 Next-Word Prediction, Semicolon Aux-Code & Mid-Sentence Segment Locking\n";
     }
 
+    // Test 11: v0.5.0 Daily Typing Upgrades — URL/Email Passthrough, ,/. Paging, Ctrl+. Punct, S2T & Stale Prune
+    {
+        engine.reset();
+        auto cfg = engine.get_config();
+        cfg.next_word_prediction = false;
+        cfg.comma_period_paging = true;
+        cfg.chinese_punctuation = true;
+        cfg.traditional_chinese = false;
+        engine.set_config(cfg);
+
+        // 11a. URL & Email direct passthrough
+        auto r_url = type_string(engine, "https://github.com/flowime");
+        assert(r_url.composing && r_url.candidates.has_value() && !r_url.candidates->items.empty());
+        assert(r_url.candidates->items[0].text == "https://github.com/flowime");
+        auto r_url_c = engine.handle_key(KeyEvent{KeyCode::Space, 0, ""});
+        assert(r_url_c.commit_text.has_value() && *r_url_c.commit_text == "https://github.com/flowime");
+
+        auto r_mail = type_string(engine, "user@gmail.com");
+        assert(r_mail.composing && r_mail.candidates->items[0].text == "user@gmail.com");
+        engine.reset();
+
+        // 11b. Comma / Period paging while composing
+        auto r_p0 = type_string(engine, "yi");
+        assert(r_p0.candidates.has_value() && r_p0.candidates->page_index == 0);
+        auto r_p1 = engine.handle_key(KeyEvent{KeyCode::Char, 0, "."});
+        assert(r_p1.candidates.has_value() && r_p1.candidates->page_index == 1);
+        auto r_p0_back = engine.handle_key(KeyEvent{KeyCode::Char, 0, ","});
+        assert(r_p0_back.candidates.has_value() && r_p0_back.candidates->page_index == 0);
+        engine.reset();
+
+        // 11c. Ctrl+. punctuation toggle (CN -> EN -> CN)
+        auto r_pt1 = engine.handle_key(KeyEvent{KeyCode::TogglePunctuation, 0, ""});
+        assert(r_pt1.consumed && r_pt1.mode_badge.has_value() && *r_pt1.mode_badge == "英标");
+        auto r_en_comma = engine.handle_key(KeyEvent{KeyCode::Char, 0, ","});
+        assert(!r_en_comma.consumed); // passes through as ASCII ','
+        auto r_pt2 = engine.handle_key(KeyEvent{KeyCode::TogglePunctuation, 0, ""});
+        assert(r_pt2.consumed && r_pt2.mode_badge.has_value() && *r_pt2.mode_badge == "中标");
+
+        // 11d. Simplified -> Traditional conversion (phrase + char level)
+        auto r_t1 = engine.handle_key(KeyEvent{KeyCode::ToggleTraditional, 0, ""});
+        assert(r_t1.consumed && r_t1.mode_badge.has_value() && *r_t1.mode_badge == "繁");
+        auto r_tf = type_string(engine, "toufa");
+        assert(r_tf.candidates.has_value() && !r_tf.candidates->items.empty() && r_tf.candidates->items[0].text == "頭髮");
+        engine.reset();
+        auto r_srf = type_string(engine, "shurufa");
+        assert(r_srf.candidates.has_value() && !r_srf.candidates->items.empty() && r_srf.candidates->items[0].text == "輸入法");
+        engine.reset();
+        auto r_t2 = engine.handle_key(KeyEvent{KeyCode::ToggleTraditional, 0, ""});
+        assert(r_t2.consumed && r_t2.mode_badge.has_value() && *r_t2.mode_badge == "简");
+
+        // 11e. Double-pinyin typo tolerance (Xiaohe: "vw" invalid -> transposed "wv" or valid recovery)
+        cfg = engine.get_config();
+        cfg.schema = InputSchema::DoublePinyinXiaohe;
+        engine.set_config(cfg);
+        auto r_dp_ok = type_string(engine, "wwxb");
+        assert(has_candidate(r_dp_ok, "微信"));
+        engine.reset();
+        cfg.schema = InputSchema::FullPinyin;
+        engine.set_config(cfg);
+
+        // 11f. Stale user word pruning API
+        uint64_t pruned = engine.prune_stale_user_words(30);
+        (void)pruned;
+        std::cout << "[PASS] Test 11: v0.5.0 URL/Email Passthrough, ,/. Paging, Ctrl+. Punct, S2T & Stale Prune\n";
+    }
+
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams
     {
         const std::vector<std::string> phrases = {

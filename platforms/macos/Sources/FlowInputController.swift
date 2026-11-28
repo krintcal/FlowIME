@@ -126,11 +126,36 @@ final class FlowInputController: IMKInputController {
         guard event.type == .keyDown else { return false }
         shiftDownSolo = false
 
+        // Caps Lock native uppercase passthrough: hide candidate panel and let macOS emit uppercase ASCII directly
+        if event.modifierFlags.contains(.capsLock) {
+            let committed = EngineBridge.shared.commitRaw()
+            if let text = committed.commitText, !text.isEmpty {
+                client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            }
+            CandidatePanel.shared.hidePanel()
+            return false
+        }
+
         syncClientContext(client)
 
         let modifiers = mapModifiers(event.modifierFlags)
         // Always pass Command shortcuts through
         if (modifiers & (1 << 3)) != 0 { return false }
+
+        // Ctrl+. toggles Chinese / English punctuation
+        if (modifiers & (1 << 1)) != 0 && event.charactersIgnoringModifiers == "." {
+            let resp = EngineBridge.shared.handleKey(code: FLOW_KEY_TOGGLE_PUNCTUATION, modifiers: 0, text: nil)
+            applyResponse(resp, client: client)
+            return true
+        }
+
+        // Ctrl+Shift+F toggles Simplified / Traditional Chinese
+        if (modifiers & (1 << 1)) != 0 && (modifiers & (1 << 0)) != 0 &&
+           event.charactersIgnoringModifiers?.lowercased() == "f" {
+            let resp = EngineBridge.shared.handleKey(code: FLOW_KEY_TOGGLE_TRADITIONAL, modifiers: 0, text: nil)
+            applyResponse(resp, client: client)
+            return true
+        }
 
         // Ctrl+Z triggers Undo Commit (re-edit last committed phrase back into candidate bar)
         if (modifiers & (1 << 1)) != 0 && event.charactersIgnoringModifiers?.lowercased() == "z" {
@@ -177,6 +202,22 @@ final class FlowInputController: IMKInputController {
         menu.addItem(.separator())
 
         let cfg = EngineBridge.shared.getConfig()
+        let punctItem = NSMenuItem(
+            title: cfg.chinese_punctuation ? "✓ 中文标点（点击切英文标点 ⌃.）" : "切换为中文标点 (⌃.)",
+            action: #selector(togglePunctuationAction(_:)),
+            keyEquivalent: ""
+        )
+        punctItem.target = self
+        menu.addItem(punctItem)
+
+        let tradItem = NSMenuItem(
+            title: cfg.traditional_chinese ? "✓ 繁体中文（点击切回简体 ⌃⇧F）" : "切换为繁体中文 (⌃⇧F)",
+            action: #selector(toggleTraditionalAction(_:)),
+            keyEquivalent: ""
+        )
+        tradItem.target = self
+        menu.addItem(tradItem)
+
         let dpItem = NSMenuItem(
             title: cfg.schema == 1 ? "✓ 小鹤双拼（点击切回全拼）" : "切换为小鹤双拼",
             action: #selector(toggleXiaoheAction(_:)),
@@ -216,6 +257,16 @@ final class FlowInputController: IMKInputController {
         var cfg = EngineBridge.shared.getConfig()
         cfg.schema = (cfg.schema == 1) ? 0 : 1
         EngineBridge.shared.setConfig(cfg)
+    }
+
+    @objc private func togglePunctuationAction(_ sender: Any?) {
+        let resp = EngineBridge.shared.handleKey(code: FLOW_KEY_TOGGLE_PUNCTUATION, modifiers: 0, text: nil)
+        applyResponse(resp, client: currentClient)
+    }
+
+    @objc private func toggleTraditionalAction(_ sender: Any?) {
+        let resp = EngineBridge.shared.handleKey(code: FLOW_KEY_TOGGLE_TRADITIONAL, modifiers: 0, text: nil)
+        applyResponse(resp, client: currentClient)
     }
 
     @objc private func toggleLayoutAction(_ sender: Any?) {

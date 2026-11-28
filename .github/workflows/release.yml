@@ -28,6 +28,34 @@ jobs:
       - name: Package macOS .pkg & .dmg Installers
         run: bash scripts/package_macos.sh
 
+      - name: Optional Apple Developer ID Sign & Notarize (when secrets configured)
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+        run: |
+          if [ -n "${APPLE_SIGN_IDENTITY:-}" ] && [ -n "${APPLE_NOTARY_KEY_P8:-}" ]; then
+            echo "==> Signing hardened runtime apps & notarizing..."
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" build/FlowIME.app
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" build/app/FlowIME.app
+            if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ]; then
+              productsign --sign "$APPLE_INSTALLER_IDENTITY" dist/FlowIME-macOS-arm64.pkg dist/FlowIME-macOS-arm64-signed.pkg
+              mv dist/FlowIME-macOS-arm64-signed.pkg dist/FlowIME-macOS-arm64.pkg
+            fi
+            echo "$APPLE_NOTARY_KEY_P8" > /tmp/notary_key.p8
+            xcrun notarytool submit dist/FlowIME-macOS-arm64.pkg \
+              --key /tmp/notary_key.p8 \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER" \
+              --wait
+            xcrun stapler staple dist/FlowIME-macOS-arm64.pkg
+            rm -f /tmp/notary_key.p8
+          else
+            echo "Skipping Developer ID notarization (secrets not configured; ad-hoc signed build ready)."
+          fi
+
       - name: Upload macOS Installer Artifacts
         uses: actions/upload-artifact@v4
         with:

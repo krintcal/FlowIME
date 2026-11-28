@@ -24,6 +24,7 @@ endif()
 set(FLOWIME_CORE_SOURCES
     core/src/pinyin.cpp
     core/src/aux_code.cpp
+    core/src/s2t.cpp
     core/src/lexicon.cpp
     core/src/user_db.cpp
     core/src/reranker.cpp

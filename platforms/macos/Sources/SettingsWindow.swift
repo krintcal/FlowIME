@@ -84,6 +84,9 @@ final class SettingsViewModel: ObservableObject {
     @Published var nextWordPrediction: Bool = false
     @Published var escAutoEnglish: Bool = true
     @Published var auxCodeEnabled: Bool = true
+    @Published var commaPeriodPaging: Bool = true
+    @Published var chinesePunctuation: Bool = true
+    @Published var traditionalChinese: Bool = false
     @Published var fuzzyFlags: UInt32 = 0
     @Published var showFuzzyGrid: Bool = false
     @Published var showDoublePinyinMap: Bool = false
@@ -110,12 +113,16 @@ final class SettingsViewModel: ObservableObject {
     @Published var userWords: [FlowUserWordInfo] = []
     @Published var blockedWords: [FlowBlockedWordInfo] = []
     @Published var userWordQuery: String = ""
+    @Published var userWordSortMode: Int = 0 // 0=频次, 1=最近
     @Published var snippets: [FlowSnippetInfo] = []
     @Published var appRules: [FlowAppModeRule] = []
     @Published var isDropTargeted: Bool = false
     @Published var downloadingPackId: String? = nil
     @Published var syncDir: String = AppearanceSettings.shared.syncDirectory
     @Published var lastSyncSummary: String = ""
+    @Published var isCheckingUpdate: Bool = false
+    @Published var updateStatusText: String = ""
+    @Published var latestReleaseURL: String? = nil
 
     // Forms
     @Published var newWordText: String = ""
@@ -170,6 +177,9 @@ final class SettingsViewModel: ObservableObject {
         nextWordPrediction = cfg.next_word_prediction
         escAutoEnglish = cfg.esc_auto_english
         auxCodeEnabled = cfg.aux_code_enabled
+        commaPeriodPaging = cfg.comma_period_paging
+        chinesePunctuation = cfg.chinese_punctuation
+        traditionalChinese = cfg.traditional_chinese
         fuzzyFlags = cfg.fuzzy_flags
 
         stats = EngineBridge.shared.getStats()
@@ -211,6 +221,9 @@ final class SettingsViewModel: ObservableObject {
         cfg.next_word_prediction = nextWordPrediction
         cfg.esc_auto_english = escAutoEnglish
         cfg.aux_code_enabled = auxCodeEnabled
+        cfg.comma_period_paging = commaPeriodPaging
+        cfg.chinese_punctuation = chinesePunctuation
+        cfg.traditional_chinese = traditionalChinese
         cfg.fuzzy_flags = fuzzyFlags
         EngineBridge.shared.setConfig(cfg)
         ClipboardManager.shared.syncEnabledState(clipboardEnabled)
@@ -392,8 +405,61 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func refreshUserWords() {
-        userWords = EngineBridge.shared.searchUserWords(query: userWordQuery)
+        var list = EngineBridge.shared.searchUserWords(query: userWordQuery)
+        if userWordSortMode == 1 {
+            list.sort { $0.lastUsed > $1.lastUsed }
+        } else {
+            list.sort { ($0.pinned ? 1 : 0, $0.freq) > ($1.pinned ? 1 : 0, $1.freq) }
+        }
+        userWords = list
         blockedWords = EngineBridge.shared.listBlockedWords()
+    }
+
+    func pruneStaleWords() {
+        let removed = EngineBridge.shared.pruneStaleUserWords(olderThanDays: 30)
+        FlowNotifications.broadcastSettingsChanged()
+        refreshUserWords()
+        showStatus(removed > 0 ? "已清理 \(removed) 条 30 天未用的低频词" : "暂无需要清理的低频词")
+    }
+
+    func checkForUpdates() {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        updateStatusText = "正在检查最新版本..."
+        latestReleaseURL = nil
+
+        guard let url = URL(string: "https://api.github.com/repos/flowime/FlowIME/releases/latest") else {
+            isCheckingUpdate = false
+            updateStatusText = "更新地址无效"
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.setValue("FlowIME/0.5.0-beta", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isCheckingUpdate = false
+                if let error = error {
+                    self.updateStatusText = "检查失败：\(error.localizedDescription)"
+                    return
+                }
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      let data = data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = obj["tag_name"] as? String else {
+                    self.updateStatusText = "当前已是最新本地构建（v0.5.0-beta）"
+                    return
+                }
+                let html = obj["html_url"] as? String
+                if tag == "v0.5.0-beta" || tag == "0.5.0-beta" {
+                    self.updateStatusText = "当前已是最新版本（\(tag)）"
+                } else {
+                    self.updateStatusText = "发现新版本：\(tag)"
+                    self.latestReleaseURL = html
+                }
+            }
+        }.resume()
     }
 
     func exportUserBackup() {
@@ -500,7 +566,7 @@ struct SettingsRootView: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
-                        Text("v0.4.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
+                        Text("v0.5.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -730,7 +796,13 @@ struct SettingsRootView: View {
             }
 
             settingsSection(title: "输入习惯") {
-                switchRow("拼写纠错", subtitle: "自动纠正邻键误触、漏键、多敲与倒序", isOn: $vm.typoCorrection) { vm.pushConfig() }
+                switchRow("拼写纠错", subtitle: "自动纠正邻键误触、漏键、多敲与倒序（支持全拼与双拼）", isOn: $vm.typoCorrection) { vm.pushConfig() }
+                rowDivider()
+                switchRow("逗号句号翻页", subtitle: "输入拼音时按 , 上翻、. 下翻候选页", isOn: $vm.commaPeriodPaging) { vm.pushConfig() }
+                rowDivider()
+                switchRow("中文标点", subtitle: "按 ⌃. 快速切换中/英文标点；网址与邮箱自动半角直出", isOn: $vm.chinesePunctuation) { vm.pushConfig() }
+                rowDivider()
+                switchRow("繁体中文输出", subtitle: "按 ⌃⇧F 快速切换简/繁体中文", isOn: $vm.traditionalChinese) { vm.pushConfig() }
                 rowDivider()
                 switchRow("智能标点", subtitle: "数字后的小数点与冒号自动输出半角", isOn: $vm.smartPunctuation) { vm.pushConfig() }
                 rowDivider()
@@ -745,11 +817,12 @@ struct SettingsRootView: View {
                 switchRow("Esc 自动切英文", subtitle: "在终端与代码编辑器中按 Esc 切回英文", isOn: $vm.escAutoEnglish) { vm.pushConfig() }
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
+                shortcutPill("⌃.", "中英标点")
+                shortcutPill("⌃⇧F", "简繁")
                 shortcutPill("⌃Z", "撤销上屏")
-                shortcutPill("⌥←→", "移动光标")
                 shortcutPill("⇧←→", "句内锁词")
-                shortcutPill("⌥↓", "选字网格")
+                shortcutPill("⌥↓", "网格")
                 Spacer()
             }
             .padding(.horizontal, 4)
@@ -1130,9 +1203,15 @@ struct SettingsRootView: View {
                     TextField("搜索词条或拼音...", text: $vm.userWordQuery)
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: vm.userWordQuery) { vm.refreshUserWords() }
-                    Button("刷新") { vm.refreshUserWords() }.buttonStyle(.bordered)
+                    Picker("", selection: $vm.userWordSortMode) {
+                        Text("按频次").tag(0)
+                        Text("按最近").tag(1)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 112)
+                    .onChange(of: vm.userWordSortMode) { vm.refreshUserWords() }
+                    Button("清理低频词") { vm.pruneStaleWords() }.buttonStyle(.bordered).controlSize(.regular)
                 }
-                .padding(14)
+                .padding(.horizontal, 16).padding(.vertical, 12)
 
                 if vm.userWords.isEmpty {
                     rowDivider()
@@ -1314,6 +1393,28 @@ struct SettingsRootView: View {
                 switchRow("剪贴板历史", subtitle: "仅保存在内存，输入 jqb 快速粘贴", isOn: $vm.clipboardEnabled) { vm.pushConfig() }
                 rowDivider()
                 switchRow("长句语义重排", subtitle: "本地辅助优化长句通顺度", isOn: $vm.rerankerEnabled) { vm.pushConfig() }
+            }
+
+            settingsSection(title: "软件更新", footer: "仅在点击按钮时检查版本，不进行任何后台静默联网。") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("当前版本 v0.5.0-beta").font(.system(size: 13))
+                        if !vm.updateStatusText.isEmpty {
+                            Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if let relURL = vm.latestReleaseURL, let url = URL(string: relURL) {
+                        Button("前往下载") { NSWorkspace.shared.open(url) }
+                            .buttonStyle(.borderedProminent).tint(accentSwiftUI).controlSize(.small)
+                    }
+                    if vm.isCheckingUpdate {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("检查更新") { vm.checkForUpdates() }.buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 11)
             }
 
             settingsSection(title: "打字测试") {

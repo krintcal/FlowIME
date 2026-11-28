@@ -76,6 +76,7 @@ public:
     std::vector<UserWordEntry> search_user_words(std::string_view query, size_t limit = 200) const;
     std::vector<BlockedWordEntry> list_blocked_words() const;
     std::string export_backup_json() const;
+    uint64_t prune_stale_words(int64_t older_than_days = 30, double max_freq = 1.5);
 
     // Snippets
     void lookup_snippets(std::string_view code, std::vector<SnippetItem>& out) const;

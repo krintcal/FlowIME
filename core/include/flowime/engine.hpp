@@ -50,6 +50,7 @@ public:
     std::vector<UserWordEntry> search_user_words(const std::string& query, size_t limit = 200) const;
     std::vector<BlockedWordEntry> list_blocked_words() const;
     std::string export_user_backup_json() const;
+    uint64_t prune_stale_user_words(int64_t older_than_days = 30);
 
     bool set_pack_enabled(const std::string& pack_id, bool enabled);
     bool remove_pack(const std::string& pack_id);

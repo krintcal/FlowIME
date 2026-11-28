@@ -189,6 +189,9 @@ FlowConfigC flow_engine_get_config(FlowEngineHandle* h) {
     out.next_word_prediction = cfg.next_word_prediction;
     out.esc_auto_english = cfg.esc_auto_english;
     out.aux_code_enabled = cfg.aux_code_enabled;
+    out.comma_period_paging = cfg.comma_period_paging;
+    out.chinese_punctuation = cfg.chinese_punctuation;
+    out.traditional_chinese = cfg.traditional_chinese;
     return out;
 }
 
@@ -212,6 +215,9 @@ void flow_engine_set_config(FlowEngineHandle* h, FlowConfigC c) {
     cfg.next_word_prediction = c.next_word_prediction;
     cfg.esc_auto_english = c.esc_auto_english;
     cfg.aux_code_enabled = c.aux_code_enabled;
+    cfg.comma_period_paging = c.comma_period_paging;
+    cfg.chinese_punctuation = c.chinese_punctuation;
+    cfg.traditional_chinese = c.traditional_chinese;
     h->engine.set_config(cfg);
 }
 
@@ -292,6 +298,10 @@ char* flow_engine_list_blocked_words_json(FlowEngineHandle* h) {
 
 char* flow_engine_export_backup_json(FlowEngineHandle* h) {
     return h ? dup_str(h->engine.export_user_backup_json()) : dup_str("{}");
+}
+
+uint64_t flow_engine_prune_stale_user_words(FlowEngineHandle* h, int64_t older_than_days) {
+    return h ? h->engine.prune_stale_user_words(older_than_days) : 0;
 }
 
 bool flow_engine_set_pack_enabled(FlowEngineHandle* h, const char* pack_id, bool enabled) {

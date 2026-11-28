@@ -142,6 +142,33 @@ int main(int argc, char** argv) {
         {"简拼排序", "he;s", "河"},
         {"简拼排序", "fangan", "方案"},
         {"简拼排序", "xian", "先"},
+
+        // 6. 进阶现代长句与高频场景 (25)
+        {"日常口语", "nizaijiahaishizaigongsi", "你在家还是在公司"},
+        {"日常口语", "jintianxiabanhouyiqichifan", "今天下班后一起吃饭"},
+        {"日常口语", "zhegedianyingzhendehaokan", "这个电影真的好看"},
+        {"日常口语", "qingwenxianzaishijidian", "请问现在是几点"},
+        {"日常口语", "womingtianzaiquzhaoni", "我明天再去找你"},
+        {"日常口语", "niyoumeiyoushoudaoxiaoxi", "你有没有收到消息"},
+        {"日常口语", "zhegefangfazhendehenhaoyong", "这个方法真的很好用"},
+        {"日常口语", "womenxiagezhouyiqikaihui", "我们下个周一起开会"},
+        {"日常口语", "xiexieniyizhiyilaidezhichi", "谢谢你一直以来的支持"},
+        {"日常口语", "jintianfengtaiyoudianleng", "今天风太有点冷"},
+        {"办公现代", "shurufajingdu", "输入法精度"},
+        {"办公现代", "yonghutiyan", "用户体验"},
+        {"办公现代", "shujutongbu", "数据同步"},
+        {"办公现代", "yunduanbeifen", "云端备份"},
+        {"办公现代", "kaiyuanxiangmu", "开源项目"},
+        {"办公现代", "daimashencha", "代码审查"},
+        {"办公现代", "xingnengyouhua", "性能优化"},
+        {"办公现代", "ceshiyongli", "测试用例"},
+        {"办公现代", "fabuliucheng", "发布流程"},
+        {"办公现代", "kuaisuxiangying", "快速响应"},
+        {"医学专业", "jixingxinjigengsi", "急性心肌梗死"},
+        {"医学专业", "gaoxueya", "高血压"},
+        {"医学专业", "tangniaobing", "糖尿病"},
+        {"医学专业", "dongmaiyinghua", "动脉硬化"},
+        {"医学专业", "xindianjiancha", "心电检查"},
     };
 
     struct CatStat { int total = 0, top1 = 0, top3 = 0; };
