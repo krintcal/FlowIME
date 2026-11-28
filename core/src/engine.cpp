@@ -90,10 +90,17 @@ void FlowEngine::clear_session() {
 }
 
 void FlowEngine::set_context(const std::string& app_bundle_id, const std::string& surrounding_before) {
-    surrounding_before_ = surrounding_before;
+    // Only refresh surrounding_before_ when NOT mid-composition so browser/Electron marked pinyin
+    // can never pollute surrounding_before_ and trigger a phantom leading auto-space!
+    if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
+        surrounding_before_ = surrounding_before;
+    }
     if (!app_bundle_id.empty() && app_bundle_id != current_app_id_) {
         current_app_id_ = app_bundle_id;
         last_committed_word_.clear();
+        if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
+            surrounding_before_ = surrounding_before;
+        }
         auto saved_mode = user_db_.get_app_chinese_mode(app_bundle_id);
         if (saved_mode.has_value()) config_.chinese_mode = *saved_mode;
     }

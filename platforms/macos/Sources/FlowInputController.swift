@@ -205,6 +205,15 @@ final class FlowInputController: IMKInputController {
     private func syncClientContext(_ client: (any IMKTextInput)?) {
         guard let client = client else { return }
         let bundleId = client.bundleIdentifier() ?? ""
+
+        // Never overwrite surroundingBefore while marked composition text is active:
+        // Chrome/Electron/WebKit include the underlined pinyin ("shuan'sai") in attributedSubstring(selectedRange - N),
+        // which ends with ASCII letters and tricks auto_space into prepending a phantom leading space!
+        let marked = client.markedRange()
+        if marked.location != NSNotFound && marked.length > 0 {
+            return
+        }
+
         var surrounding = ""
         let selRange = client.selectedRange()
         if selRange.location != NSNotFound && selRange.location > 0 {

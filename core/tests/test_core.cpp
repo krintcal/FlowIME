@@ -154,6 +154,19 @@ int main(int argc, char** argv) {
         assert(!rsse.candidates->items.empty());
         assert(rsse.candidates->items[0].text == "栓塞");
         std::cout << "    [medical] shuanse -> " << rsse.candidates->items[0].text << "\n";
+
+        // Guard: mid-composition set_context containing marked pinyin must NOT trigger a phantom leading space!
+        engine.set_context("com.google.Chrome", "shuan'se");
+        auto commit_r = engine.select_candidate(0);
+        assert(commit_r.commit_text.has_value());
+        assert(*commit_r.commit_text == "栓塞"); // NO leading space!
+        engine.reset();
+
+        // Guard: long 8-syllable medical term typed incrementally must match directly from start=0
+        auto rlong = type_string(engine, "jixingfeixueshuanshuansaizheng");
+        assert(!rlong.candidates->items.empty());
+        assert(rlong.candidates->items[0].text == "急性肺血栓栓塞症");
+        std::cout << "    [medical-long] jixingfeixueshuanshuansaizheng -> " << rlong.candidates->items[0].text << "\n";
         engine.reset();
 
         auto rpy = type_string(engine, "python");

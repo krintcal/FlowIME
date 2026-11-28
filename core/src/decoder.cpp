@@ -145,8 +145,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     const std::string init_ctx = prev_context_char.empty() ? "<s>" : std::string(prev_context_char);
 
     // Step 0: Determine reusable prefix from Incremental Session Cache
-    // Safety lookback of 12 bytes guarantees any tail syllable/word merge is recomputed cleanly!
-    constexpr size_t kSafetyLookback = 12;
+    // Lookback of 36 bytes covers up to 8-syllable phrases (e.g. 急性肺血栓栓塞症 = 30 chars)
+    // so long multi-character medical/domain terms are NEVER skipped during incremental typing!
+    constexpr size_t kSafetyLookback = 36;
     size_t reuse_lattice_until = 0;
     size_t reuse_beam_until = 0;
 
@@ -164,7 +165,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     }
 
     constexpr size_t kMaxSpanSyllables = 8;
-    constexpr size_t kMaxExpandedPathsPerStart = 48;
+    constexpr size_t kMaxExpandedPathsPerStart = 96;
 
     struct SpanPart {
         std::string text;
