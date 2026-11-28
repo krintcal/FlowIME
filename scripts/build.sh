@@ -88,32 +88,12 @@ clang++ "${CXX_FLAGS[@]}" "$ROOT_DIR/core/tests/test_core.cpp" "$BUILD_DIR/libfl
 
 echo "==> [5/7] Compiling macOS IMKit App (FlowIME.app)..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+rm -f "$APP_BUNDLE/Contents/Resources/menu_icon.png"
 
-python3 - "$APP_BUNDLE/Contents/Resources/menu_icon.png" <<'PY'
-import struct, zlib, sys
-w, h = 36, 36
-pixels = bytearray(w * h * 4)
-def set_px(x, y, a=255):
-    if 0 <= x < w and 0 <= y < h:
-        i = (y * w + x) * 4
-        pixels[i:i+4] = bytes([0, 0, 0, a])
-for y in range(4, 32):
-    for x in range(4, 32):
-        border = (x in (4,5,30,31) or y in (4,5,30,31))
-        corner = (x < 7 and y < 7) or (x > 28 and y < 7) or (x < 7 and y > 28) or (x > 28 and y > 28)
-        if border and not corner: set_px(x, y, 235)
-for x in range(11, 25):
-    for y in (11, 12, 13): set_px(x, y, 240)
-for x in range(11, 22):
-    for y in (18, 19): set_px(x, y, 240)
-for y in range(11, 26):
-    for x in (11, 12, 13): set_px(x, y, 240)
-def chunk(tag, data):
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-raw = b"".join(b"\x00" + bytes(pixels[y*w*4:(y+1)*w*4]) for y in range(h))
-png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-with open(sys.argv[1], "wb") as f: f.write(png)
-PY
+if [ ! -f "$ROOT_DIR/platforms/macos/Resources/menu_icon.pdf" ]; then
+    bash "$ROOT_DIR/scripts/make_menu_icon.sh"
+fi
+cp "$ROOT_DIR/platforms/macos/Resources/menu_icon.pdf" "$APP_BUNDLE/Contents/Resources/menu_icon.pdf"
 
 COMMON_SWIFT_FLAGS=(
     -swift-version 5

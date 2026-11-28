@@ -4,6 +4,7 @@ final class ModeIndicatorWindow: NSPanel {
     static let shared = ModeIndicatorWindow()
 
     private let effectView = NSVisualEffectView()
+    private let tintView = NSView()
     private let label = NSTextField(labelWithString: "中")
     private var dismissWorkItem: DispatchWorkItem?
 
@@ -28,7 +29,12 @@ final class ModeIndicatorWindow: NSPanel {
         effectView.wantsLayer = true
         effectView.layer?.cornerRadius = 8
         effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 0.75
         effectView.frame = NSRect(x: 0, y: 0, width: 42, height: 28)
+
+        tintView.wantsLayer = true
+        tintView.frame = effectView.bounds
+        effectView.addSubview(tintView)
 
         label.alignment = .center
         label.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -41,13 +47,25 @@ final class ModeIndicatorWindow: NSPanel {
     func flash(badge: String, near caret: NSRect) {
         dismissWorkItem?.cancel()
 
+        let dark = AppearanceSettings.shared.resolvedIsDark
+        effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        effectView.material = dark ? .hudWindow : .popover
+        effectView.layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.10)).cgColor
+        tintView.layer?.backgroundColor = (dark
+            ? NSColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 0.80)
+            : NSColor(white: 1.0, alpha: 0.82)
+        ).cgColor
+
         let isChinese = (badge == "中")
         label.stringValue = badge
-        label.textColor = isChinese ? AppearanceSettings.shared.effectiveAccentColor : NSColor.secondaryLabelColor
+        label.textColor = isChinese
+            ? AppearanceSettings.shared.effectiveAccentColor
+            : (dark ? NSColor.white.withAlphaComponent(0.84) : NSColor.black.withAlphaComponent(0.75))
 
         let width: CGFloat = isChinese ? 36 : 44
         let size = NSSize(width: width, height: 28)
         effectView.frame = NSRect(origin: .zero, size: size)
+        tintView.frame = NSRect(origin: .zero, size: size)
         label.frame = NSRect(x: 0, y: 5, width: width, height: 18)
 
         let origin = NSPoint(x: round(caret.minX), y: round(caret.minY - size.height - 8))

@@ -39,6 +39,21 @@ enum FlowLayoutMode: Int, CaseIterable, Identifiable {
     var title: String { self == .horizontal ? "横排单行（推荐）" : "竖排列表" }
 }
 
+enum FlowAppearanceMode: Int, CaseIterable, Identifiable {
+    case system = 0
+    case light = 1
+    case dark = 2
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色瓷白"
+        case .dark: return "深色磨砂"
+        }
+    }
+}
+
 final class AppearanceSettings {
     static let shared = AppearanceSettings()
     private let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
@@ -48,6 +63,26 @@ final class AppearanceSettings {
         set {
             defaults.set(newValue.rawValue, forKey: "FlowIME.theme")
             FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var appearanceMode: FlowAppearanceMode {
+        get { FlowAppearanceMode(rawValue: defaults.integer(forKey: "FlowIME.appearanceMode")) ?? .system }
+        set {
+            defaults.set(newValue.rawValue, forKey: "FlowIME.appearanceMode")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var resolvedIsDark: Bool {
+        switch appearanceMode {
+        case .light: return false
+        case .dark: return true
+        case .system:
+            if let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") {
+                return style.caseInsensitiveCompare("Dark") == .orderedSame
+            }
+            return false
         }
     }
 
@@ -145,6 +180,20 @@ final class AppearanceSettings {
     }
 }
 
+// Transparent foreground view that ALWAYS renders text strictly ABOVE the sliding highlight CALayer
+private final class CandidateForegroundView: NSView {
+    var drawHandler: ((NSRect) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawHandler?(dirtyRect)
+    }
+}
+
 // High-FPS AppKit/CALayer Candidate View with sliding highlight capsule & expandable 5x5 grid
 final class CandidateCanvasView: NSView {
     var onSelectCandidate: ((Int) -> Void)?
@@ -160,9 +209,13 @@ final class CandidateCanvasView: NSView {
     private var expandBtnRect: NSRect = .zero
     private var hoveredIndex: Int? = nil
 
-    private let highlightLayer = CALayer()
+    // Dedicated subview stack: backdropView (tint + hover + sliding highlight) -> foregroundView (crisp text)
+    private let backdropView = NSView()
+    private let foregroundView = CandidateForegroundView()
+
+    private let tintLayer = CALayer()
     private let hoverLayer = CALayer()
-    private let borderLayer = CALayer()
+    private let highlightLayer = CALayer()
     private var hasAnimatedHighlight = false
 
     override var isFlipped: Bool { true }
@@ -172,17 +225,27 @@ final class CandidateCanvasView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
 
+        backdropView.wantsLayer = true
+        backdropView.layer?.masksToBounds = false
+        backdropView.layer?.addSublayer(tintLayer)
+
         hoverLayer.cornerRadius = 7
         hoverLayer.opacity = 0
-        layer?.addSublayer(hoverLayer)
+        backdropView.layer?.addSublayer(hoverLayer)
 
         highlightLayer.cornerRadius = 7
         highlightLayer.opacity = 0
-        layer?.addSublayer(highlightLayer)
+        backdropView.layer?.addSublayer(highlightLayer)
 
-        borderLayer.borderWidth = 0.5
-        borderLayer.cornerRadius = AppearanceSettings.shared.cornerRadius
-        layer?.addSublayer(borderLayer)
+        foregroundView.wantsLayer = true
+        foregroundView.layer?.backgroundColor = NSColor.clear.cgColor
+        foregroundView.drawHandler = { [weak self] dirtyRect in
+            self?.drawForeground(dirtyRect)
+        }
+
+        // Strict z-order: backdropView behind, foregroundView in front
+        addSubview(backdropView)
+        addSubview(foregroundView)
 
         let area = NSTrackingArea(
             rect: .zero,
@@ -196,29 +259,37 @@ final class CandidateCanvasView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private var isDark: Bool {
-        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        AppearanceSettings.shared.resolvedIsDark
     }
 
     func update(with resp: FlowResponse) -> NSSize {
         self.response = resp
         let size = computeLayout(for: resp)
-        frame = NSRect(origin: .zero, size: size)
+        let boundsRect = NSRect(origin: .zero, size: size)
+        frame = boundsRect
+        backdropView.frame = boundsRect
+        foregroundView.frame = boundsRect
 
         let cr = AppearanceSettings.shared.cornerRadius
         let pillCr = max(5, cr - 4)
+        let dark = isDark
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        borderLayer.frame = bounds
-        borderLayer.cornerRadius = cr
-        borderLayer.borderColor = (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.09)).cgColor
+        tintLayer.frame = boundsRect
+        // Subtle porcelain-white (light) / deep charcoal (dark) tint prevents behind-window dark apps
+        // from muddying the light-mode candidate bar into low-contrast gray
+        tintLayer.backgroundColor = (dark
+            ? NSColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 0.78)
+            : NSColor(white: 1.0, alpha: 0.80)
+        ).cgColor
         highlightLayer.cornerRadius = pillCr
         hoverLayer.cornerRadius = pillCr
         CATransaction.commit()
 
         updateHighlightLayer(animated: hasAnimatedHighlight)
         hasAnimatedHighlight = true
-        needsDisplay = true
+        foregroundView.needsDisplay = true
         return size
     }
 
@@ -234,7 +305,7 @@ final class CandidateCanvasView: NSView {
 
     private func computeLayout(for resp: FlowResponse) -> NSSize {
         let settings = AppearanceSettings.shared
-        let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
+        let activeFont = NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
         let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 2.5, weight: .medium)
         let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
         let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.0, weight: .medium)
@@ -242,7 +313,7 @@ final class CandidateCanvasView: NSView {
         let padX: CGFloat = 10
         let padY: CGFloat = 7
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
-        let headerHeight: CGFloat = showHeader ? 23 : 0
+        let headerHeight: CGFloat = showHeader ? 27 : 0
 
         itemRects.removeAll()
         prevBtnRect = .zero
@@ -253,10 +324,10 @@ final class CandidateCanvasView: NSView {
         if resp.expandedGrid {
             let cols = 5
             let rowHeight: CGFloat = settings.fontSize + 13
-            var colW: CGFloat = 76
+            var colW: CGFloat = 78
             for item in resp.candidates {
-                let tw = item.text.size(withAttributes: [.font: font]).width + 32
-                colW = max(colW, min(tw, 130))
+                let tw = item.text.size(withAttributes: [.font: activeFont]).width + 34
+                colW = max(colW, min(tw, 134))
             }
             let gapX: CGFloat = 4
             let gapY: CGFloat = 3
@@ -287,12 +358,12 @@ final class CandidateCanvasView: NSView {
 
             for (idx, item) in resp.candidates.enumerated() {
                 let numSize = "\(idx + 1)".size(withAttributes: [.font: numFont])
-                let textSize = item.text.size(withAttributes: [.font: font])
+                let textSize = item.text.size(withAttributes: [.font: activeFont])
                 var commentW: CGFloat = 0
                 if let c = item.comment, !c.isEmpty {
                     commentW = c.size(withAttributes: [.font: commentFont]).width + 5
                 }
-                let w = 8 + numSize.width + 5 + textSize.width + commentW + 9
+                let w = ceil(8 + numSize.width + 5 + textSize.width + commentW + 10)
                 itemRects.append(NSRect(x: curX, y: rowY, width: w, height: rowHeight))
                 curX += w + 4
             }
@@ -310,13 +381,13 @@ final class CandidateCanvasView: NSView {
             var headerW: CGFloat = 0
             if showHeader {
                 let preText = resp.preeditDisplay ?? ""
-                headerW = preText.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 12
+                headerW = preText.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 16
                 if let hint = resp.auxHint {
                     headerW += hint.size(withAttributes: [.font: commentFont]).width + 18
                 }
             }
 
-            let totalW = max(curX + padX - 4, max(headerW, 130))
+            let totalW = max(curX + padX - 4, max(headerW, 136))
             let totalH = rowY + rowHeight + padY
             return NSSize(width: ceil(totalW), height: ceil(totalH))
         }
@@ -324,7 +395,7 @@ final class CandidateCanvasView: NSView {
         // Mode C: Vertical List
         var curY: CGFloat = padY + headerHeight
         let rowHeight: CGFloat = settings.fontSize + 12
-        var maxW: CGFloat = 170
+        var maxW: CGFloat = 176
 
         if showHeader, let pre = resp.preeditDisplay {
             maxW = max(maxW, pre.size(withAttributes: [.font: preeditFont]).width + padX * 2 + 20)
@@ -332,12 +403,12 @@ final class CandidateCanvasView: NSView {
 
         for (idx, item) in resp.candidates.enumerated() {
             let numSize = "\(idx + 1)".size(withAttributes: [.font: numFont])
-            let textSize = item.text.size(withAttributes: [.font: font])
+            let textSize = item.text.size(withAttributes: [.font: activeFont])
             var commentW: CGFloat = 0
             if let c = item.comment, !c.isEmpty {
                 commentW = c.size(withAttributes: [.font: commentFont]).width + 8
             }
-            let w = 10 + numSize.width + 7 + textSize.width + commentW + 12
+            let w = 10 + numSize.width + 7 + textSize.width + commentW + 14
             maxW = max(maxW, w + padX * 2)
         }
 
@@ -393,7 +464,7 @@ final class CandidateCanvasView: NSView {
         }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    private func drawForeground(_ dirtyRect: NSRect) {
         guard let resp = response else { return }
         let settings = AppearanceSettings.shared
         let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
@@ -402,8 +473,9 @@ final class CandidateCanvasView: NSView {
         let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
         let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.0, weight: .medium)
 
-        let primaryText = isDark ? NSColor.white.withAlphaComponent(0.92) : NSColor.black.withAlphaComponent(0.88)
-        let secondaryText = isDark ? NSColor.white.withAlphaComponent(0.45) : NSColor.black.withAlphaComponent(0.42)
+        let dark = isDark
+        let primaryText = dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88)
+        let secondaryText = dark ? NSColor.white.withAlphaComponent(0.48) : NSColor.black.withAlphaComponent(0.44)
         let accent = settings.effectiveAccentColor
 
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
@@ -411,7 +483,7 @@ final class CandidateCanvasView: NSView {
             let preText = resp.preeditDisplay ?? ""
             preText.draw(at: NSPoint(x: 13, y: 7), withAttributes: [
                 .font: preeditFont,
-                .foregroundColor: isDark ? NSColor.white.withAlphaComponent(0.78) : NSColor.black.withAlphaComponent(0.72)
+                .foregroundColor: dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.72)
             ])
 
             let hintText = resp.auxHint ?? (resp.expandedGrid ? "多行选字网格 · Esc 收起" : nil)
@@ -421,25 +493,25 @@ final class CandidateCanvasView: NSView {
                 hint.draw(at: NSPoint(x: bounds.width - hs.width - 12, y: 8), withAttributes: attrs)
             }
 
-            let sepColor = isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)
+            let sepColor = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.07)
             sepColor.setFill()
-            NSRect(x: 10, y: 27, width: bounds.width - 20, height: 0.5).fill()
+            NSRect(x: 10, y: 28.5, width: bounds.width - 20, height: 0.5).fill()
         }
 
         for (idx, item) in resp.candidates.enumerated() where idx < itemRects.count {
             let rect = itemRects[idx]
             let isSelected = (idx == resp.highlightedIndex)
 
-            let numColor = isSelected ? NSColor.white.withAlphaComponent(0.82) : secondaryText
+            let numColor = isSelected ? NSColor.white.withAlphaComponent(0.86) : secondaryText
             let textColor = isSelected ? NSColor.white : primaryText
-            let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.78) : secondaryText
+            let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.82) : secondaryText
 
             let labelStr = resp.expandedGrid ? (idx < 9 ? "\(idx + 1)" : "·") : "\(idx + 1)"
             let numSize = labelStr.size(withAttributes: [.font: numFont])
             let useFont = isSelected ? activeFont : font
             let textSize = item.text.size(withAttributes: [.font: useFont])
 
-            let xNum = rect.minX + 7
+            let xNum = rect.minX + 8
             let yNum = rect.minY + (rect.height - numSize.height) / 2 + 0.5
             labelStr.draw(at: NSPoint(x: xNum, y: yNum), withAttributes: [.font: numFont, .foregroundColor: numColor])
 
@@ -457,8 +529,8 @@ final class CandidateCanvasView: NSView {
 
         if prevBtnRect != .zero {
             let pFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-            let prevColor = resp.hasPrevPage ? primaryText : secondaryText.withAlphaComponent(0.25)
-            let nextColor = resp.hasNextPage ? primaryText : secondaryText.withAlphaComponent(0.25)
+            let prevColor = resp.hasPrevPage ? primaryText : secondaryText.withAlphaComponent(0.28)
+            let nextColor = resp.hasNextPage ? primaryText : secondaryText.withAlphaComponent(0.28)
             "‹".draw(at: NSPoint(x: prevBtnRect.minX + 5, y: prevBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: prevColor])
             "›".draw(at: NSPoint(x: nextBtnRect.minX + 5, y: nextBtnRect.minY + 1), withAttributes: [.font: pFont, .foregroundColor: nextColor])
             if expandBtnRect != .zero {
@@ -478,7 +550,7 @@ final class CandidateCanvasView: NSView {
             CATransaction.setDisableActions(true)
             if let idx = found, idx != response?.highlightedIndex {
                 hoverLayer.frame = itemRects[idx]
-                hoverLayer.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.05)).cgColor
+                hoverLayer.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.06)).cgColor
                 hoverLayer.opacity = 1
             } else {
                 hoverLayer.opacity = 0
@@ -574,14 +646,25 @@ final class CandidatePanel: NSPanel {
         effectView.wantsLayer = true
         effectView.layer?.cornerRadius = AppearanceSettings.shared.cornerRadius
         effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 0.75
         effectView.addSubview(canvasView)
 
         contentView = effectView
     }
 
     func show(response: FlowResponse, caretRect: NSRect) {
+        let dark = AppearanceSettings.shared.resolvedIsDark
+        let cr = AppearanceSettings.shared.cornerRadius
+
+        effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        effectView.material = dark ? .hudWindow : .popover
+        effectView.layer?.cornerRadius = cr
+        effectView.layer?.borderColor = (dark
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor.black.withAlphaComponent(0.10)
+        ).cgColor
+
         let size = canvasView.update(with: response)
-        effectView.layer?.cornerRadius = AppearanceSettings.shared.cornerRadius
         effectView.frame = NSRect(origin: .zero, size: size)
         let targetAlpha = AppearanceSettings.shared.panelOpacity
 

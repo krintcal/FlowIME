@@ -29,7 +29,7 @@
     <key>CFBundleShortVersionString</key>
     <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>201</string>
+    <string>202</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
@@ -47,7 +47,7 @@
         <string>Hans</string>
     </array>
     <key>tsInputMethodIconFileKey</key>
-    <string>menu_icon.png</string>
+    <string>menu_icon.pdf</string>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
@@ -59,7 +59,7 @@
                 <key>TISIntendedLanguage</key>
                 <string>zh-Hans</string>
                 <key>tsInputModeAlternateMenuIconFileKey</key>
-                <string>menu_icon.png</string>
+                <string>menu_icon.pdf</string>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
@@ -69,9 +69,9 @@
                 <key>tsInputModeKeyEquivalentModifiersKey</key>
                 <integer>4608</integer>
                 <key>tsInputModeMenuIconFileKey</key>
-                <string>menu_icon.png</string>
+                <string>menu_icon.pdf</string>
                 <key>tsInputModePaletteIconFileKey</key>
-                <string>menu_icon.png</string>
+                <string>menu_icon.pdf</string>
                 <key>tsInputModePrimaryInScriptKey</key>
                 <true/>
                 <key>tsInputModeScriptKey</key>

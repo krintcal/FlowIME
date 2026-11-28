@@ -25,6 +25,7 @@ final class SettingsViewModel: ObservableObject {
 
     // Appearance
     @Published var theme: FlowThemeStyle = AppearanceSettings.shared.theme
+    @Published var appearanceMode: FlowAppearanceMode = AppearanceSettings.shared.appearanceMode
     @Published var useCustomAccent: Bool = AppearanceSettings.shared.useCustomAccent
     @Published var customColor: Color = {
         let (r, g, b) = AppearanceSettings.shared.customAccentRGB
@@ -143,6 +144,7 @@ final class SettingsViewModel: ObservableObject {
 
     func pushAppearance() {
         AppearanceSettings.shared.theme = theme
+        AppearanceSettings.shared.appearanceMode = appearanceMode
         AppearanceSettings.shared.useCustomAccent = useCustomAccent
         if let ns = NSColor(customColor).usingColorSpace(.sRGB) {
             AppearanceSettings.shared.customAccentRGB = (ns.redComponent, ns.greenComponent, ns.blueComponent)
@@ -656,8 +658,19 @@ struct SettingsRootView: View {
                 }
             }
 
-            settingsCard(title: "排版、圆角与毛玻璃透明度") {
+            settingsCard(title: "排版、外观与毛玻璃透明度") {
                 VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("候选窗明暗").frame(width: 110, alignment: .leading)
+                        Picker("", selection: $vm.appearanceMode) {
+                            ForEach(FlowAppearanceMode.allCases) { m in Text(m.title).tag(m) }
+                        }.pickerStyle(.segmented).labelsHidden()
+                            .onChange(of: vm.appearanceMode) {
+                                vm.pushAppearance()
+                                if vm.appearanceMode == .dark { vm.previewDarkMode = true }
+                                else if vm.appearanceMode == .light { vm.previewDarkMode = false }
+                            }
+                    }
                     HStack {
                         Text("默认排列方向").frame(width: 110, alignment: .leading)
                         Picker("", selection: $vm.layout) {
