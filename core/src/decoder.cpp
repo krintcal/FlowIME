@@ -234,9 +234,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             }
         }
 
-        size_t dict_limit = (sk.start == 0) ? (sk.end == n ? 20 : 12) : 8;
+        size_t dict_limit = (sk.start == 0) ? (sk.end == n ? 220 : 24) : 10;
         if (sk.is_initials) {
-            dict_limit = has_mixed_full ? ((sk.start == 0) ? 64 : 24) : ((sk.start == 0) ? 12 : 5);
+            dict_limit = has_mixed_full ? ((sk.start == 0) ? 64 : 24) : ((sk.start == 0) ? 16 : 6);
         }
 
         if (!sk.is_initials) {
@@ -457,8 +457,12 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
 
         const auto& nodes = lattice_from[pos];
+        size_t full_span_beam_count = 0;
         for (const auto& st : beam) {
+            full_span_beam_count = 0;
             for (const auto& node : nodes) {
+                // Step 3a collects ALL 220 exact full-span matches directly; cap Beam Search at top 12 full-span nodes for speed!
+                if (pos == 0 && node.end == n && ++full_span_beam_count > 12) continue;
                 NgramScoreResult ng = lexicon_.score_ngram(
                     st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score)
                 );
@@ -502,29 +506,56 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
     std::vector<CandidateItem> top_full;
 
-    // 3a. Exact full-span matches
+    // 3a. Exact full-span dictionary matches (preserve Rime-Ice 2026 ordering; do NOT let legacy ARPA unigram re-shuffle!)
+    bool has_exact_full_cn = false;
+    double best_exact_cn_score = -1e9;
     for (const auto& node : lattice_from[0]) {
         if (node.end == n) {
-            NgramScoreResult ng = lexicon_.score_ngram("", init_ctx, node.word, static_cast<float>(node.unigram_score));
+            double ctx_bg_bonus = 0.0;
+            if (init_ctx != "<s>") {
+                NgramScoreResult ng = lexicon_.score_ngram("", init_ctx, node.word, static_cast<float>(node.unigram_score));
+                if (ng.level == NgramHitLevel::Bigram) {
+                    ctx_bg_bonus = 0.35;
+                }
+            }
             double user_bg = user_db_.lookup_user_bigram_boost(init_ctx, node.word, now_sec);
-            double sc = static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + 0.35;
+            double sc = node.unigram_score + node.extra_bonus + user_bg + ctx_bg_bonus + 0.35;
+            if (node.source != CandidateSource::English && node.source != CandidateSource::Raw) {
+                has_exact_full_cn = true;
+                if (sc > best_exact_cn_score) best_exact_cn_score = sc;
+            }
             top_full.push_back(CandidateItem{
                 node.word, node.word, node.source == CandidateSource::English ? "EN" : "", node.pinyin_key, sc, n, node.source
             });
         }
     }
 
-    // 3b. Full-sentence Viterbi hypotheses
+    // 3b. Full-sentence Viterbi hypotheses (keep clean top sentences; NEVER flood slots #2-#10 with noisy char-by-char beams!)
     auto& final_beam = beams[n];
     std::sort(final_beam.begin(), final_beam.end(), [](const BeamState& a, const BeamState& b) {
         return a.score > b.score;
     });
-    for (size_t i = 0; i < std::min<size_t>(final_beam.size(), 10); ++i) {
-        const auto& st = final_beam[i];
-        top_full.push_back(CandidateItem{
-            st.text, st.text, "", st.pinyin_key, st.score, n,
-            st.word_count > 1 ? CandidateSource::Sentence : CandidateSource::SystemDict
-        });
+    if (!final_beam.empty()) {
+        double best_beam_sc = final_beam[0].score;
+        size_t beam_cap = (!locked_spans.empty()) ? 5 : (has_exact_full_cn ? 1 : 2);
+        size_t added_beams = 0;
+        for (size_t i = 0; i < final_beam.size() && added_beams < beam_cap; ++i) {
+            const auto& st = final_beam[i];
+            // When exact dictionary phrase(s) already exist (e.g. 输入法/可能/怎么/小红书),
+            // only allow a multi-word Beam composition if it genuinely beats the top exact phrase!
+            if (has_exact_full_cn && locked_spans.empty() && st.word_count > 1 && st.score <= best_exact_cn_score) {
+                continue;
+            }
+            // For pure multi-word sentences, only keep #2 if it is close in confidence to #1
+            if (added_beams > 0 && st.score < best_beam_sc - 0.65) {
+                break;
+            }
+            top_full.push_back(CandidateItem{
+                st.text, st.text, "", st.pinyin_key, st.score, n,
+                st.word_count > 1 ? CandidateSource::Sentence : CandidateSource::SystemDict
+            });
+            ++added_beams;
+        }
     }
 
     // 3c. English exact & prefix candidates (polite Chinese-first ranking unless explicitly uppercase / non-pinyin)
@@ -548,6 +579,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         bool has_chinese = !cn_scores.empty();
         double top_cn = has_chinese ? cn_scores[0] : -20.0;
         double third_cn = has_chinese ? cn_scores[std::min<size_t>(cn_scores.size() - 1, 2)] : -20.0;
+        double fourth_cn = has_chinese ? cn_scores[std::min<size_t>(cn_scores.size() - 1, 3)] : -20.0;
         bool pure_pinyin = (n > 0) && can_segment_as_pure_pinyin(dag, 0, n);
 
         std::string lower_raw = to_lower_ascii(raw_input);
@@ -573,8 +605,12 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (has_explicit_upper || has_digit || !has_chinese) {
                 en_score = exact_en ? -1.5 : -6.5;
             } else if (exact_en) {
-                if (pure_pinyin || raw_input.size() <= 4) {
-                    // Keep Chinese at #1; place exact 3-4 char English cleanly at #2, and 2-char exact English after #3
+                if (pure_pinyin) {
+                    // Pure-pinyin lowercase words (you, women, he, me, man, can, ai):
+                    // NEVER steal slot #2 from common Chinese homophones (又/由/游); place politely at #5+
+                    en_score = fourth_cn - 0.05;
+                } else if (raw_input.size() <= 4) {
+                    // Non-pinyin 2-4 char lowercase (yes, bus, has, mac): Chinese #1, exact English #2 (or #4 for 2-char)
                     if (raw_input.size() <= 2) {
                         en_score = third_cn - 0.05;
                     } else if (cn_scores.size() >= 2) {
@@ -640,7 +676,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         if (a.end != b.end) return a.end > b.end;
         return (a.unigram_score + a.extra_bonus) > (b.unigram_score + b.extra_bonus);
     });
-    for (size_t i = 0; i < std::min<size_t>(prefix_nodes.size(), 30); ++i) {
+    for (size_t i = 0; i < std::min<size_t>(prefix_nodes.size(), 60); ++i) {
         const auto& pn = prefix_nodes[i];
         push_candidate(CandidateItem{
             pn.word, pn.word, "", pn.pinyin_key, pn.unigram_score + pn.extra_bonus - 2.0, pn.end, pn.source

@@ -169,6 +169,23 @@ int main(int argc, char** argv) {
         std::cout << "    [medical-long] jixingfeixueshuanshuansaizheng -> " << rlong.candidates->items[0].text << "\n";
         engine.reset();
 
+        // Guard: Rime-Ice 2026 exact-match ordering (是的 #1), clean prefix #2 (输入法 -> #2 输入, NOT 输入发), & full 100+ single-syllable coverage (yi)
+        auto rshide = type_string(engine, "shide");
+        assert(rshide.candidates.has_value() && rshide.candidates->items[0].text == "是的");
+        engine.reset();
+
+        auto rsrf = type_string(engine, "shurufa");
+        assert(rsrf.candidates.has_value() && rsrf.candidates->items.size() >= 2);
+        assert(rsrf.candidates->items[0].text == "输入法");
+        assert(rsrf.candidates->items[1].text == "输入");
+        engine.reset();
+
+        auto ryi = type_string(engine, "yi");
+        assert(ryi.candidates.has_value() && ryi.candidates->total_candidates >= 100);
+        std::cout << "    [coverage] yi total=" << ryi.candidates->total_candidates
+                  << ", shide #1=是的, shurufa #1=输入法 #2=输入\n";
+        engine.reset();
+
         auto rpy = type_string(engine, "python");
         assert(!rpy.candidates->items.empty());
         assert(rpy.candidates->items[0].text == "Python" || rpy.candidates->items[0].text == "python");

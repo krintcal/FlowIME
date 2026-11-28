@@ -276,7 +276,12 @@ int main(int argc, char** argv) {
                 if (cols.size() >= 2 && is_ascii_pinyin(cols[1])) {
                     py = PinyinProcessor::normalize_pinyin(cols[1]);
                     if (cols.size() >= 3 && !cols[2].empty()) {
-                        try { weight = freq_to_log10(std::stod(cols[2])); } catch (...) {}
+                        try {
+                            double raw_f = std::stod(cols[2]);
+                            // Rime-Ice ext.dict.yaml assigns flat freq=100 to all 339k modern 3+ char words;
+                            // preserve default_weight (-5.4) so real modern words beat noisy char-by-char compositions!
+                            weight = (allow_g2p && raw_f <= 100.0) ? default_weight : freq_to_log10(raw_f);
+                        } catch (...) {}
                     }
                 } else {
                     if (!allow_g2p) continue;
@@ -284,7 +289,10 @@ int main(int argc, char** argv) {
                     if (py.empty()) continue;
                     ++annotated;
                     if (cols.size() >= 2 && !cols[1].empty()) {
-                        try { weight = freq_to_log10(std::stod(cols[1])); } catch (...) {}
+                        try {
+                            double raw_f = std::stod(cols[1]);
+                            weight = (raw_f <= 100.0) ? default_weight : freq_to_log10(raw_f);
+                        } catch (...) {}
                     }
                 }
 
@@ -303,8 +311,8 @@ int main(int argc, char** argv) {
         load_rime_yaml(rime_dir + "/cn_dicts/8105.dict.yaml", -5.2f, false);
         load_rime_yaml(rime_dir + "/cn_dicts/base.dict.yaml", -4.8f, false);
         if (!is_mobile) {
-            load_rime_yaml(rime_dir + "/cn_dicts/ext.dict.yaml", -5.8f, true);
-            load_rime_yaml(rime_dir + "/cn_dicts/tencent.dict.yaml", -6.5f, true);
+            load_rime_yaml(rime_dir + "/cn_dicts/ext.dict.yaml", -6.15f, true);
+            load_rime_yaml(rime_dir + "/cn_dicts/tencent.dict.yaml", -6.45f, true);
         } else {
             // Mobile profile: prune base.dict to top 320k highest-frequency entries for <35MB total footprint
             if (entries.size() > 320000) {
