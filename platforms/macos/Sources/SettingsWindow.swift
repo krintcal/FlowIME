@@ -230,6 +230,7 @@ final class SettingsViewModel: ObservableObject {
         let name = url.deletingPathExtension().lastPathComponent
         let report = EngineBridge.shared.importLexicon(sourcePath: url.path, packName: name, asPack: asPack)
         if report.success {
+            FlowNotifications.broadcastSettingsChanged()
             showStatus("导入成功：共 \(report.importedCount) 条词条（自动注音 \(report.autoAnnotatedCount) 条），已热加载生效")
             packs = EngineBridge.shared.listPacks()
             stats = EngineBridge.shared.getStats()
@@ -958,9 +959,65 @@ struct SettingsRootView: View {
                 return true
             }
 
+            // Mounted Packs Manager (prominently placed directly below Drag & Drop Zone!)
+            let userPacksCount = vm.packs.filter { !$0.isSystem }.count
+            settingsCard(title: "已挂载词库包管理（系统底座 + \(userPacksCount) 个已导入扩展词库 · 实时热生效）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(vm.packs) { pack in
+                        HStack(spacing: 12) {
+                            Image(systemName: pack.isSystem ? "cpu" : "books.vertical.fill")
+                                .font(.system(size: 16)).foregroundColor(pack.enabled ? accentSwiftUI : .secondary).frame(width: 26)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(pack.name).font(.system(size: 13.5, weight: .semibold))
+                                    if pack.isSystem {
+                                        Text("系统底座").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(accentSwiftUI.opacity(0.14)).foregroundColor(accentSwiftUI).cornerRadius(5)
+                                    } else {
+                                        Text(pack.enabled ? "已启用" : "已停用").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background((pack.enabled ? Color.green : Color.secondary).opacity(0.14))
+                                            .foregroundColor(pack.enabled ? .green : .secondary).cornerRadius(5)
+                                    }
+                                }
+                                Text("\(pack.entryCount) 条词条  ·  \(pack.path)").font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            if !pack.isSystem {
+                                Toggle("", isOn: Binding(
+                                    get: { pack.enabled },
+                                    set: { val in
+                                        _ = EngineBridge.shared.setPackEnabled(id: pack.id, enabled: val)
+                                        FlowNotifications.broadcastSettingsChanged()
+                                        vm.packs = EngineBridge.shared.listPacks()
+                                        vm.stats = EngineBridge.shared.getStats()
+                                    }
+                                )).labelsHidden()
+                                Button(role: .destructive) {
+                                    _ = EngineBridge.shared.removePack(id: pack.id)
+                                    FlowNotifications.broadcastSettingsChanged()
+                                    vm.packs = EngineBridge.shared.listPacks()
+                                    vm.stats = EngineBridge.shared.getStats()
+                                    vm.showStatus("已卸载扩展词库「\(pack.name)」")
+                                } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
+                                    .help("卸载并移除该词库包")
+                            }
+                        }
+                        if pack.id != vm.packs.last?.id { Divider() }
+                    }
+                    if userPacksCount == 0 {
+                        Divider()
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle").foregroundColor(.secondary)
+                            Text("暂未导入外部词库包。将 .scel / .dict.yaml / .txt 词库拖入上方虚线框后，会立刻显示在这里供随时开关或卸载。")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+
             settingsCard(title: "单条极速录词（实时置顶生效）") {
                 HStack(spacing: 10) {
-                    TextField("输入词条（如：清流输入法、具身智能）", text: $vm.newWordText).textFieldStyle(.roundedBorder)
+                    TextField("输入词条（如：FlowIME、具身智能）", text: $vm.newWordText).textFieldStyle(.roundedBorder)
                     TextField("拼音（留空自动 G2P 注音）", text: $vm.newWordPinyin).textFieldStyle(.roundedBorder)
                     Button("立即录入") { vm.addQuickWord() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
                 }
@@ -1016,45 +1073,6 @@ struct SettingsRootView: View {
                             }.buttonStyle(.bordered).font(.caption)
                         }
                         if bw.id != vm.blockedWords.last?.id { Divider() }
-                    }
-                }
-            }
-
-            // Mounted Packs
-            settingsCard(title: "已挂载词库包（FDICT003 mmap 零拷贝）") {
-                VStack(spacing: 10) {
-                    ForEach(vm.packs) { pack in
-                        HStack(spacing: 12) {
-                            Image(systemName: pack.isSystem ? "cpu" : "doc.zipper")
-                                .font(.system(size: 17)).foregroundColor(pack.enabled ? accentSwiftUI : .secondary).frame(width: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(pack.name).font(.system(size: 13.5, weight: .semibold))
-                                    if pack.isSystem {
-                                        Text("系统底座").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(accentSwiftUI.opacity(0.14)).foregroundColor(accentSwiftUI).cornerRadius(5)
-                                    }
-                                }
-                                Text("\(pack.entryCount) 条词条  ·  \(pack.path)").font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer()
-                            if !pack.isSystem {
-                                Toggle("", isOn: Binding(
-                                    get: { pack.enabled },
-                                    set: { val in
-                                        _ = EngineBridge.shared.setPackEnabled(id: pack.id, enabled: val)
-                                        vm.packs = EngineBridge.shared.listPacks()
-                                        vm.stats = EngineBridge.shared.getStats()
-                                    }
-                                )).labelsHidden()
-                                Button(role: .destructive) {
-                                    _ = EngineBridge.shared.removePack(id: pack.id)
-                                    vm.packs = EngineBridge.shared.listPacks()
-                                    vm.stats = EngineBridge.shared.getStats()
-                                } label: { Image(systemName: "trash") }.buttonStyle(.borderless)
-                            }
-                        }
-                        if pack.id != vm.packs.last?.id { Divider() }
                     }
                 }
             }
