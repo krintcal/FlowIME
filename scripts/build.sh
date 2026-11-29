@@ -92,11 +92,11 @@ echo "==> [5/7] Compiling macOS IMKit App (FlowIME.app)..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 rm -f "$APP_BUNDLE/Contents/Resources/menu_icon.png"
 
-rm -f "$APP_BUNDLE/Contents/Resources/menu_icon.pdf"
-if [ ! -f "$ROOT_DIR/platforms/macos/Resources/menu_icon.tiff" ]; then
+rm -f "$APP_BUNDLE/Contents/Resources/menu_icon.tiff"
+if [ ! -f "$ROOT_DIR/platforms/macos/Resources/menu_icon.pdf" ]; then
     bash "$ROOT_DIR/scripts/make_menu_icon.sh"
 fi
-cp "$ROOT_DIR/platforms/macos/Resources/menu_icon.tiff" "$APP_BUNDLE/Contents/Resources/menu_icon.tiff"
+cp "$ROOT_DIR/platforms/macos/Resources/menu_icon.pdf" "$APP_BUNDLE/Contents/Resources/menu_icon.pdf"
 
 COMMON_SWIFT_FLAGS=(
     -swift-version 5

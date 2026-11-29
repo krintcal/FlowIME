@@ -27,7 +27,7 @@
     <key>CFBundleShortVersionString</key>
     <string>0.7.0</string>
     <key>CFBundleVersion</key>
-    <string>72</string>
+    <string>73</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
@@ -47,7 +47,7 @@
     <key>TISIconIsTemplate</key>
     <true/>
     <key>tsInputMethodIconFileKey</key>
-    <string>menu_icon.tiff</string>
+    <string>menu_icon.pdf</string>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
@@ -61,7 +61,7 @@
                 <key>TISIconIsTemplate</key>
                 <true/>
                 <key>tsInputModeAlternateMenuIconFileKey</key>
-                <string>menu_icon.tiff</string>
+                <string>menu_icon.pdf</string>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
@@ -71,9 +71,9 @@
                 <key>tsInputModeKeyEquivalentModifiersKey</key>
                 <integer>4608</integer>
                 <key>tsInputModeMenuIconFileKey</key>
-                <string>menu_icon.tiff</string>
+                <string>menu_icon.pdf</string>
                 <key>tsInputModePaletteIconFileKey</key>
-                <string>menu_icon.tiff</string>
+                <string>menu_icon.pdf</string>
                 <key>tsInputModePrimaryInScriptKey</key>
                 <true/>
                 <key>tsInputModeScriptKey</key>

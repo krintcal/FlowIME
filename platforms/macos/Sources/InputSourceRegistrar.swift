@@ -59,6 +59,12 @@ enum InputSourceRegistrar {
         // 2. Register bundle with Carbon HIToolbox TIS
         let regStatus = TISRegisterInputSource(url as CFURL)
 
+        // If FlowIME is already enabled (upgrade reinstall), skip calling TISEnableInputSource()
+        // so macOS does not repeatedly show the system "Allow FlowIME to enable FlowIME?" prompt!
+        if !autoSelect && queryStatus().enabled {
+            return (true, "「FlowIME」已处于启用状态，已刷新系统注册信息。")
+        }
+
         // 3. Enable BOTH the parent Keyboard Input Method AND the child Input Mode (required by macOS HIToolbox)
         let sources = matchingInputSources(includeDisabled: true)
         if sources.isEmpty {

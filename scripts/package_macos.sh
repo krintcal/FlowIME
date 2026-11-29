@@ -63,7 +63,7 @@ fi
 if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
     CONSOLE_UID="$(id -u "$CONSOLE_USER" 2>/dev/null || true)"
     if [ -n "$CONSOLE_UID" ]; then
-        killall TextInputMenuAgent TextInputSwitcher SystemUIServer 2>/dev/null || true
+        killall CursorUIViewService TextInputMenuAgent TextInputSwitcher SystemUIServer 2>/dev/null || true
         launchctl asuser "$CONSOLE_UID" "/Applications/FlowIME.app/Contents/MacOS/FlowIMEApp" --register-ime 2>/dev/null || true
         killall FlowIME 2>/dev/null || true
         launchctl asuser "$CONSOLE_UID" /usr/bin/open -a "/Applications/FlowIME.app" 2>/dev/null || true
