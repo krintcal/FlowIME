@@ -533,10 +533,15 @@ int main(int argc, char** argv) {
         cfg.schema = InputSchema::FullPinyin;
         engine.set_config(cfg);
 
-        // 11f. Stale user word pruning API
+        // 11f. Stale user word pruning & local privacy typing stats API
         uint64_t pruned = engine.prune_stale_user_words(30);
         (void)pruned;
-        std::cout << "[PASS] Test 11: v0.5.0 URL/Email Passthrough, ,/. Paging, Ctrl+. Punct, S2T & Stale Prune\n";
+        auto tst = engine.get_typing_stats();
+        assert(tst.total_chars > 0 && tst.auto_phrases >= 1);
+        engine.reset_typing_stats();
+        auto tst0 = engine.get_typing_stats();
+        assert(tst0.total_chars == 0 && tst0.today_chars == 0);
+        std::cout << "[PASS] Test 11: v0.6.0 URL/Email, ,/. Paging, Ctrl+. Punct, S2T, Stale Prune & Local Stats\n";
     }
 
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams

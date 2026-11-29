@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <string>
 #include <vector>
@@ -134,7 +135,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return c;
             };
 
-            make_ctrl(L"STATIC", L"FlowIME v0.5.0-beta · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
+            make_ctrl(L"STATIC", L"FlowIME v0.6.0-beta · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
             make_ctrl(L"STATIC", L"拼音方案：", 0, 20, 56, 80, 24, 0);
             g_hSchema = make_ctrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 52, 180, 140, ID_SCHEMA_COMBO);
             SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全拼"));
@@ -235,6 +236,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     std::string dataDir = get_exe_dir() + "\\data";
     std::string userDir = get_user_dir();
     g_engine = flow_engine_create(dataDir.c_str(), userDir.c_str());
@@ -254,6 +256,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         CW_USEDEFAULT, CW_USEDEFAULT, 700, 440,
         nullptr, nullptr, hInst, nullptr
     );
+    DWORD corner = 2;
+    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
 

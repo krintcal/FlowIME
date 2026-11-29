@@ -389,6 +389,23 @@ char* flow_engine_get_stats_json(FlowEngineHandle* h) {
     return dup_str(oss.str());
 }
 
+char* flow_engine_get_typing_stats_json(FlowEngineHandle* h) {
+    if (!h) return dup_str("{\"totalChars\":0,\"todayChars\":0,\"totalCommits\":0,\"autoPhrases\":0,\"typoRescues\":0,\"todayDate\":\"\"}");
+    auto st = h->engine.get_typing_stats();
+    std::ostringstream oss;
+    oss << "{\"totalChars\":" << st.total_chars
+        << ",\"todayChars\":" << st.today_chars
+        << ",\"totalCommits\":" << st.total_commits
+        << ",\"autoPhrases\":" << st.auto_phrases
+        << ",\"typoRescues\":" << st.typo_rescues
+        << ",\"todayDate\":\"" << json_escape(st.today_date) << "\"}";
+    return dup_str(oss.str());
+}
+
+void flow_engine_reset_typing_stats(FlowEngineHandle* h) {
+    if (h) h->engine.reset_typing_stats();
+}
+
 char* flow_engine_sync_directory_json(FlowEngineHandle* h, const char* sync_dir) {
     if (!h) return dup_str("{\"success\":false,\"exportedOps\":0,\"importedOps\":0,\"syncFilePath\":\"\",\"message\":\"引擎未初始化\"}");
     auto rep = h->engine.sync_with_directory(sync_dir ? sync_dir : "");

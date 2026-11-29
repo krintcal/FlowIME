@@ -125,6 +125,7 @@ struct CandidateItem {
     double score = 0.0;
     size_t consumed_chars = 0;      // How many raw input characters this candidate consumes
     CandidateSource source = CandidateSource::SystemDict;
+    bool typo_corrected = false;    // True when recovered via typo/missing-key correction
 };
 
 struct PreeditState {
@@ -192,6 +193,15 @@ struct SyncReport {
     uint64_t imported_ops = 0;
     std::string sync_file_path;
     std::string message;
+};
+
+struct TypingStats {
+    uint64_t total_chars = 0;
+    uint64_t today_chars = 0;
+    uint64_t total_commits = 0;
+    uint64_t auto_phrases = 0;
+    uint64_t typo_rescues = 0;
+    std::string today_date;
 };
 
 } // namespace flowime

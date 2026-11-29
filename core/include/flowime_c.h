@@ -163,6 +163,8 @@ FLOWIME_API char* flow_engine_list_app_modes_json(FlowEngineHandle* engine);
 FLOWIME_API void flow_engine_set_app_mode_rule(FlowEngineHandle* engine, const char* bundle_id, bool chinese_mode);
 FLOWIME_API void flow_engine_delete_app_mode_rule(FlowEngineHandle* engine, const char* bundle_id);
 FLOWIME_API char* flow_engine_get_stats_json(FlowEngineHandle* engine);
+FLOWIME_API char* flow_engine_get_typing_stats_json(FlowEngineHandle* engine);
+FLOWIME_API void flow_engine_reset_typing_stats(FlowEngineHandle* engine);
 FLOWIME_API char* flow_engine_sync_directory_json(FlowEngineHandle* engine, const char* sync_dir);
 FLOWIME_API void flow_engine_set_clipboard_history(FlowEngineHandle* engine, const char* const* items, size_t count);
 FLOWIME_API void flow_engine_register_reranker(FlowEngineHandle* engine, FlowRerankerFn fn, void* user_data);

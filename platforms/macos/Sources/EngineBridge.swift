@@ -75,6 +75,15 @@ struct FlowEngineStats: Codable {
     let english: UInt64
 }
 
+struct FlowTypingStats: Codable {
+    let totalChars: UInt64
+    let todayChars: UInt64
+    let totalCommits: UInt64
+    let autoPhrases: UInt64
+    let typoRescues: UInt64
+    let todayDate: String
+}
+
 struct FlowSyncReport: Codable {
     let success: Bool
     let exportedOps: UInt64
@@ -463,6 +472,27 @@ final class EngineBridge: @unchecked Sendable {
             return FlowEngineStats(entries: 0, unigrams: 0, bigrams: 0, trigrams: 0, english: 0)
         }
         return s
+    }
+
+    func getTypingStats() -> FlowTypingStats {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle, let cstr = flow_engine_get_typing_stats_json(h) else {
+            return FlowTypingStats(totalChars: 0, todayChars: 0, totalCommits: 0, autoPhrases: 0, typoRescues: 0, todayDate: "")
+        }
+        defer { flow_string_free(cstr) }
+        guard let data = String(cString: cstr).data(using: .utf8),
+              let s = try? JSONDecoder().decode(FlowTypingStats.self, from: data) else {
+            return FlowTypingStats(totalChars: 0, todayChars: 0, totalCommits: 0, autoPhrases: 0, typoRescues: 0, todayDate: "")
+        }
+        return s
+    }
+
+    func resetTypingStats() {
+        lock.lock(); defer { lock.unlock() }
+        if let h = handle {
+            flow_engine_reset_typing_stats(h)
+            flow_engine_flush(h)
+        }
     }
 
     func syncWithDirectory(_ syncDir: String) -> FlowSyncReport {

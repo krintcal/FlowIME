@@ -480,13 +480,15 @@ EngineResponse FlowEngine::finalize_commit(
     const std::string& text,
     const std::string& learn_pinyin,
     const std::string& learn_word,
-    bool apply_spacing
+    bool apply_spacing,
+    bool typo_rescued
 ) {
     std::string final_text = text;
     if (apply_spacing && config_.auto_space) {
         final_text = extensions_.apply_auto_space(surrounding_before_, final_text);
     }
 
+    bool auto_phrase_created = false;
     if (!learn_pinyin.empty() && !learn_word.empty()) {
         uint32_t word_chars = count_utf8_chars(learn_word);
         if (word_chars >= 1 && word_chars <= 8) {
@@ -507,6 +509,7 @@ EngineResponse FlowEngine::finalize_commit(
                     // Promote repeated consecutive pair into a first-class learned phrase
                     user_db_.record_commit(combo_py, combo_word);
                     user_db_.record_commit(combo_py, combo_word);
+                    auto_phrase_created = true;
                 }
             }
         }
@@ -516,6 +519,12 @@ EngineResponse FlowEngine::finalize_commit(
     } else if (!text.empty()) {
         last_committed_word_ = text;
         last_committed_pinyin_.clear();
+    }
+
+    // Record privacy-preserving aggregate local stats (char count only, zero raw text)
+    uint32_t committed_chars = count_utf8_chars(final_text);
+    if (committed_chars > 0) {
+        user_db_.record_typing_stat(committed_chars, auto_phrase_created, typo_rescued);
     }
 
     // Save undo snapshot (within 6s user can undo commit back to composing buffer)
@@ -643,7 +652,8 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
             next_prefix_text,
             learnable ? next_prefix_py : "",
             learnable ? next_prefix_text : "",
-            apply_space
+            apply_space,
+            chosen.typo_corrected
         );
     }
 
@@ -1238,6 +1248,14 @@ void FlowEngine::delete_app_mode_rule(const std::string& bundle_id) { user_db_.d
 
 void FlowEngine::get_lm_stats(uint64_t& entries, uint64_t& unigrams, uint64_t& bigrams, uint64_t& trigrams, uint64_t& english) const {
     lexicon_.get_lm_stats(entries, unigrams, bigrams, trigrams, english);
+}
+
+TypingStats FlowEngine::get_typing_stats() const {
+    return user_db_.get_typing_stats();
+}
+
+void FlowEngine::reset_typing_stats() {
+    user_db_.reset_typing_stats();
 }
 
 SyncReport FlowEngine::sync_with_directory(const std::string& sync_dir) {

@@ -1,44 +1,98 @@
-# FlowIME `v0.5.0-beta`
+<div align="center">
 
-一款面向**多端通用架构**设计的现代中文输入法，基于 **C++20 + 纯 C-ABI** 跨平台核心，现已提供 **macOS（IMKit + AppKit/CALayer + SwiftUI）** 与 **Windows（TSF COM + Win32 原生设置面板 + Inno Setup）** 双端工程与自动化打包发布流水线。
+# FlowIME
 
-## 核心能力亮点
+**现代跨平台开源中文输入法 · C++20 共核 · 原生 macOS & Windows**
 
-- **187 万中文词条 + 140 万 Bigram/Trigram 3-gram 语言模型**：基于 `FDICT003` SoA 16-bit 量化与零拷贝 `mmap`（桌面版 136 MB，移动端精简档位仅 **23 MB**），100 题黄金准确率基准 **Top-1 97.0%**，187w 词库增量实测 **P99 延迟 2.15 ms**。
-- **全场景智能纠错 + 动态自动造词**：支持漏键补全（`wexin→微信`、`sogoushurufa→搜狗输入法`、`dianao→电脑`、`jintan→今天`、`pengyu→朋友`）、韵母颠倒（`gn→ng`）、跨音节错位（`wexiin→微信`、`niaho→你好`）、误连击去重与 QWERTY 邻键容错；连续两次输入同一词组自动动态造词并提升优先级。
-- **原生极简 macOS 体验**：无焦点抢占 `NSPanel` 磨砂候选窗、`CASpringAnimation` 滑动高亮胶囊、超长候选自动截断防溢出、**5×5 多行候选网格**、`AXUIElement` 复杂应用光标兜底、右键置顶/屏蔽/一键存为快捷短语、密码框安全输入（Secure Input）自动绕过。
-- **多格式词库录入 & 按需专业词库商店**：支持拖拽导入搜狗细胞词库（`.scel`）、Rime（`.dict.yaml`）、TSV/CSV 与纯中文术语表（内置 G2P 自动注音），内置设置页「精选专业词库」支持按需一键安装医学/药品/编程/法律/财经/成语词库，升级不丢个人数据。
-- **多端 CRDT 无冲突同步 & 高阶能力**：内置 iCloud Drive / 本地同步目录 CRDT 增量双向同步、声形辅助码（`li;m→李`）、句内锁词（`Shift+←/→`）、纯内存隐私剪贴板历史（默认关闭、`jqb` 呼出）、`v` 模式计算器/财务大写、`u` 模式拆字、以词定字、`Ctrl+Z` 撤销上屏与 `IReranker` CoreML/ANE 端侧重排接口。
+[![Release](https://img.shields.io/github/v/release/krintcal/FlowIME?include_prereleases&style=flat-square&color=07C160)](https://github.com/krintcal/FlowIME/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/krintcal/FlowIME/release.yml?style=flat-square)](https://github.com/krintcal/FlowIME/actions)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-blue?style=flat-square)](https://github.com/krintcal/FlowIME/releases)
 
-## macOS 本地构建与打包
+[下载最新安装包 (Releases)](https://github.com/krintcal/FlowIME/releases/latest) · [快捷键速查](#快捷键速查) · [本地构建](#本地构建与打包)
+
+</div>
+
+---
+
+## 界面预览
+
+| 浅色原生毛玻璃候选窗 | 深色磨砂候选窗 |
+| :---: | :---: |
+| ![Light Candidate](docs/screenshots/candidate_light.png) | ![Dark Candidate](docs/screenshots/candidate_dark.png) |
+
+<p align="center">
+  <img src="docs/screenshots/settings_input.png" alt="FlowIME Settings" width="760" />
+</p>
+
+---
+
+## 核心特性
+
+- **187 万词条 + 140 万 3-gram 语言模型**：基于 `FDICT003` SoA 16-bit 量化与零拷贝 `mmap`（桌面版 136 MB，移动端档位仅 23 MB）；125 题综合准确率基准 **Top-1 96%+**，187 万词库增量按键实测 **P99 延迟 ≈ 2.1 ms**。
+- **全场景智能纠错 + 动态自动造词**：
+  - 全拼支持**漏键补全**（`sogoushurufa→搜狗输入法`、`wexin→微信`、`dianao→电脑`、`jintan→今天`、`pengyu→朋友`）、邻键误触、韵母颠倒（`gn→ng`）、跨音节错位与多敲去重；
+  - 双拼（小鹤 / 自然码 / 微软 / 搜狗）支持双键倒序与邻键容错；
+  - 连续两次输入相同词组自动晋升为个人词典首候选词。
+- **日常高频体验打磨**：
+  - 网址 / 邮箱 / 路径自动半角直出（`https://`、`www.`、`user@gmail.com`）；
+  - `, / .` 翻页、`Ctrl + .` 中英文标点切换、`Ctrl + Shift + F` 简繁一键切换（内置词级歧义转换如 `头发→頭髮`、`输入法→輸入法`）；
+  - `Caps Lock` 原生大写直出、macOS 密码框安全输入（Secure Input）自动绕过、终端/IDE 按 `Esc` 自动切英文；
+  - 声形辅助码（`li;m→李`、`he;s→河`）、句内锁词（`Shift + ←/→`）、以词定字（`[` / `]`）、`v` 模式计算器/财务大写、`u` 模式拆字、`Ctrl + Z` 撤销上屏。
+- **原生双端界面**：
+  - **macOS**：IMKit + AppKit/CALayer 实时毛玻璃候选窗（连续圆角、顶部玻璃高光、SF Symbols 翻页、5×5 多行网格、右键置顶/屏蔽/存为短语）+ SwiftUI 原生设置应用。
+  - **Windows**：TSF COM 输入法 + Windows 11 亚克力毛玻璃 / DWM 圆角候选窗（GDI+ 抗锯齿胶囊 + 明暗自适应）+ 高 DPI 原生设置面板。
+- **隐私优先**：离线本地解码、纯内存可选剪贴板历史、纯本地计数输入统计（不记录具体文本，绝不后台静默联网）、支持 iCloud / 网盘目录 CRDT 多端无冲突同步。
+
+---
+
+## 快捷键速查
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Shift` | 切换中 / 英文模式（支持左右键自定义） |
+| `Ctrl + .` | 切换中文标点 / 英文标点 |
+| `Ctrl + Shift + F` | 切换简体中文 / 繁体中文 |
+| `,` / `.` 或 `-` / `=` | 候选词上下翻页 |
+| `Option + ↓` | 展开 / 收起 5×5 多行选字网格 |
+| `Shift + ← / →` | 句内锁词（锁定局部词段，整句自动重算） |
+| `Option + ← / →` | 拼音内移动光标改字 |
+| `[` / `]` | 以词定字（选当前候选首字 / 尾字） |
+| `Ctrl + Z` | 撤销上屏并恢复候选栏 |
+| `v` 开头 / `u` 开头 | 计算器与财务大写（如 `v12*(3+4)`）/ 拆字查音（如 `uhuohuohuo`） |
+
+---
+
+## 下载安装
+
+直接前往 [Releases 页面](https://github.com/krintcal/FlowIME/releases/latest) 下载：
+
+- **macOS (Apple Silicon)**：`FlowIME-macOS-arm64.pkg`（一键安装并自动注册启用，升级完全保留个人词库）
+- **Windows (x64)**：`FlowIME-Windows-x64-Setup.exe` 或绿色版 `FlowIME-Windows-x64-Portable.zip`
+
+---
+
+## 本地构建与打包
+
+### macOS
 
 ```bash
-# 1. 拉取 30w+ 雾凇拼音大词库 + Fcitx 3-gram ARPA 语言模型
+# 1. 拉取雾凇拼音词库 + 3-gram ARPA 语言模型
 bash scripts/fetch_open_models.sh
 
-# 2. 编译 C++20 核心、压制 FDICT003 桌面/移动端词典、跑全量测试并生成 .app
+# 2. 编译 C++20 核心、压制 FDICT003 词典、运行 11 项核心单测并生成 .app
 bash scripts/build.sh
 
-# 3. 打包标准 macOS 安装包（dist/FlowIME-macOS-arm64.pkg 与 .dmg）
+# 3. 打包标准安装包（dist/FlowIME-macOS-arm64.pkg 与 .dmg）
 bash scripts/package_macos.sh
 ```
 
-打开可视化设置面板与实时演练场：
-
-```bash
-open build/app/FlowIME.app
-```
-
-## Windows 构建与打包（MSVC + CMake + Inno Setup）
+### Windows (MSVC + CMake)
 
 ```powershell
 cmake -B build-win -A x64
 cmake --build build-win --config Release --parallel
-iscc platforms/windows/installer/FlowIME.iss
+bash scripts/fetch_open_models.sh
+python data/generate_base_data.py
+.\build-win\Release\dict_compiler.exe build-full --profile desktop --rime-dir data\external\rime-ice --extra-entries data\base_entries.tsv --extra-english data\base_english.tsv --arpa data\external\lm\lm_sc.arpa --out build-win\data\base.fdict
+.\build-win\Release\test_core.exe build-win\data data\sample_import_tech.txt
 ```
-
-## GitHub Actions 双端自动构建与发布
-
-推送代码到 `main` 或打版本标签（例如 `git tag v0.2.0-beta && git push --tags`）后，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动在 `macos-14` 与 `windows-latest` 上并行编译、跑完所有核心单测，并产出一键安装包：
-- **macOS**：`FlowIME-macOS-arm64.pkg` + `FlowIME-macOS-arm64.dmg` + `mobile.fdict`
-- **Windows**：`FlowIME-Windows-x64-Setup.exe` + `FlowIME-Windows-x64-Portable.zip`

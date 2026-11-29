@@ -95,6 +95,11 @@ public:
     void delete_pack_state(const std::string& pack_id);
     std::vector<PackInfo> load_saved_packs() const;
 
+    // Local privacy-preserving aggregate typing stats (no raw text ever stored)
+    void record_typing_stat(uint64_t chars_delta, bool auto_phrase_created, bool typo_rescued);
+    TypingStats get_typing_stats() const;
+    void reset_typing_stats();
+
     // CRDT Sync primitives
     const std::string& device_id() const { return device_id_; }
     std::vector<CrdtOp> snapshot_all_crdt_ops() const;
@@ -119,6 +124,7 @@ private:
             DeleteAppMode,
             SavePack,
             DeletePack,
+            SaveTypingStats,
         } kind;
         std::string s1;
         std::string s2;
@@ -139,6 +145,7 @@ private:
     std::unordered_set<std::string> blocked_set_;
     std::unordered_map<std::string, std::vector<SnippetItem>> snippets_by_code_;
     std::unordered_map<std::string, bool> app_modes_;
+    TypingStats typing_stats_;
 
     std::mutex queue_mu_;
     std::condition_variable queue_cv_;

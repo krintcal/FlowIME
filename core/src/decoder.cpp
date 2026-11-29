@@ -551,8 +551,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 has_exact_full_cn = true;
                 if (sc > best_exact_cn_score) best_exact_cn_score = sc;
             }
+            bool is_typo = (node.extra_bonus <= -1.5 && node.source != CandidateSource::English && node.source != CandidateSource::Raw);
             top_full.push_back(CandidateItem{
-                node.word, node.word, node.source == CandidateSource::English ? "EN" : "", node.pinyin_key, sc, n, node.source
+                node.word, node.word, node.source == CandidateSource::English ? "EN" : "", node.pinyin_key, sc, n, node.source, is_typo
             });
         }
     }

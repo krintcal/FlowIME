@@ -18,6 +18,21 @@ int64_t now_epoch_sec() {
         .count();
 }
 
+std::string today_ymd_string() {
+    auto now = std::chrono::system_clock::now();
+    std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm tm_val{};
+#ifdef _WIN32
+    localtime_s(&tm_val, &tt);
+#else
+    localtime_r(&tt, &tm_val);
+#endif
+    char buf[16] = {};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+                  tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday);
+    return std::string(buf);
+}
+
 std::string json_esc(std::string_view s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -216,6 +231,27 @@ void UserDatabase::load_caches_from_db() {
             std::string bid = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
             bool cn = sqlite3_column_int(stmt, 1) != 0;
             app_modes_[bid] = cn;
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    typing_stats_ = TypingStats{};
+    typing_stats_.today_date = today_ymd_string();
+    if (sqlite3_prepare_v2(db_, "SELECT v FROM meta WHERE k='typing_stats';", -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char* raw = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+            if (raw) {
+                std::istringstream iss(raw);
+                std::string saved_date;
+                uint64_t tc = 0, tod = 0, cm = 0, ap = 0, tr = 0;
+                if (iss >> tc >> tod >> cm >> ap >> tr >> saved_date) {
+                    typing_stats_.total_chars = tc;
+                    typing_stats_.total_commits = cm;
+                    typing_stats_.auto_phrases = ap;
+                    typing_stats_.typo_rescues = tr;
+                    typing_stats_.today_chars = (saved_date == typing_stats_.today_date) ? tod : 0;
+                }
+            }
         }
         sqlite3_finalize(stmt);
     }
@@ -888,6 +924,58 @@ void UserDatabase::worker_loop() {
     }
 }
 
+void UserDatabase::record_typing_stat(uint64_t chars_delta, bool auto_phrase_created, bool typo_rescued) {
+    if (chars_delta == 0 && !auto_phrase_created && !typo_rescued) return;
+    std::string today = today_ymd_string();
+    std::string serialized;
+    {
+        std::unique_lock lk(cache_mu_);
+        if (typing_stats_.today_date != today) {
+            typing_stats_.today_date = today;
+            typing_stats_.today_chars = 0;
+        }
+        typing_stats_.total_chars += chars_delta;
+        typing_stats_.today_chars += chars_delta;
+        if (chars_delta > 0) typing_stats_.total_commits += 1;
+        if (auto_phrase_created) typing_stats_.auto_phrases += 1;
+        if (typo_rescued) typing_stats_.typo_rescues += 1;
+
+        std::ostringstream oss;
+        oss << typing_stats_.total_chars << " " << typing_stats_.today_chars << " "
+            << typing_stats_.total_commits << " " << typing_stats_.auto_phrases << " "
+            << typing_stats_.typo_rescues << " " << typing_stats_.today_date;
+        serialized = oss.str();
+    }
+    WriteTask t;
+    t.kind = WriteTask::Kind::SaveTypingStats;
+    t.s1 = std::move(serialized);
+    enqueue(std::move(t));
+}
+
+TypingStats UserDatabase::get_typing_stats() const {
+    std::shared_lock lk(cache_mu_);
+    TypingStats out = typing_stats_;
+    std::string today = today_ymd_string();
+    if (out.today_date != today) {
+        out.today_date = today;
+        out.today_chars = 0;
+    }
+    return out;
+}
+
+void UserDatabase::reset_typing_stats() {
+    std::string today = today_ymd_string();
+    {
+        std::unique_lock lk(cache_mu_);
+        typing_stats_ = TypingStats{};
+        typing_stats_.today_date = today;
+    }
+    WriteTask t;
+    t.kind = WriteTask::Kind::SaveTypingStats;
+    t.s1 = "0 0 0 0 0 " + today;
+    enqueue(std::move(t));
+}
+
 void UserDatabase::execute_task(const WriteTask& task) {
     std::lock_guard<std::mutex> db_lk(db_mu_);
     if (!db_) return;
@@ -1025,6 +1113,15 @@ void UserDatabase::execute_task(const WriteTask& task) {
         }
         case WriteTask::Kind::DeletePack: {
             const char* sql = "DELETE FROM packs WHERE pack_id=?;";
+            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+            }
+            break;
+        }
+        case WriteTask::Kind::SaveTypingStats: {
+            const char* sql = "INSERT OR REPLACE INTO meta(k, v) VALUES('typing_stats', ?);";
             if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
                 sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_step(stmt);

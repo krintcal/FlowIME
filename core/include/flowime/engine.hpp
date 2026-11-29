@@ -66,6 +66,8 @@ public:
     void set_app_mode_rule(const std::string& bundle_id, bool chinese_mode);
     void delete_app_mode_rule(const std::string& bundle_id);
     void get_lm_stats(uint64_t& entries, uint64_t& unigrams, uint64_t& bigrams, uint64_t& trigrams, uint64_t& english) const;
+    TypingStats get_typing_stats() const;
+    void reset_typing_stats();
     SyncReport sync_with_directory(const std::string& sync_dir);
     void set_clipboard_history(std::vector<std::string> items);
     void set_reranker(std::shared_ptr<IReranker> reranker);
@@ -127,7 +129,7 @@ private:
     void populate_predictions(const std::string& prev_word);
     EngineResponse build_composing_response(bool consumed = true) const;
     EngineResponse build_prediction_response(bool consumed = true) const;
-    EngineResponse finalize_commit(const std::string& text, const std::string& learn_pinyin, const std::string& learn_word, bool apply_spacing = true);
+    EngineResponse finalize_commit(const std::string& text, const std::string& learn_pinyin, const std::string& learn_word, bool apply_spacing = true, bool typo_rescued = false);
     EngineResponse handle_bracket_select(bool select_first_char);
     EngineResponse handle_undo_commit();
     EngineResponse handle_segment_step(int delta);

@@ -109,6 +109,7 @@ final class SettingsViewModel: ObservableObject {
 
     // Lexicon, Personal Dict, Snippets, App Rules, Sync, Stats
     @Published var stats = FlowEngineStats(entries: 0, unigrams: 0, bigrams: 0, trigrams: 0, english: 0)
+    @Published var typingStats = FlowTypingStats(totalChars: 0, todayChars: 0, totalCommits: 0, autoPhrases: 0, typoRescues: 0, todayDate: "")
     @Published var packs: [FlowPackInfo] = []
     @Published var userWords: [FlowUserWordInfo] = []
     @Published var blockedWords: [FlowBlockedWordInfo] = []
@@ -183,6 +184,7 @@ final class SettingsViewModel: ObservableObject {
         fuzzyFlags = cfg.fuzzy_flags
 
         stats = EngineBridge.shared.getStats()
+        typingStats = EngineBridge.shared.getTypingStats()
         packs = EngineBridge.shared.listPacks()
         userWords = EngineBridge.shared.searchUserWords(query: userWordQuery)
         blockedWords = EngineBridge.shared.listBlockedWords()
@@ -422,6 +424,12 @@ final class SettingsViewModel: ObservableObject {
         showStatus(removed > 0 ? "已清理 \(removed) 条 30 天未用的低频词" : "暂无需要清理的低频词")
     }
 
+    func resetTypingStats() {
+        EngineBridge.shared.resetTypingStats()
+        typingStats = EngineBridge.shared.getTypingStats()
+        showStatus("已重置本地输入统计")
+    }
+
     func checkForUpdates() {
         guard !isCheckingUpdate else { return }
         isCheckingUpdate = true
@@ -434,7 +442,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("FlowIME/0.5.0-beta", forHTTPHeaderField: "User-Agent")
+        req.setValue("FlowIME/0.6.0-beta", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -448,11 +456,11 @@ final class SettingsViewModel: ObservableObject {
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = obj["tag_name"] as? String else {
-                    self.updateStatusText = "当前已是最新本地构建（v0.5.0-beta）"
+                    self.updateStatusText = "当前已是最新本地构建（v0.6.0-beta）"
                     return
                 }
                 let html = obj["html_url"] as? String
-                if tag == "v0.5.0-beta" || tag == "0.5.0-beta" {
+                if tag == "v0.6.0-beta" || tag == "0.6.0-beta" {
                     self.updateStatusText = "当前已是最新版本（\(tag)）"
                 } else {
                     self.updateStatusText = "发现新版本：\(tag)"
@@ -566,7 +574,7 @@ struct SettingsRootView: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
-                        Text("v0.5.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
+                        Text("v0.6.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -723,6 +731,20 @@ struct SettingsRootView: View {
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }
+    }
+
+    private func statTile(_ title: String, value: String, unit: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11)).foregroundColor(accentSwiftUI)
+                Text(title).font(.system(size: 11.5)).foregroundColor(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value).font(.system(size: 18, weight: .semibold, design: .monospaced))
+                Text(unit).font(.system(size: 11)).foregroundColor(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Tab 0: 输入 (Clean Default Landing Page)
@@ -1375,6 +1397,29 @@ struct SettingsRootView: View {
         VStack(alignment: .leading, spacing: 20) {
             Text("高级").font(.title2).fontWeight(.semibold)
 
+            settingsSection(title: "本地输入统计", footer: "仅记录本地计数，不保存具体输入内容，绝不上传。") {
+                HStack(spacing: 12) {
+                    statTile("今日输入", value: "\(vm.typingStats.todayChars)", unit: "字", icon: "sun.max")
+                    Divider().frame(height: 32).opacity(0.5)
+                    statTile("累计输入", value: vm.formatCount(vm.typingStats.totalChars), unit: "字", icon: "character.cursor.ibeam")
+                    Divider().frame(height: 32).opacity(0.5)
+                    statTile("纠错救回", value: "\(vm.typingStats.typoRescues)", unit: "次", icon: "wand.and.stars")
+                    Divider().frame(height: 32).opacity(0.5)
+                    statTile("自动造词", value: "\(vm.typingStats.autoPhrases)", unit: "条", icon: "sparkles")
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+
+                rowDivider()
+
+                HStack {
+                    Text(CoreMLRerankerBridge.shared.statusDescription)
+                        .font(.system(size: 11.5)).foregroundColor(.secondary)
+                    Spacer()
+                    Button("重置统计") { vm.resetTypingStats() }.buttonStyle(.borderless).font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+            }
+
             settingsSection(title: "多端同步", footer: "支持通过 iCloud Drive 或任意网盘目录增量合并词库与短语。") {
                 HStack(spacing: 8) {
                     TextField("同步目录路径", text: $vm.syncDir).textFieldStyle(.roundedBorder)
@@ -1398,7 +1443,7 @@ struct SettingsRootView: View {
             settingsSection(title: "软件更新", footer: "仅在点击按钮时检查版本，不进行任何后台静默联网。") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 v0.5.0-beta").font(.system(size: 13))
+                        Text("当前版本 v0.6.0-beta").font(.system(size: 13))
                         if !vm.updateStatusText.isEmpty {
                             Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }
