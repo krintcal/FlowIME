@@ -287,13 +287,13 @@ final class SettingsViewModel: ObservableObject {
         case .macOSNative:
             theme = .appleBlue; useCustomAccent = false; cornerRadius = 12.0; panelOpacity = 0.94; fontSize = 15.5; showPreeditInPanel = true
         case .wechatFresh:
-            theme = .wechatGreen; useCustomAccent = false; cornerRadius = 13.0; panelOpacity = 0.98; fontSize = 16.0; showPreeditInPanel = true
+            theme = .wechatGreen; useCustomAccent = false; cornerRadius = 14.0; panelOpacity = 0.98; fontSize = 16.0; showPreeditInPanel = true
         case .minimalFlat:
-            theme = .minimalGraphite; useCustomAccent = false; cornerRadius = 6.0; panelOpacity = 1.0; fontSize = 15.0; showPreeditInPanel = true
+            theme = .minimalGraphite; useCustomAccent = false; cornerRadius = 8.0; panelOpacity = 0.99; fontSize = 15.0; showPreeditInPanel = true
         case .warmPaper:
             theme = .amberGold; useCustomAccent = false; cornerRadius = 10.0; panelOpacity = 0.99; fontSize = 15.5; showPreeditInPanel = true
         case .compactGeek:
-            theme = .appleBlue; useCustomAccent = false; cornerRadius = 6.0; panelOpacity = 0.96; fontSize = 14.5; showPreeditInPanel = false
+            theme = .minimalGraphite; useCustomAccent = false; cornerRadius = 6.0; panelOpacity = 0.95; fontSize = 14.5; showPreeditInPanel = false
         }
         pushAppearance()
     }
@@ -1846,19 +1846,19 @@ struct SettingsRootView: View {
     ) -> some View {
         let isDark = darkOverride ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         let st = vm.visualStyle
-        let isSolidPill = (st == .macOSNative || st == .warmPaper)
+        let monoDarkInvert = (st == .minimalFlat && isDark)
         let cardBg: Color = {
             switch st {
             case .macOSNative:
                 return isDark ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(vm.panelOpacity * 0.72) : Color.white.opacity(vm.panelOpacity * 0.68)
             case .wechatFresh:
-                return isDark ? Color(red: 0.11, green: 0.13, blue: 0.12).opacity(0.95) : Color(red: 0.992, green: 1.0, blue: 0.995)
+                return isDark ? Color(red: 0.125, green: 0.132, blue: 0.14).opacity(0.96) : Color(red: 0.996, green: 0.998, blue: 0.996)
             case .minimalFlat:
-                return isDark ? Color(red: 0.09, green: 0.095, blue: 0.105) : Color.white
+                return isDark ? Color(red: 0.08, green: 0.08, blue: 0.085) : Color(white: 0.992)
             case .warmPaper:
-                return isDark ? Color(red: 0.15, green: 0.125, blue: 0.10) : Color(red: 0.957, green: 0.918, blue: 0.835)
+                return isDark ? Color(red: 0.135, green: 0.115, blue: 0.092) : Color(red: 0.969, green: 0.945, blue: 0.890)
             case .compactGeek:
-                return isDark ? Color(red: 0.08, green: 0.09, blue: 0.115) : Color(red: 0.945, green: 0.955, blue: 0.97)
+                return isDark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color(red: 0.965, green: 0.972, blue: 0.982)
             }
         }()
         let textPrimary: Color = (st == .warmPaper)
@@ -1869,26 +1869,26 @@ struct SettingsRootView: View {
             : (isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42))
         let effRadius: CGFloat = {
             switch st {
-            case .compactGeek: return 4
-            case .minimalFlat: return 5
-            case .wechatFresh: return max(vm.cornerRadius, 12)
+            case .compactGeek: return 6
+            case .minimalFlat: return 8
+            case .wechatFresh: return max(vm.cornerRadius, 14)
             default: return vm.cornerRadius
             }
         }()
         let pillRadius: CGFloat = {
             switch st {
-            case .compactGeek: return 3
-            case .minimalFlat: return 0
-            case .wechatFresh: return 7
+            case .compactGeek: return 4
+            case .minimalFlat: return 5
+            case .wechatFresh: return 9
             default: return max(6, effRadius - 4)
             }
         }()
         let borderCol: Color = {
             switch st {
-            case .wechatFresh: return accentSwiftUI.opacity(isDark ? 0.30 : 0.26)
-            case .minimalFlat: return isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
-            case .warmPaper: return isDark ? Color(red: 0.40, green: 0.33, blue: 0.25) : Color(red: 0.82, green: 0.75, blue: 0.64)
-            case .compactGeek: return isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
+            case .wechatFresh: return isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)
+            case .minimalFlat: return isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.14)
+            case .warmPaper: return isDark ? Color(red: 0.36, green: 0.30, blue: 0.23) : Color(red: 0.84, green: 0.78, blue: 0.68)
+            case .compactGeek: return isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.10)
             case .macOSNative: return isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)
             }
         }()
@@ -1914,15 +1914,17 @@ struct SettingsRootView: View {
                 HStack(spacing: st == .compactGeek ? 3 : 5) {
                     ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         let sel = (idx == highlighted)
-                        let selNumCol: Color = sel ? (isSolidPill ? .white.opacity(0.85) : accentSwiftUI.opacity(0.85)) : textSecondary
-                        let selTxtCol: Color = sel ? (isSolidPill ? .white : (st == .minimalFlat ? textPrimary : accentSwiftUI)) : textPrimary
+                        let selNumCol: Color = sel ? (monoDarkInvert ? .black.opacity(0.65) : .white.opacity(0.85)) : textSecondary
+                        let selTxtCol: Color = sel ? (monoDarkInvert ? .black : .white) : textPrimary
                         let selBg: Color = {
                             guard sel else { return .clear }
                             switch st {
-                            case .macOSNative, .warmPaper: return accentSwiftUI
-                            case .wechatFresh: return accentSwiftUI.opacity(isDark ? 0.22 : 0.13)
-                            case .minimalFlat: return .clear
-                            case .compactGeek: return accentSwiftUI.opacity(isDark ? 0.14 : 0.09)
+                            case .minimalFlat:
+                                return isDark ? Color(white: 0.95) : Color(red: 0.11, green: 0.11, blue: 0.12)
+                            case .warmPaper:
+                                return vm.useCustomAccent ? accentSwiftUI : Color(red: 0.72, green: 0.42, blue: 0.17)
+                            case .macOSNative, .wechatFresh, .compactGeek:
+                                return accentSwiftUI
                             }
                         }()
                         Button { onSelect(idx) } label: {
@@ -1932,30 +1934,13 @@ struct SettingsRootView: View {
                                     Text(numStr).font(.system(size: vm.fontSize - 3.0, weight: .regular, design: .monospaced))
                                         .foregroundColor(selNumCol)
                                 }
-                                Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .semibold : .regular))
+                                Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(selTxtCol)
                             }
-                            .padding(.horizontal, st == .compactGeek ? 7 : 9)
-                            .padding(.vertical, st == .compactGeek ? 4 : 5.5)
+                            .padding(.horizontal, st == .compactGeek ? 7 : (st == .wechatFresh ? 10.5 : 9))
+                            .padding(.vertical, st == .compactGeek ? 4 : (st == .wechatFresh ? 6 : 5.5))
                             .background(selBg)
                             .clipShape(RoundedRectangle(cornerRadius: pillRadius, style: .continuous))
-                            .overlay(alignment: .leading) {
-                                if sel && st == .wechatFresh {
-                                    RoundedRectangle(cornerRadius: 1.5).fill(accentSwiftUI)
-                                        .frame(width: 3).padding(.vertical, 4).padding(.leading, 1.5)
-                                }
-                            }
-                            .overlay(alignment: .bottom) {
-                                if sel && st == .minimalFlat {
-                                    Rectangle().fill(accentSwiftUI).frame(height: 2.5).padding(.horizontal, 5)
-                                }
-                            }
-                            .overlay {
-                                if sel && st == .compactGeek {
-                                    RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
-                                        .stroke(accentSwiftUI, lineWidth: 1.5)
-                                }
-                            }
                         }.buttonStyle(.plain)
                     }
                     if hasPrev || hasNext {
@@ -1997,20 +1982,16 @@ struct SettingsRootView: View {
                 }.frame(minWidth: 192)
             }
         }
-        .padding(.horizontal, st == .compactGeek ? 7 : 10).padding(.vertical, st == .compactGeek ? 6 : 8)
+        .padding(.horizontal, st == .compactGeek ? 7 : (st == .wechatFresh ? 11 : 10))
+        .padding(.vertical, st == .compactGeek ? 6 : (st == .wechatFresh ? 9 : 8))
         .background(.ultraThinMaterial)
         .background(cardBg)
-        .overlay(alignment: .top) {
-            if st == .compactGeek {
-                Rectangle().fill(accentSwiftUI.opacity(0.85)).frame(height: 2)
-            }
-        }
         .clipShape(RoundedRectangle(cornerRadius: effRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: effRadius, style: .continuous)
-                .stroke(borderCol, lineWidth: (st == .minimalFlat || st == .warmPaper || st == .compactGeek) ? 1.0 : 0.7)
+                .stroke(borderCol, lineWidth: (st == .minimalFlat || st == .warmPaper) ? 0.9 : 0.6)
         )
-        .shadow(color: st == .minimalFlat ? .clear : Color.black.opacity(isDark ? 0.36 : (st == .warmPaper ? 0.08 : 0.13)), radius: st == .warmPaper ? 8 : 14, x: 0, y: st == .warmPaper ? 3 : 6)
+        .shadow(color: Color.black.opacity(isDark ? 0.36 : (st == .minimalFlat ? 0.08 : 0.13)), radius: st == .minimalFlat ? 8 : 14, x: 0, y: st == .minimalFlat ? 3 : 6)
     }
 
     private func pickAndImport(asPack: Bool) {

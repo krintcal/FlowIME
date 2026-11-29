@@ -66,7 +66,7 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
         switch self {
         case .macOSNative: return "原生毛玻璃"
         case .wechatFresh: return "微信清雅"
-        case .minimalFlat: return "极简扁平"
+        case .minimalFlat: return "极简墨白"
         case .warmPaper: return "纸感护眼"
         case .compactGeek: return "紧凑极客"
         }
@@ -75,10 +75,10 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .macOSNative: return "通透毛玻璃 · 实心胶囊"
-        case .wechatFresh: return "淡绿微底 · 左竖条清雅"
-        case .minimalFlat: return "零阴影纯平 · 底部下划线"
-        case .warmPaper: return "复古暖纸底 · 暖墨护眼"
-        case .compactGeek: return "高密度极客 · 描边框线"
+        case .wechatFresh: return "温润瓷白 · 舒展绿胶囊"
+        case .minimalFlat: return "高对比黑白 · 哑光反相"
+        case .warmPaper: return "宣纸米白 · 暖棕护眼"
+        case .compactGeek: return "高密度单行 · 利落小圆角"
         }
     }
 }
@@ -417,22 +417,21 @@ final class CandidateCanvasView: NSView {
         let style = settings.visualStyle
         let cr: CGFloat = {
             switch style {
-            case .compactGeek: return 4
-            case .minimalFlat: return 5
-            case .wechatFresh: return max(settings.cornerRadius, 12)
+            case .compactGeek: return 6
+            case .minimalFlat: return 8
+            case .wechatFresh: return max(settings.cornerRadius, 14)
             default: return settings.cornerRadius
             }
         }()
         let pillCr: CGFloat = {
             switch style {
-            case .compactGeek: return 3
-            case .minimalFlat: return 0
-            case .wechatFresh: return 7
+            case .compactGeek: return 4
+            case .minimalFlat: return 5
+            case .wechatFresh: return 9
             default: return max(6, cr - 4)
             }
         }()
         let dark = isDark
-        let accent = settings.effectiveAccentColor
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -448,30 +447,28 @@ final class CandidateCanvasView: NSView {
             rimLayer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.18) : NSColor.white.withAlphaComponent(0.78)).cgColor
         case .wechatFresh:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.11, green: 0.13, blue: 0.12, alpha: 0.94)
-                : NSColor(red: 0.992, green: 1.0, blue: 0.995, alpha: 0.97)
+                ? NSColor(red: 0.125, green: 0.132, blue: 0.14, alpha: 0.96)
+                : NSColor(red: 0.996, green: 0.998, blue: 0.996, alpha: 0.98)
             ).cgColor
             rimLayer.isHidden = true
         case .minimalFlat:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.09, green: 0.095, blue: 0.105, alpha: 1.0)
-                : NSColor(white: 1.0, alpha: 1.0)
+                ? NSColor(red: 0.08, green: 0.08, blue: 0.085, alpha: 0.99)
+                : NSColor(white: 0.992, alpha: 0.99)
             ).cgColor
             rimLayer.isHidden = true
         case .warmPaper:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.15, green: 0.125, blue: 0.10, alpha: 0.98)
-                : NSColor(red: 0.957, green: 0.918, blue: 0.835, alpha: 0.99)
+                ? NSColor(red: 0.135, green: 0.115, blue: 0.092, alpha: 0.98)
+                : NSColor(red: 0.969, green: 0.945, blue: 0.890, alpha: 0.99)
             ).cgColor
             rimLayer.isHidden = true
         case .compactGeek:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.08, green: 0.09, blue: 0.115, alpha: 0.96)
-                : NSColor(red: 0.945, green: 0.955, blue: 0.97, alpha: 0.97)
+                ? NSColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.94)
+                : NSColor(red: 0.965, green: 0.972, blue: 0.982, alpha: 0.95)
             ).cgColor
-            rimLayer.isHidden = false
-            rimLayer.frame = NSRect(x: 0, y: 0, width: boundsRect.width, height: 2.0)
-            rimLayer.backgroundColor = accent.withAlphaComponent(0.85).cgColor
+            rimLayer.isHidden = true
         }
         highlightLayer.cornerRadius = pillCr
         hoverLayer.cornerRadius = max(3, pillCr)
@@ -633,33 +630,28 @@ final class CandidateCanvasView: NSView {
             highlightLayer.opacity = 0
             return
         }
-        let rawTarget = itemRects[resp.highlightedIndex]
+        let targetFrame = itemRects[resp.highlightedIndex]
         let settings = AppearanceSettings.shared
         let accent = settings.effectiveAccentColor
         let style = settings.visualStyle
         let dark = isDark
 
-        var targetFrame = rawTarget
+        highlightLayer.borderWidth = 0
+        highlightLayer.borderColor = nil
         switch style {
-        case .macOSNative, .warmPaper:
-            highlightLayer.backgroundColor = accent.cgColor
-            highlightLayer.borderWidth = 0
-            highlightLayer.borderColor = nil
-        case .wechatFresh:
-            highlightLayer.backgroundColor = accent.withAlphaComponent(dark ? 0.22 : 0.13).cgColor
-            highlightLayer.borderWidth = 0
-            highlightLayer.borderColor = nil
         case .minimalFlat:
-            // Pure bottom underline bar — zero background fill!
-            targetFrame = NSRect(x: rawTarget.minX + 6, y: rawTarget.maxY - 2.5, width: max(12, rawTarget.width - 12), height: 2.5)
+            // High-contrast monochrome inverted pill (ink black in light mode, pure white in dark mode)
+            highlightLayer.backgroundColor = (dark
+                ? NSColor(white: 0.95, alpha: 1.0)
+                : NSColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+            ).cgColor
+        case .warmPaper:
+            highlightLayer.backgroundColor = (settings.useCustomAccent
+                ? accent
+                : NSColor(red: 0.72, green: 0.42, blue: 0.17, alpha: 1.0)
+            ).cgColor
+        case .macOSNative, .wechatFresh, .compactGeek:
             highlightLayer.backgroundColor = accent.cgColor
-            highlightLayer.borderWidth = 0
-            highlightLayer.borderColor = nil
-        case .compactGeek:
-            // Translucent outline box with crisp accent border
-            highlightLayer.backgroundColor = accent.withAlphaComponent(dark ? 0.14 : 0.09).cgColor
-            highlightLayer.borderWidth = 1.5
-            highlightLayer.borderColor = accent.cgColor
         }
 
         if !animated || highlightLayer.opacity == 0 {
@@ -762,23 +754,16 @@ final class CandidateCanvasView: NSView {
         for (idx, item) in resp.candidates.enumerated() where idx < itemRects.count {
             let rect = itemRects[idx]
             let isSelected = (idx == resp.highlightedIndex)
-            let isSolidPill = (style == .macOSNative || style == .warmPaper)
-
-            // WeChat Fresh: crisp 3pt vertical accent indicator on the left edge of selected candidate
-            if isSelected && style == .wechatFresh {
-                accent.setFill()
-                let bar = NSBezierPath(roundedRect: NSRect(x: rect.minX + 1.5, y: rect.minY + 5, width: 3.0, height: max(8, rect.height - 10)), xRadius: 1.5, yRadius: 1.5)
-                bar.fill()
-            }
+            let monoDarkInvert = (style == .minimalFlat && dark)
 
             let numColor: NSColor = isSelected
-                ? (isSolidPill ? NSColor.white.withAlphaComponent(0.85) : accent.withAlphaComponent(0.85))
+                ? (monoDarkInvert ? NSColor.black.withAlphaComponent(0.65) : NSColor.white.withAlphaComponent(0.85))
                 : secondaryText
             let textColor: NSColor = isSelected
-                ? (isSolidPill ? NSColor.white : (style == .minimalFlat ? primaryText : accent))
+                ? (monoDarkInvert ? NSColor.black : NSColor.white)
                 : primaryText
             let commentColor: NSColor = isSelected
-                ? (isSolidPill ? NSColor.white.withAlphaComponent(0.80) : accent.withAlphaComponent(0.75))
+                ? (monoDarkInvert ? NSColor.black.withAlphaComponent(0.60) : NSColor.white.withAlphaComponent(0.80))
                 : secondaryText
 
             let compactPad: CGFloat = (settings.visualStyle == .compactGeek) ? 6.5 : 9.0
@@ -1029,17 +1014,16 @@ final class CandidatePanel: NSPanel {
     func show(response: FlowResponse, caretRect: NSRect) {
         let dark = AppearanceSettings.shared.resolvedIsDark
         let style = AppearanceSettings.shared.visualStyle
-        let accent = AppearanceSettings.shared.effectiveAccentColor
         let cr: CGFloat = {
             switch style {
-            case .compactGeek: return 4
-            case .minimalFlat: return 5
-            case .wechatFresh: return max(AppearanceSettings.shared.cornerRadius, 12)
+            case .compactGeek: return 6
+            case .minimalFlat: return 8
+            case .wechatFresh: return max(AppearanceSettings.shared.cornerRadius, 14)
             default: return AppearanceSettings.shared.cornerRadius
             }
         }()
 
-        hasShadow = (style != .minimalFlat)
+        hasShadow = true
         effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         effectView.material = dark ? .hudWindow : .popover
         effectView.state = (style == .minimalFlat || style == .warmPaper) ? .inactive : .active
@@ -1048,17 +1032,17 @@ final class CandidatePanel: NSPanel {
             effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cr)
             lastMaskCornerRadius = cr
         }
-        effectView.layer?.borderWidth = (style == .minimalFlat || style == .warmPaper || style == .compactGeek) ? 1.0 : 0.7
+        effectView.layer?.borderWidth = (style == .minimalFlat || style == .warmPaper) ? 0.9 : 0.6
         let borderColor: NSColor = {
             switch style {
             case .wechatFresh:
-                return accent.withAlphaComponent(dark ? 0.30 : 0.26)
+                return dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.07)
             case .minimalFlat:
-                return dark ? NSColor.white.withAlphaComponent(0.24) : NSColor.black.withAlphaComponent(0.18)
+                return dark ? NSColor.white.withAlphaComponent(0.20) : NSColor.black.withAlphaComponent(0.14)
             case .warmPaper:
-                return dark ? NSColor(red: 0.40, green: 0.33, blue: 0.25, alpha: 1.0) : NSColor(red: 0.82, green: 0.75, blue: 0.64, alpha: 1.0)
+                return dark ? NSColor(red: 0.36, green: 0.30, blue: 0.23, alpha: 1.0) : NSColor(red: 0.84, green: 0.78, blue: 0.68, alpha: 1.0)
             case .compactGeek:
-                return dark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.14)
+                return dark ? NSColor.white.withAlphaComponent(0.15) : NSColor.black.withAlphaComponent(0.10)
             case .macOSNative:
                 return dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.08)
             }
