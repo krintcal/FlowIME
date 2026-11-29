@@ -47,7 +47,7 @@
         <string>Hans</string>
     </array>
     <key>tsInputMethodIconFileKey</key>
-    <string>menu_icon.pdf</string>
+    <string>AppIcon.icns</string>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
@@ -58,8 +58,10 @@
                 <string>com.flowime.inputmethod.FlowIME.zhHans</string>
                 <key>TISIntendedLanguage</key>
                 <string>zh-Hans</string>
+                <key>TISIconIsTemplate</key>
+                <true/>
                 <key>tsInputModeAlternateMenuIconFileKey</key>
-                <string>menu_icon.pdf</string>
+                <string>menu_icon.tiff</string>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
@@ -69,9 +71,9 @@
                 <key>tsInputModeKeyEquivalentModifiersKey</key>
                 <integer>4608</integer>
                 <key>tsInputModeMenuIconFileKey</key>
-                <string>menu_icon.pdf</string>
+                <string>menu_icon.tiff</string>
                 <key>tsInputModePaletteIconFileKey</key>
-                <string>menu_icon.pdf</string>
+                <string>menu_icon.tiff</string>
                 <key>tsInputModePrimaryInScriptKey</key>
                 <true/>
                 <key>tsInputModeScriptKey</key>

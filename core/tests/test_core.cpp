@@ -611,7 +611,28 @@ int main(int argc, char** argv) {
             auto r_ppv = type_string(engine, "zhengyatongyang");
             assert(r_ppv.candidates.has_value() && r_ppv.candidates->items[0].text == "正压通氧");
             engine.reset();
+
+            // Regression: 2-syllable full pinyin must NEVER be hijacked by 4-6 char initial-letter pack phrases
+            auto r_hx = type_string(engine, "huxi");
+            assert(r_hx.candidates.has_value() && r_hx.candidates->items[0].text == "呼吸");
+            engine.reset();
+            auto r_pm = type_string(engine, "paomo");
+            assert(r_pm.candidates.has_value() && r_pm.candidates->items[0].text == "泡沫");
+            engine.reset();
+            auto r_fs = type_string(engine, "fashao");
+            assert(r_fs.candidates.has_value() && r_fs.candidates->items[0].text == "发烧");
+            engine.reset();
+            auto r_nh = type_string(engine, "nihao");
+            assert(r_nh.candidates.has_value() && r_nh.candidates->items[0].text == "你好");
+            engine.reset();
         }
+
+        // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
+        auto r_one = type_string(engine, "a");
+        assert(r_one.composing);
+        auto r_bs = engine.handle_key(KeyEvent{KeyCode::Backspace, 0, ""});
+        assert(r_bs.consumed && !r_bs.composing);
+        engine.reset();
 
         std::cout << "[PASS] Test 11: v0.7.0 Context-Compound, Long-Sentence N-best, Medical Packs & Greek Alphabet\n";
     }

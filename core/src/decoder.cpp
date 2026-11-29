@@ -227,6 +227,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     dict_buf.reserve(48);
     user_buf.reserve(16);
 
+    const bool input_is_pure_pinyin = (n >= 2) && can_segment_as_pure_pinyin(dag, 0, n);
+
     auto add_nodes_for_span = [&](const SpanKey& sk) {
         dict_buf.clear();
         user_buf.clear();
@@ -279,12 +281,17 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             double extra = -sk.penalty;
             auto ubit = user_boost_map.find(de.word);
             if (ubit != user_boost_map.end()) extra += ubit->second;
-            if (de.source == CandidateSource::UserPack) {
-                // Tiered specialty-pack domain boost (only active when user explicitly enables a pack):
+            if (de.source == CandidateSource::UserPack && !sk.is_initials) {
+                // Tiered specialty-pack domain boost ONLY on exact full-pinyin matches (NEVER let abbrev hijack 2-syllable full pinyin!):
                 // 2-char: +1.25 | 3-char: +2.05 | 4+ char specialty phrase: +2.85
                 if (de.word.size() >= 12) extra += 2.85;
                 else if (de.word.size() >= 9) extra += 2.05;
                 else extra += 1.25;
+            }
+            if (sk.is_initials && input_is_pure_pinyin && sk.parts.size() >= 3) {
+                // When input cleanly segments as valid full pinyin (e.g. huxi, paomo, fashao, beijing),
+                // heavily penalize 3-6 char initial-letter abbreviation matches so 2-syllable words never jump to 4-5 char phrases!
+                extra -= 2.8;
             }
             if (sk.start == 0 && init_ctx != "<s>") {
                 bool from_pack = false;

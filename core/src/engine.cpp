@@ -971,14 +971,28 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
                 if (raw_caret_pos_ > 0 && raw_caret_pos_ <= raw_buffer_.size()) {
                     raw_buffer_.erase(raw_caret_pos_ - 1, 1);
                     --raw_caret_pos_;
-                    if (raw_buffer_.empty() && committed_prefix_text_.empty()) return reset();
+                    if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
+                        clear_session();
+                        EngineResponse r;
+                        r.consumed = true;
+                        r.composing = false;
+                        r.chinese_mode = config_.chinese_mode;
+                        return r;
+                    }
                     recompute_candidates();
                     return build_composing_response(true);
                 } else if (!committed_prefix_text_.empty()) {
                     committed_prefix_text_.clear();
                     committed_prefix_pinyin_.clear();
                     last_segment_word_.clear();
-                    if (raw_buffer_.empty()) return reset();
+                    if (raw_buffer_.empty()) {
+                        clear_session();
+                        EngineResponse r;
+                        r.consumed = true;
+                        r.composing = false;
+                        r.chinese_mode = config_.chinese_mode;
+                        return r;
+                    }
                     recompute_candidates();
                     return build_composing_response(true);
                 }
@@ -987,7 +1001,14 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
             case KeyCode::Delete:
                 if (raw_caret_pos_ < raw_buffer_.size()) {
                     raw_buffer_.erase(raw_caret_pos_, 1);
-                    if (raw_buffer_.empty() && committed_prefix_text_.empty()) return reset();
+                    if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
+                        clear_session();
+                        EngineResponse r;
+                        r.consumed = true;
+                        r.composing = false;
+                        r.chinese_mode = config_.chinese_mode;
+                        return r;
+                    }
                     recompute_candidates();
                     return build_composing_response(true);
                 }

@@ -7,6 +7,7 @@ import InputMethodKit
 final class FlowInputController: IMKInputController {
     private var shiftDownSolo = false
     private var shiftDownKeyCode: UInt16 = 0
+    private var hasActiveMarkedText = false
     private var currentClient: (any IMKTextInput)?
     private var lastValidCaretRect: NSRect = NSRect(x: 400, y: 400, width: 2, height: 18)
 
@@ -400,13 +401,15 @@ final class FlowInputController: IMKInputController {
                 selectionRange: NSRange(location: preedit.utf16.count, length: 0),
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
+            hasActiveMarkedText = true
             CandidatePanel.shared.show(response: resp, caretRect: resolveCaretRect(for: client))
         } else if resp.predictionMode && !resp.candidates.isEmpty {
+            hasActiveMarkedText = false
             // Post-commit Next-Word Prediction: show floating candidates WITHOUT underlined markedText
             CandidatePanel.shared.show(response: resp, caretRect: resolveCaretRect(for: client))
         } else {
-            let bundleId = client?.bundleIdentifier() ?? ""
-            if resp.consumed && resp.commitText == nil && !isElectronOrWebClient(bundleId) {
+            if hasActiveMarkedText && resp.commitText == nil {
+                // Unconditionally clear active markedText (fixes first-char stuck on Backspace across Chrome/Electron/WPS/Notes!)
                 client?.setMarkedText(
                     "",
                     selectionRange: NSRange(location: 0, length: 0),
@@ -422,6 +425,7 @@ final class FlowInputController: IMKInputController {
                     )
                 }
             }
+            hasActiveMarkedText = false
             CandidatePanel.shared.hidePanel()
         }
 
