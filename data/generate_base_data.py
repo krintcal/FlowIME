@@ -562,6 +562,7 @@ PHRASES = [
     ("闭塞", "bi sai", -4.2), ("充塞", "chong sai", -4.5), ("淤塞", "yu sai", -4.5),
     ("血栓", "xie shuan", -4.2), ("栓子", "shuan zi", -4.2),
     ("抗凝", "kang ning", -4.2), ("抗凝治疗", "kang ning zhi liao", -4.2),
+    ("高凝状态", "gao ning zhuang tai", -4.2), ("利伐沙班", "li fa sha ban", -4.2),
     ("溶栓", "rong shuan", -4.2), ("溶栓治疗", "rong shuan zhi liao", -4.2),
 ]
 

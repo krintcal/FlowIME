@@ -107,7 +107,6 @@ COMMON_SWIFT_FLAGS=(
     -Xlinker -lc++
     -Xlinker -lsqlite3
     -framework AppKit
-    -framework SwiftUI
     -framework QuartzCore
     -framework Carbon
     -framework CoreML
@@ -115,16 +114,15 @@ COMMON_SWIFT_FLAGS=(
     -framework UniformTypeIdentifiers
 )
 
+# Resident IMKit process: lean AppKit/CALayer + C++20 core only (NO SwiftUI Settings bloat!)
 swiftc \
     "${COMMON_SWIFT_FLAGS[@]}" \
     -framework InputMethodKit \
     "$ROOT_DIR/platforms/macos/Sources/EngineBridge.swift" \
-    "$ROOT_DIR/platforms/macos/Sources/InputSourceRegistrar.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ClipboardManager.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CoreMLReranker.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CandidatePanel.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ModeIndicatorWindow.swift" \
-    "$ROOT_DIR/platforms/macos/Sources/SettingsWindow.swift" \
     "$ROOT_DIR/platforms/macos/Sources/FlowInputController.swift" \
     "$ROOT_DIR/platforms/macos/Sources/main.swift" \
     -o "$APP_BUNDLE/Contents/MacOS/FlowIME"
@@ -148,6 +146,7 @@ mkdir -p "$SETTINGS_BUNDLE/Contents/MacOS" "$SETTINGS_BUNDLE/Contents/Resources"
 
 swiftc \
     "${COMMON_SWIFT_FLAGS[@]}" \
+    -framework SwiftUI \
     "$ROOT_DIR/platforms/macos/Sources/EngineBridge.swift" \
     "$ROOT_DIR/platforms/macos/Sources/InputSourceRegistrar.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ClipboardManager.swift" \
@@ -165,7 +164,7 @@ codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"
 echo ""
-echo "✅ FlowIME v0.6.0-beta Build succeeded!"
+echo "✅ FlowIME v0.7.0-beta Build succeeded!"
 echo "   Input Method:   $APP_BUNDLE"
 echo "   Companion App:  $SETTINGS_BUNDLE"
 echo "   Desktop Dict:   $BASE_FDICT"

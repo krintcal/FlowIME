@@ -92,6 +92,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var showDoublePinyinMap: Bool = false
 
     // Appearance
+    @Published var visualStyle: FlowVisualStyle = AppearanceSettings.shared.visualStyle
+    @Published var numberStyle: FlowNumberStyle = AppearanceSettings.shared.numberStyle
     @Published var theme: FlowThemeStyle = AppearanceSettings.shared.theme
     @Published var appearanceMode: FlowAppearanceMode = AppearanceSettings.shared.appearanceMode
     @Published var useCustomAccent: Bool = AppearanceSettings.shared.useCustomAccent
@@ -235,6 +237,8 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func pushAppearance() {
+        AppearanceSettings.shared.visualStyle = visualStyle
+        AppearanceSettings.shared.numberStyle = numberStyle
         AppearanceSettings.shared.theme = theme
         AppearanceSettings.shared.appearanceMode = appearanceMode
         AppearanceSettings.shared.useCustomAccent = useCustomAccent
@@ -246,6 +250,66 @@ final class SettingsViewModel: ObservableObject {
         AppearanceSettings.shared.cornerRadius = CGFloat(cornerRadius)
         AppearanceSettings.shared.panelOpacity = CGFloat(panelOpacity)
         AppearanceSettings.shared.showPreeditInPanel = showPreeditInPanel
+    }
+
+    func applyVisualPreset(_ style: FlowVisualStyle) {
+        visualStyle = style
+        switch style {
+        case .macOSNative:
+            cornerRadius = 11.0; panelOpacity = 0.96; fontSize = 15.5; showPreeditInPanel = true
+        case .wechatFresh:
+            theme = .wechatGreen; useCustomAccent = false; cornerRadius = 13.0; panelOpacity = 0.98; fontSize = 16.0; showPreeditInPanel = true
+        case .minimalFlat:
+            cornerRadius = 8.0; panelOpacity = 1.0; fontSize = 15.0; showPreeditInPanel = true
+        case .warmPaper:
+            theme = .amberGold; useCustomAccent = false; cornerRadius = 10.0; panelOpacity = 0.98; fontSize = 15.5; showPreeditInPanel = true
+        case .compactGeek:
+            theme = .minimalGraphite; useCustomAccent = false; cornerRadius = 6.0; panelOpacity = 0.95; fontSize = 14.5; showPreeditInPanel = false
+        }
+        pushAppearance()
+    }
+
+    func exportSkinFile() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "flowime_skin.json"
+        panel.allowedContentTypes = [.json]
+        panel.title = "导出皮肤配置 (.json)"
+        if panel.runModal() == .OK, let url = panel.url {
+            let json = AppearanceSettings.shared.exportSkinJSON()
+            do {
+                try json.write(to: url, atomically: true, encoding: .utf8)
+                showStatus("已导出皮肤至 \(url.lastPathComponent)")
+            } catch {
+                showStatus("导出皮肤失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func importSkinFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.json]
+        panel.title = "导入皮肤配置 (.json)"
+        if panel.runModal() == .OK, let url = panel.url,
+           let json = try? String(contentsOf: url, encoding: .utf8),
+           AppearanceSettings.shared.importSkinJSON(json) {
+            visualStyle = AppearanceSettings.shared.visualStyle
+            numberStyle = AppearanceSettings.shared.numberStyle
+            theme = AppearanceSettings.shared.theme
+            appearanceMode = AppearanceSettings.shared.appearanceMode
+            useCustomAccent = AppearanceSettings.shared.useCustomAccent
+            let (r, g, b) = AppearanceSettings.shared.customAccentRGB
+            customColor = Color(red: r, green: g, blue: b)
+            layout = AppearanceSettings.shared.layout
+            fontSize = Double(AppearanceSettings.shared.fontSize)
+            cornerRadius = Double(AppearanceSettings.shared.cornerRadius)
+            panelOpacity = Double(AppearanceSettings.shared.panelOpacity)
+            showPreeditInPanel = AppearanceSettings.shared.showPreeditInPanel
+            showStatus("已应用皮肤「\(url.deletingPathExtension().lastPathComponent)」")
+        } else if panel.url != nil {
+            showStatus("皮肤 JSON 格式无效", isError: true)
+        }
     }
 
     func isFuzzyEnabled(_ bit: UInt32) -> Bool { (fuzzyFlags & bit) != 0 }
@@ -442,7 +506,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("FlowIME/0.6.0-beta", forHTTPHeaderField: "User-Agent")
+        req.setValue("FlowIME/0.7.0-beta", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -456,11 +520,11 @@ final class SettingsViewModel: ObservableObject {
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = obj["tag_name"] as? String else {
-                    self.updateStatusText = "当前已是最新本地构建（v0.6.0-beta）"
+                    self.updateStatusText = "当前已是最新本地构建（v0.7.0-beta）"
                     return
                 }
                 let html = obj["html_url"] as? String
-                if tag == "v0.6.0-beta" || tag == "0.6.0-beta" {
+                if tag == "v0.7.0-beta" || tag == "0.7.0-beta" {
                     self.updateStatusText = "当前已是最新版本（\(tag)）"
                 } else {
                     self.updateStatusText = "发现新版本：\(tag)"
@@ -574,7 +638,7 @@ struct SettingsRootView: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
-                        Text("v0.6.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
+                        Text("v0.7.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -972,6 +1036,38 @@ struct SettingsRootView: View {
                 .padding(10)
             }
 
+            settingsSection(title: "视觉风格") {
+                HStack(spacing: 8) {
+                    ForEach(FlowVisualStyle.allCases) { st in
+                        let active = (vm.visualStyle == st)
+                        Button {
+                            vm.applyVisualPreset(st)
+                        } label: {
+                            VStack(spacing: 3) {
+                                Text(st.title)
+                                    .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                                    .foregroundColor(active ? .white : .primary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(active ? accentSwiftUI : Color.primary.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+
+                rowDivider()
+
+                HStack {
+                    Text(vm.visualStyle.subtitle).font(.system(size: 11.5)).foregroundColor(.secondary)
+                    Spacer()
+                    Button("导入皮肤...") { vm.importSkinFile() }.buttonStyle(.bordered).controlSize(.small)
+                    Button("导出 JSON") { vm.exportSkinFile() }.buttonStyle(.bordered).controlSize(.small)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9)
+            }
+
             settingsSection(title: "主题色") {
                 HStack(spacing: 12) {
                     ForEach(FlowThemeStyle.allCases) { style in
@@ -1074,6 +1170,19 @@ struct SettingsRootView: View {
                     Text("\(Int(vm.panelOpacity * 100))%").font(.system(size: 12, design: .monospaced)).foregroundColor(.secondary).frame(width: 38, alignment: .trailing)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
+
+                rowDivider()
+
+                HStack {
+                    Text("序号样式").font(.system(size: 13))
+                    Spacer()
+                    Picker("", selection: $vm.numberStyle) {
+                        ForEach(FlowNumberStyle.allCases) { ns in Text(ns.title).tag(ns) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                    .onChange(of: vm.numberStyle) { vm.pushAppearance() }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
 
                 rowDivider()
 
@@ -1443,7 +1552,7 @@ struct SettingsRootView: View {
             settingsSection(title: "软件更新", footer: "仅在点击按钮时检查版本，不进行任何后台静默联网。") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 v0.6.0-beta").font(.system(size: 13))
+                        Text("当前版本 v0.7.0-beta").font(.system(size: 13))
                         if !vm.updateStatusText.isEmpty {
                             Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }
@@ -1520,10 +1629,25 @@ struct SettingsRootView: View {
         onExpand: @escaping () -> Void
     ) -> some View {
         let isDark = darkOverride ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-        let cardBg = isDark ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(vm.panelOpacity * 0.88) : Color.white.opacity(vm.panelOpacity * 0.86)
+        let st = vm.visualStyle
+        let cardBg: Color = {
+            switch st {
+            case .macOSNative:
+                return isDark ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(vm.panelOpacity * 0.88) : Color.white.opacity(vm.panelOpacity * 0.86)
+            case .wechatFresh:
+                return isDark ? Color(red: 0.12, green: 0.13, blue: 0.15).opacity(0.95) : Color.white.opacity(0.96)
+            case .minimalFlat:
+                return isDark ? Color(red: 0.11, green: 0.11, blue: 0.12) : Color(white: 0.995)
+            case .warmPaper:
+                return isDark ? Color(red: 0.14, green: 0.125, blue: 0.11) : Color(red: 0.98, green: 0.965, blue: 0.933)
+            case .compactGeek:
+                return isDark ? Color(red: 0.09, green: 0.10, blue: 0.12).opacity(0.95) : Color(red: 0.97, green: 0.975, blue: 0.985)
+            }
+        }()
         let textPrimary = isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.88)
         let textSecondary = isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42)
-        let pillRadius = max(6, vm.cornerRadius - 4)
+        let effRadius = (st == .compactGeek) ? min(vm.cornerRadius, 6) : vm.cornerRadius
+        let pillRadius = (st == .compactGeek) ? 4 : max(6, effRadius - 4)
 
         return VStack(alignment: .leading, spacing: 6) {
             if vm.showPreeditInPanel && (!preedit.isEmpty || auxHint != nil) {
@@ -1548,8 +1672,11 @@ struct SettingsRootView: View {
                         let sel = (idx == highlighted)
                         Button { onSelect(idx) } label: {
                             HStack(spacing: 5) {
-                                Text("\(idx + 1)").font(.system(size: vm.fontSize - 3.0, weight: .regular, design: .monospaced))
-                                    .foregroundColor(sel ? .white.opacity(0.85) : textSecondary)
+                                let numStr = vm.numberStyle.format(idx)
+                                if !numStr.isEmpty {
+                                    Text(numStr).font(.system(size: vm.fontSize - 3.0, weight: .regular, design: .monospaced))
+                                        .foregroundColor(sel ? .white.opacity(0.85) : textSecondary)
+                                }
                                 Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(sel ? .white : textPrimary)
                             }
@@ -1600,12 +1727,12 @@ struct SettingsRootView: View {
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(.ultraThinMaterial)
         .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: vm.cornerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: effRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: vm.cornerRadius, style: .continuous)
-                .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: effRadius, style: .continuous)
+                .stroke(isDark ? Color.white.opacity(st == .minimalFlat ? 0.18 : 0.14) : Color.black.opacity(st == .minimalFlat ? 0.12 : 0.08), lineWidth: st == .minimalFlat ? 1.0 : 0.5)
         )
-        .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 14, x: 0, y: 6)
+        .shadow(color: st == .minimalFlat ? .clear : Color.black.opacity(isDark ? 0.36 : 0.12), radius: 14, x: 0, y: 6)
     }
 
     private func pickAndImport(asPack: Bool) {

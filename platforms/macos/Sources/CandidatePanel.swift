@@ -54,6 +54,80 @@ enum FlowAppearanceMode: Int, CaseIterable, Identifiable {
     }
 }
 
+enum FlowVisualStyle: Int, CaseIterable, Identifiable {
+    case macOSNative = 0
+    case wechatFresh = 1
+    case minimalFlat = 2
+    case warmPaper = 3
+    case compactGeek = 4
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .macOSNative: return "原生毛玻璃"
+        case .wechatFresh: return "微信清雅"
+        case .minimalFlat: return "极简扁平"
+        case .warmPaper: return "纸感护眼"
+        case .compactGeek: return "紧凑极客"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .macOSNative: return "通透系统材质 · 玻璃高光"
+        case .wechatFresh: return "瓷白圆润 · 明快胶囊"
+        case .minimalFlat: return "无模糊无重阴影 · 干净专注"
+        case .warmPaper: return "暖米白纸感 · 久看护眼"
+        case .compactGeek: return "高密度紧凑 · 极小圆角"
+        }
+    }
+}
+
+enum FlowNumberStyle: Int, CaseIterable, Identifiable {
+    case plain = 0
+    case dot = 1
+    case circled = 2
+    case hidden = 3
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .plain: return "1 2 3"
+        case .dot: return "1. 2. 3."
+        case .circled: return "① ② ③"
+        case .hidden: return "隐藏"
+        }
+    }
+
+    func format(_ index: Int) -> String {
+        switch self {
+        case .plain: return "\(index + 1)"
+        case .dot: return "\(index + 1)."
+        case .circled:
+            let syms = ["①","②","③","④","⑤","⑥","⑦","⑧","⑨"]
+            return index < syms.count ? syms[index] : "·"
+        case .hidden: return ""
+        }
+    }
+}
+
+struct FlowSkinPayload: Codable {
+    var version: Int = 1
+    var visualStyle: Int
+    var theme: Int
+    var useCustomAccent: Bool
+    var customR: Double
+    var customG: Double
+    var customB: Double
+    var appearanceMode: Int
+    var layout: Int
+    var numberStyle: Int
+    var fontSize: Double
+    var cornerRadius: Double
+    var panelOpacity: Double
+    var showPreeditInPanel: Bool
+}
+
 final class AppearanceSettings {
     static let shared = AppearanceSettings()
     private let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
@@ -171,6 +245,62 @@ final class AppearanceSettings {
         }
     }
 
+    var visualStyle: FlowVisualStyle {
+        get { FlowVisualStyle(rawValue: defaults.integer(forKey: "FlowIME.visualStyle")) ?? .macOSNative }
+        set {
+            defaults.set(newValue.rawValue, forKey: "FlowIME.visualStyle")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    var numberStyle: FlowNumberStyle {
+        get { FlowNumberStyle(rawValue: defaults.integer(forKey: "FlowIME.numberStyle")) ?? .plain }
+        set {
+            defaults.set(newValue.rawValue, forKey: "FlowIME.numberStyle")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
+    func exportSkinJSON() -> String {
+        let (r, g, b) = customAccentRGB
+        let payload = FlowSkinPayload(
+            visualStyle: visualStyle.rawValue,
+            theme: theme.rawValue,
+            useCustomAccent: useCustomAccent,
+            customR: Double(r), customG: Double(g), customB: Double(b),
+            appearanceMode: appearanceMode.rawValue,
+            layout: layout.rawValue,
+            numberStyle: numberStyle.rawValue,
+            fontSize: Double(fontSize),
+            cornerRadius: Double(cornerRadius),
+            panelOpacity: Double(panelOpacity),
+            showPreeditInPanel: showPreeditInPanel
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(payload), let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return "{}"
+    }
+
+    func importSkinJSON(_ json: String) -> Bool {
+        guard let data = json.data(using: .utf8),
+              let p = try? JSONDecoder().decode(FlowSkinPayload.self, from: data) else { return false }
+        visualStyle = FlowVisualStyle(rawValue: p.visualStyle) ?? .macOSNative
+        theme = FlowThemeStyle(rawValue: p.theme) ?? .wechatGreen
+        useCustomAccent = p.useCustomAccent
+        customAccentRGB = (CGFloat(p.customR), CGFloat(p.customG), CGFloat(p.customB))
+        appearanceMode = FlowAppearanceMode(rawValue: p.appearanceMode) ?? .system
+        layout = FlowLayoutMode(rawValue: p.layout) ?? .horizontal
+        numberStyle = FlowNumberStyle(rawValue: p.numberStyle) ?? .plain
+        fontSize = CGFloat(min(22, max(12, p.fontSize)))
+        cornerRadius = CGFloat(min(18, max(6, p.cornerRadius)))
+        panelOpacity = CGFloat(min(1.0, max(0.72, p.panelOpacity)))
+        showPreeditInPanel = p.showPreeditInPanel
+        return true
+    }
+
     var syncDirectory: String {
         get {
             if let s = defaults.string(forKey: "FlowIME.syncDir"), !s.isEmpty { return s }
@@ -283,24 +413,49 @@ final class CandidateCanvasView: NSView {
         backdropView.frame = boundsRect
         foregroundView.frame = boundsRect
 
-        let cr = AppearanceSettings.shared.cornerRadius
-        let pillCr = max(6, cr - 4)
+        let settings = AppearanceSettings.shared
+        let style = settings.visualStyle
+        let cr = (style == .compactGeek) ? min(settings.cornerRadius, 6) : (style == .wechatFresh ? max(settings.cornerRadius, 12) : settings.cornerRadius)
+        let pillCr = (style == .compactGeek) ? 4 : max(6, cr - 4)
         let dark = isDark
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         tintLayer.frame = boundsRect
-        // Restrained translucent glaze lets native macOS vibrancy breathe while preserving legibility
-        tintLayer.backgroundColor = (dark
-            ? NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.56)
-            : NSColor(white: 1.0, alpha: 0.58)
-        ).cgColor
-        // Subtle 0.5pt top inner rim highlight (classic native macOS popover glass bevel)
-        rimLayer.frame = NSRect(x: cr * 0.5, y: 0.5, width: max(0, boundsRect.width - cr), height: 0.5)
-        rimLayer.backgroundColor = (dark
-            ? NSColor.white.withAlphaComponent(0.14)
-            : NSColor.white.withAlphaComponent(0.68)
-        ).cgColor
+        switch style {
+        case .macOSNative:
+            tintLayer.backgroundColor = (dark
+                ? NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.56)
+                : NSColor(white: 1.0, alpha: 0.58)
+            ).cgColor
+            rimLayer.isHidden = false
+            rimLayer.frame = NSRect(x: cr * 0.5, y: 0.5, width: max(0, boundsRect.width - cr), height: 0.5)
+            rimLayer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.68)).cgColor
+        case .wechatFresh:
+            tintLayer.backgroundColor = (dark
+                ? NSColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 0.88)
+                : NSColor(white: 1.0, alpha: 0.94)
+            ).cgColor
+            rimLayer.isHidden = true
+        case .minimalFlat:
+            tintLayer.backgroundColor = (dark
+                ? NSColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+                : NSColor(white: 0.995, alpha: 1.0)
+            ).cgColor
+            rimLayer.isHidden = true
+        case .warmPaper:
+            tintLayer.backgroundColor = (dark
+                ? NSColor(red: 0.14, green: 0.125, blue: 0.11, alpha: 0.96)
+                : NSColor(red: 0.98, green: 0.965, blue: 0.933, alpha: 0.97)
+            ).cgColor
+            rimLayer.isHidden = true
+        case .compactGeek:
+            tintLayer.backgroundColor = (dark
+                ? NSColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.94)
+                : NSColor(red: 0.97, green: 0.975, blue: 0.985, alpha: 0.95)
+            ).cgColor
+            rimLayer.isHidden = true
+        }
         highlightLayer.cornerRadius = pillCr
         hoverLayer.cornerRadius = pillCr
         CATransaction.commit()
@@ -328,10 +483,10 @@ final class CandidateCanvasView: NSView {
         let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
         let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
 
-        let padX: CGFloat = 10
-        let padY: CGFloat = 8
+        let padX: CGFloat = (settings.visualStyle == .compactGeek) ? 7 : 10
+        let padY: CGFloat = (settings.visualStyle == .compactGeek) ? 5 : 8
         let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
-        let headerHeight: CGFloat = showHeader ? 30 : 0
+        let headerHeight: CGFloat = showHeader ? ((settings.visualStyle == .compactGeek) ? 25 : 30) : 0
 
         itemRects.removeAll()
         prevBtnRect = .zero
@@ -373,20 +528,24 @@ final class CandidateCanvasView: NSView {
         if settings.layout == .horizontal {
             var curX: CGFloat = padX
             let rowY: CGFloat = padY + headerHeight
-            let rowHeight: CGFloat = settings.fontSize + 14
+            let compact = (settings.visualStyle == .compactGeek)
+            let rowHeight: CGFloat = compact ? (settings.fontSize + 10) : (settings.fontSize + 14)
 
             let maxItemTextW: CGFloat = 220
+            let hideNum = (settings.numberStyle == .hidden)
             for (idx, item) in resp.candidates.enumerated() {
-                let numSize = "\(idx + 1)".size(withAttributes: [.font: numFont])
+                let numLabel = settings.numberStyle.format(idx)
+                let numW = hideNum ? 0 : (numLabel.size(withAttributes: [.font: numFont]).width + (compact ? 4 : 6))
                 let rawTextW = item.text.size(withAttributes: [.font: activeFont]).width
                 let clampedTextW = min(rawTextW, maxItemTextW)
                 var commentW: CGFloat = 0
                 if let c = item.comment, !c.isEmpty {
                     commentW = min(c.size(withAttributes: [.font: commentFont]).width, 64) + 6
                 }
-                let w = ceil(9 + numSize.width + 6 + clampedTextW + commentW + 10)
+                let sidePad: CGFloat = compact ? 7 : 9.5
+                let w = ceil(sidePad + numW + clampedTextW + commentW + sidePad)
                 itemRects.append(NSRect(x: curX, y: rowY, width: w, height: rowHeight))
-                curX += w + 5
+                curX += w + (compact ? 3 : 5)
             }
 
             if resp.hasPrevPage || resp.hasNextPage {
@@ -560,23 +719,27 @@ final class CandidateCanvasView: NSView {
             let textColor = isSelected ? NSColor.white : primaryText
             let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.80) : secondaryText
 
-            let labelStr = resp.expandedGrid ? (idx < 9 ? "\(idx + 1)" : "·") : "\(idx + 1)"
-            let numSize = labelStr.size(withAttributes: [.font: numFont])
+            let compactPad: CGFloat = (settings.visualStyle == .compactGeek) ? 6.5 : 9.0
+            let labelStr = resp.expandedGrid ? (idx < 9 ? settings.numberStyle.format(idx) : "·") : settings.numberStyle.format(idx)
+            let numSize = labelStr.isEmpty ? .zero : labelStr.size(withAttributes: [.font: numFont])
             let useFont = isSelected ? activeFont : font
             let textSize = item.text.size(withAttributes: [.font: useFont])
 
-            let xNum = rect.minX + 9
-            let yNum = rect.minY + (rect.height - numSize.height) / 2 + 0.5
-            labelStr.draw(at: NSPoint(x: xNum, y: yNum), withAttributes: [.font: numFont, .foregroundColor: numColor])
+            let xNum = rect.minX + compactPad
+            if !labelStr.isEmpty {
+                let yNum = rect.minY + (rect.height - numSize.height) / 2 + 0.5
+                labelStr.draw(at: NSPoint(x: xNum, y: yNum), withAttributes: [.font: numFont, .foregroundColor: numColor])
+            }
 
             var commentW: CGFloat = 0
             if !resp.expandedGrid, let comment = item.comment, !comment.isEmpty {
                 commentW = min(comment.size(withAttributes: [.font: commentFont]).width, 64) + 6
             }
 
-            let xText = xNum + numSize.width + 6
+            let numGap: CGFloat = labelStr.isEmpty ? 0 : (settings.visualStyle == .compactGeek ? 4 : 6)
+            let xText = xNum + numSize.width + numGap
             let yText = rect.minY + (rect.height - textSize.height) / 2
-            let availTextW = max(16, rect.maxX - xText - commentW - 9)
+            let availTextW = max(16, rect.maxX - xText - commentW - compactPad)
             let drawW = min(ceil(textSize.width + 1), availTextW)
             item.text.draw(
                 in: NSRect(x: xText, y: yText, width: drawW, height: ceil(textSize.height + 2)),
@@ -803,18 +966,23 @@ final class CandidatePanel: NSPanel {
 
     func show(response: FlowResponse, caretRect: NSRect) {
         let dark = AppearanceSettings.shared.resolvedIsDark
-        let cr = AppearanceSettings.shared.cornerRadius
+        let style = AppearanceSettings.shared.visualStyle
+        let cr = (style == .compactGeek) ? min(AppearanceSettings.shared.cornerRadius, 6)
+               : (style == .wechatFresh ? max(AppearanceSettings.shared.cornerRadius, 12) : AppearanceSettings.shared.cornerRadius)
 
+        hasShadow = (style != .minimalFlat)
         effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         effectView.material = dark ? .hudWindow : .popover
+        effectView.state = (style == .minimalFlat) ? .inactive : .active
         effectView.layer?.cornerRadius = cr
         if abs(lastMaskCornerRadius - cr) > 0.1 {
             effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cr)
             lastMaskCornerRadius = cr
         }
+        effectView.layer?.borderWidth = (style == .minimalFlat) ? 1.0 : 0.5
         effectView.layer?.borderColor = (dark
-            ? NSColor.white.withAlphaComponent(0.14)
-            : NSColor.black.withAlphaComponent(0.08)
+            ? NSColor.white.withAlphaComponent(style == .minimalFlat ? 0.18 : 0.14)
+            : NSColor.black.withAlphaComponent(style == .minimalFlat ? 0.12 : 0.08)
         ).cgColor
 
         let size = canvasView.update(with: response)

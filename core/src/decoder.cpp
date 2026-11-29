@@ -284,7 +284,21 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     };
 
+    // Fast 64-bit FNV-1a hash for zero-allocation span deduplication in hot loop
+    auto hash_span_sig = [](size_t end_pos, bool is_abbrev, std::string_view full_key) -> uint64_t {
+        uint64_t h = 14695981039346656037ULL;
+        h ^= static_cast<uint64_t>(end_pos); h *= 1099511628211ULL;
+        h ^= is_abbrev ? 1ULL : 0ULL; h *= 1099511628211ULL;
+        for (unsigned char c : full_key) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        return h;
+    };
+
     // Step 1: Build Lattice from reuse_lattice_until..n
+    std::unordered_set<uint64_t> visited_span;
+    visited_span.reserve(128);
     for (size_t start = reuse_lattice_until; start < n; ++start) {
         if (dag.edges_from[start].empty()) continue;
 
@@ -307,7 +321,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         std::priority_queue<SearchFrame, std::vector<SearchFrame>, decltype(cmp)> pq(cmp);
         pq.push(SearchFrame{start, 0, "", "", false, 0.0, {}});
         size_t paths_explored = 0;
-        std::unordered_set<std::string> visited_span;
+        visited_span.clear();
 
         const size_t max_paths_here = (start == 0) ? kMaxExpandedPathsStart0 : kMaxExpandedPathsMid;
         while (!pq.empty() && paths_explored < max_paths_here) {
@@ -340,16 +354,20 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 if (next_abbrev && start == 0 && next_pen > 17.5) continue;
                 if (next_abbrev && start > 0 && (cur.depth >= 1 || next_pen > 4.4)) continue;
 
-                std::string next_full = cur.full_key;
+                std::string next_full;
+                next_full.reserve(cur.full_key.size() + 1 + e.syllable.size());
+                next_full.append(cur.full_key);
                 if (!next_full.empty()) next_full.push_back(' ');
-                next_full += e.syllable;
+                next_full.append(e.syllable);
 
-                std::string next_init = cur.init_key;
+                uint64_t dedup_sig = hash_span_sig(e.end, next_abbrev, next_full);
+                if (!visited_span.insert(dedup_sig).second) continue;
+
+                std::string next_init;
+                next_init.reserve(cur.init_key.size() + 2);
+                next_init.append(cur.init_key);
                 if (!next_init.empty()) next_init.push_back(' ');
                 next_init.push_back(e.syllable[0]);
-
-                std::string dedup_sig = std::to_string(e.end) + "|" + (next_abbrev ? ("M:" + next_full) : ("F:" + next_full));
-                if (!visited_span.insert(dedup_sig).second) continue;
 
                 auto next_parts = cur.parts;
                 next_parts.push_back(SpanPart{e.syllable, e.is_abbrev});

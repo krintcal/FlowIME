@@ -274,7 +274,17 @@ final class FlowInputController: IMKInputController {
     }
 
     @objc private func openSettingsAction(_ sender: Any?) {
-        SettingsWindowController.shared.showWindowAndFocus()
+        // Launch standalone companion app (/Applications/FlowIME.app) so resident IMKit process stays lean without SwiftUI!
+        let candidates = [
+            "/Applications/FlowIME.app",
+            (NSHomeDirectory() as NSString).appendingPathComponent(".gemini/antigravity/scratch/FlowIME/build/app/FlowIME.app"),
+        ]
+        for path in candidates where FileManager.default.fileExists(atPath: path) {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: cfg, completionHandler: nil)
+            return
+        }
     }
 
     // MARK: - Panel Callbacks & Context

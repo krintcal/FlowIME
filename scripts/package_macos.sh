@@ -7,8 +7,8 @@ DIST_DIR="$ROOT_DIR/dist"
 STAGE_DIR="$BUILD_DIR/pkg_stage"
 SCRIPTS_STAGE="$BUILD_DIR/pkg_scripts"
 DMG_STAGE="$BUILD_DIR/dmg_stage"
-VERSION="0.6.0-beta"
-PKG_VERSION="0.6.0"
+VERSION="0.7.0-beta"
+PKG_VERSION="0.7.0"
 ARCH="$(uname -m)"
 
 if [ ! -d "$BUILD_DIR/FlowIME.app" ] || [ ! -d "$BUILD_DIR/app/FlowIME.app" ]; then
@@ -96,7 +96,7 @@ echo "==> [4/4] Building macOS Disk Image FlowIME-macOS-${ARCH}.dmg..."
 cp "$FINAL_PKG" "$DMG_STAGE/Install FlowIME.pkg"
 cp -R "$BUILD_DIR/app/FlowIME.app" "$DMG_STAGE/FlowIME.app"
 cat > "$DMG_STAGE/README.txt" <<'TXT'
-FlowIME v0.6.0-beta (macOS)
+FlowIME v0.7.0-beta (macOS)
 
 【一键安装（免注销自动注册）】
 1. 双击「Install FlowIME.pkg」，按向导完成安装：
@@ -109,14 +109,19 @@ FlowIME v0.6.0-beta (macOS)
 TXT
 
 FINAL_DMG="$DIST_DIR/FlowIME-macOS-${ARCH}.dmg"
-rm -f "$FINAL_DMG"
-hdiutil create \
-    -volname "FlowIME v${VERSION}" \
-    -srcfolder "$DMG_STAGE" \
-    -ov \
-    -format UDZO \
-    "$FINAL_DMG"
-
-echo ""
-echo "✅ macOS installers packaged successfully!"
-ls -lh "$FINAL_PKG" "$FINAL_DMG"
+if [ "${FLOWIME_SKIP_DMG:-0}" != "1" ]; then
+    rm -f "$FINAL_DMG"
+    hdiutil create \
+        -volname "FlowIME v${VERSION}" \
+        -srcfolder "$DMG_STAGE" \
+        -ov \
+        -format UDZO \
+        "$FINAL_DMG"
+    echo ""
+    echo "✅ macOS installers packaged successfully!"
+    ls -lh "$FINAL_PKG" "$FINAL_DMG"
+else
+    echo ""
+    echo "✅ macOS .pkg staged & built (DMG skipped via FLOWIME_SKIP_DMG=1):"
+    ls -lh "$FINAL_PKG"
+fi

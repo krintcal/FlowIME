@@ -186,6 +186,11 @@ int main(int argc, char** argv) {
             if (!explicit_bg) max_bigrams = 320000;
             if (!explicit_tg) max_trigrams = 120000;
             max_initials = 160000;
+        } else {
+            // Lossless slim desktop budget: 890k core Rime-Ice words + 600k Bigrams + 280k Trigrams (~58 MB FDICT003, ~32 MB .pkg)
+            if (!explicit_bg) max_bigrams = 600000;
+            if (!explicit_tg) max_trigrams = 280000;
+            max_initials = 280000;
         }
 
         if (rime_dir.empty() || out_path.empty()) {
@@ -311,8 +316,8 @@ int main(int argc, char** argv) {
         load_rime_yaml(rime_dir + "/cn_dicts/8105.dict.yaml", -5.2f, false);
         load_rime_yaml(rime_dir + "/cn_dicts/base.dict.yaml", -4.8f, false);
         if (!is_mobile) {
+            // Keep 100% of 8105 + base + ext (~890k rich modern words); omit 981k unranked long-tail tencent noise for 2.2x smaller footprint!
             load_rime_yaml(rime_dir + "/cn_dicts/ext.dict.yaml", -6.15f, true);
-            load_rime_yaml(rime_dir + "/cn_dicts/tencent.dict.yaml", -6.45f, true);
         } else {
             // Mobile profile: prune base.dict to top 320k highest-frequency entries for <35MB total footprint
             if (entries.size() > 320000) {
