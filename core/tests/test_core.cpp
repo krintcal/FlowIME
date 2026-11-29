@@ -576,6 +576,26 @@ int main(int argc, char** argv) {
             assert(r_pmt.candidates->items[0].text == "泡沫痰");
             engine.reset();
 
+            // Existing document text before caret (no prior commit in session): "患者出现粉红色" + "paomotan" -> #1 "泡沫痰"
+            engine.set_context("com.apple.Notes", "患者出现粉红色");
+            auto r_doc_ctx = type_string(engine, "paomotan");
+            assert(r_doc_ctx.candidates.has_value() && !r_doc_ctx.candidates->items.empty());
+            std::cout << "    [doc-ctx] 光标前「患者出现粉红色」+ paomotan -> #1 " << r_doc_ctx.candidates->items[0].text << "\n";
+            assert(r_doc_ctx.candidates->items[0].text == "泡沫痰");
+            engine.reset();
+
+            // Split-commit unbroken clause: "粉红" + "色" -> tail resolves "粉红色" + "paomotan" -> #1 "泡沫痰"
+            engine.set_context("com.apple.TextEdit", "");
+            type_string(engine, "fenhong");
+            engine.select_candidate(0);
+            type_string(engine, "se");
+            engine.select_candidate(0);
+            auto r_split_ctx = type_string(engine, "paomotan");
+            assert(r_split_ctx.candidates.has_value() && !r_split_ctx.candidates->items.empty());
+            std::cout << "    [split-ctx] 粉红 + 色 + paomotan -> #1 " << r_split_ctx.candidates->items[0].text << "\n";
+            assert(r_split_ctx.candidates->items[0].text == "泡沫痰");
+            engine.reset();
+
             // Long clinical terms & colloquial readings (including user screenshot exact inputs!)
             auto r_shock = type_string(engine, "dixuerongliangxingxiuke");
             assert(r_shock.candidates.has_value() && r_shock.candidates->items[0].text == "低血容量性休克");

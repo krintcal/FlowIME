@@ -139,6 +139,7 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
     }
     if (!app_bundle_id.empty() && app_bundle_id != current_app_id_) {
         current_app_id_ = app_bundle_id;
+        sentence_context_.clear();
         last_committed_prev2_word_.clear();
         last_committed_word_.clear();
         last_committed_pinyin_.clear();
@@ -251,12 +252,64 @@ void FlowEngine::recompute_candidates() {
 
     // 3. Normal Pinyin / Double Pinyin decoding via SyllableDAG + Incremental LatticeDecoder
     SyllableDAG dag = pinyin_.build_dag(decode_raw, config_);
-    std::string prev_ctx = !last_segment_word_.empty()
-                               ? last_segment_word_
-                               : (!last_committed_word_.empty() ? last_committed_word_ : last_utf8_char(surrounding_before_));
-    std::string prev2_ctx = !last_segment_word_.empty()
-                                ? last_committed_word_
-                                : last_committed_prev2_word_;
+
+    // Helper: extract unbroken clause after the last sentence/clause punctuation, then reverse-match 4..1 char words
+    auto extract_unbroken_tail_words = [&](std::string_view text, std::string& out_p1, std::string& out_p2) {
+        if (text.empty()) return;
+        auto chars = PinyinAnnotator::split_utf8_chars(text);
+        if (chars.empty()) return;
+        auto is_clause_break = [](const std::string& ch) -> bool {
+            if (ch.size() == 1) {
+                unsigned char c = static_cast<unsigned char>(ch[0]);
+                return std::ispunct(c) || c == '\n' || c == '\r' || c == '\t';
+            }
+            static const char* kBreaks[] = {"，","。","！","？","；","：","、","（","）","「","」","“","”","《","》","…"};
+            for (const char* b : kBreaks) if (ch == b) return true;
+            return false;
+        };
+        size_t start = chars.size();
+        while (start > 0 && !is_clause_break(chars[start - 1])) --start;
+        if (start >= chars.size()) return;
+
+        auto match_word_ending_at = [&](size_t end_idx) -> std::pair<std::string, size_t> {
+            size_t max_w = std::min<size_t>(4, end_idx - start);
+            for (size_t wlen = max_w; wlen >= 2; --wlen) {
+                std::string cand;
+                for (size_t k = end_idx - wlen; k < end_idx; ++k) cand += chars[k];
+                if (lexicon_.has_word(cand)) return {cand, end_idx - wlen};
+            }
+            return {chars[end_idx - 1], end_idx - 1};
+        };
+
+        auto [w1, pos1] = match_word_ending_at(chars.size());
+        out_p1 = std::move(w1);
+        if (pos1 > start) {
+            auto [w2, pos2] = match_word_ending_at(pos1);
+            (void)pos2;
+            out_p2 = std::move(w2);
+        }
+    };
+
+    std::string prev_ctx;
+    std::string prev2_ctx;
+    if (!last_segment_word_.empty()) {
+        prev_ctx = last_segment_word_;
+        prev2_ctx = last_committed_word_;
+    } else {
+        // Combine unbroken sentence_context_ (or existing document text before caret) so split commits
+        // like "粉红" + "色" or cursor placement after "患者出现粉红色" still resolve full tail word "粉红色"!
+        const std::string& active_clause = !sentence_context_.empty() ? sentence_context_ : surrounding_before_;
+        std::string tail_p1, tail_p2;
+        extract_unbroken_tail_words(active_clause, tail_p1, tail_p2);
+        if (!last_committed_word_.empty()) {
+            // Prefer longer lexicon word at the tail of unbroken clause (e.g. "粉红"+"色" -> "粉红色")
+            prev_ctx = (tail_p1.size() > last_committed_word_.size()) ? tail_p1 : last_committed_word_;
+            prev2_ctx = !last_committed_prev2_word_.empty() ? last_committed_prev2_word_ : tail_p2;
+        } else {
+            prev_ctx = tail_p1;
+            prev2_ctx = tail_p2;
+        }
+    }
 
     auto decoded = decoder_->decode(decode_raw, dag, config_, prev_ctx, locked_spans_, prev2_ctx);
 
@@ -542,6 +595,16 @@ EngineResponse FlowEngine::finalize_commit(
     surrounding_before_ += final_text;
     if (surrounding_before_.size() > 64) {
         surrounding_before_ = surrounding_before_.substr(surrounding_before_.size() - 64);
+    }
+    // Accumulate unbroken clause context (up to 16 chars) until punctuation / app switch
+    sentence_context_ += final_text;
+    {
+        auto sc_chars = PinyinAnnotator::split_utf8_chars(sentence_context_);
+        if (sc_chars.size() > 16) {
+            std::string trimmed_sc;
+            for (size_t i = sc_chars.size() - 16; i < sc_chars.size(); ++i) trimmed_sc += sc_chars[i];
+            sentence_context_ = std::move(trimmed_sc);
+        }
     }
 
     std::string pred_anchor = last_committed_word_;
@@ -1078,6 +1141,7 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         if (!composing && std::ispunct(static_cast<unsigned char>(ch))) {
             if (!config_.chinese_punctuation) {
                 surrounding_before_.push_back(ch);
+                sentence_context_.clear();
                 last_committed_prev2_word_.clear();
                 last_committed_word_.clear();
                 last_committed_pinyin_.clear();
@@ -1092,6 +1156,7 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
             );
             if (mapped.has_value()) {
                 surrounding_before_ += *mapped;
+                sentence_context_.clear();
                 last_committed_prev2_word_.clear();
                 last_committed_word_.clear();
                 last_committed_pinyin_.clear();

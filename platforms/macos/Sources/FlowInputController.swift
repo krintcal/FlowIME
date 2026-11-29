@@ -366,7 +366,7 @@ final class FlowInputController: IMKInputController {
         var surrounding = ""
         let selRange = client.selectedRange()
         if selRange.location != NSNotFound && selRange.location > 0 {
-            let fetchLen = min(8, selRange.location)
+            let fetchLen = min(16, selRange.location)
             let range = NSRange(location: selRange.location - fetchLen, length: fetchLen)
             if let attr = client.attributedSubstring(from: range) {
                 surrounding = attr.string

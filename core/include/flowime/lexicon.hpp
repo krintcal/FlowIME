@@ -148,10 +148,10 @@ class PinyinAnnotator {
 public:
     explicit PinyinAnnotator(const std::vector<std::shared_ptr<BinaryDictionary>>& dicts);
     std::string annotate(std::string_view chinese_text) const;
+    static std::vector<std::string> split_utf8_chars(std::string_view text);
 
 private:
     const std::vector<std::shared_ptr<BinaryDictionary>>& dicts_;
-    static std::vector<std::string> split_utf8_chars(std::string_view text);
 };
 
 class LexiconImporter {

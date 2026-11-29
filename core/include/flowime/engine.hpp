@@ -110,6 +110,7 @@ private:
     // Context & cross-commit bigram / auto-phrase state
     std::string current_app_id_;
     std::string surrounding_before_;
+    std::string sentence_context_;
     std::string last_committed_prev2_word_;
     std::string last_committed_word_;
     std::string last_committed_pinyin_;
