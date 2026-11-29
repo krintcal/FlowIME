@@ -411,13 +411,13 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     }
                 }
 
-                // 2b) Missing-key single vowel/nasal insertion (e.g. "so"->"sou", "we"->"wei", "jng"->"jing", "sh"->"shu" in "shrufa")
-                // Try trailing position first (pos_ins = len down to 1) since omitted final letters are most common in fast typing.
-                if ((len >= 3 && len <= 5) || (len == 2 && dag.length >= 4)) {
-                    static constexpr const char kInsertChars[] = "iuoaeng";
+                // 2b) Missing-key single letter insertion (including 'h' for zhuang/shuan/chuan, and 6-char syllables!)
+                // Try trailing position first (pos_ins = len down to 1) since omitted final/medial letters are most common.
+                if ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4)) {
+                    static constexpr const char kInsertChars[] = "hiuoaeng";
                     size_t added_ins = 0;
-                    for (size_t pos_ins = len; pos_ins >= 1 && added_ins < 3; --pos_ins) {
-                        for (const char* cp = kInsertChars; *cp && added_ins < 3; ++cp) {
+                    for (size_t pos_ins = len; pos_ins >= 1 && added_ins < 4; --pos_ins) {
+                        for (const char* cp = kInsertChars; *cp && added_ins < 4; ++cp) {
                             std::string cand;
                             cand.reserve(len + 1);
                             cand.append(sub.data(), pos_ins);
@@ -430,8 +430,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     }
                 }
 
-                // 3) QWERTY physical neighbor single-key typo tolerance (len 3..5 always; len 2 only in multi-syllable words >= 4 chars so 2-letter abbrevs like "dd" stay "等等"!)
-                if ((len >= 3 && len <= 5) || (len == 2 && dag.length >= 4)) {
+                // 3) QWERTY physical neighbor single-key typo tolerance (len 3..6 including pos 0 for invalid syllables like fong->dong, zhuanf->zhuang!)
+                if ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4)) {
                     static const std::unordered_map<char, const char*> kNeighbors = {
                         {'q', "wa"}, {'w', "qes"}, {'e', "wrd"}, {'r', "etf"}, {'t', "ryg"},
                         {'y', "tuh"}, {'u', "yij"}, {'i', "uok"}, {'o', "ipl"}, {'p', "ol"},
@@ -441,13 +441,14 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         {'v', "cfgb"}, {'b', "vghn"}, {'n', "bhjm"}, {'m', "njk"}
                     };
                     size_t added_typos = 0;
-                    for (size_t pos_c = 1; pos_c < len && added_typos < 2; ++pos_c) {
+                    size_t start_pos = (len >= 3) ? 0 : 1;
+                    for (size_t pos_c = start_pos; pos_c < len && added_typos < 3; ++pos_c) {
                         auto nit = kNeighbors.find(sub[pos_c]);
                         if (nit == kNeighbors.end()) continue;
-                        for (const char* np = nit->second; *np && added_typos < 2; ++np) {
+                        for (const char* np = nit->second; *np && added_typos < 3; ++np) {
                             std::string cand(sub);
                             cand[pos_c] = *np;
-                            if (is_valid_syllable(cand) && add_invalid_typo(cand, 2.3)) {
+                            if (is_valid_syllable(cand) && add_invalid_typo(cand, 2.25)) {
                                 ++added_typos;
                             }
                         }
@@ -496,7 +497,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
         char c = lower[i];
         if (c >= 'a' && c <= 'z') {
             std::string s1(1, c);
-            if (is_valid_initial(s1) || (!found_full && is_valid_prefix(s1))) {
+            // Allow a/e/o as initial abbreviations too so "eq"->而且, "aq"->安全, "az"->安装, "ap"->安排, "ej"->耳机, "oz"->欧洲 work!
+            if (is_valid_initial(s1) || c == 'a' || c == 'e' || c == 'o' || (!found_full && is_valid_prefix(s1))) {
                 dag.edges_from[i].push_back(SyllableEdge{i, i + 1, s1, true, 2.8});
             }
         }

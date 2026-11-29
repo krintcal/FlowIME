@@ -53,6 +53,7 @@ private:
         std::string prev2_word;
         std::string last_word;
         size_t word_count = 0;
+        bool last_from_pack = false;
     };
 
     // Incremental prefix cache for <0.8ms long-sentence typing latency

@@ -122,8 +122,28 @@
 双下肢水肿	shuang xia zhi shui zhong	50000
 凹陷性水肿	ao xian xing shui zhong	50000
 冠状动脉粥样硬化性心脏病	guan zhuang dong mai zhou yang ying hua xing xin zang bing	50000
+冠状动脉粥样硬化	guan zhuang dong mai zhou yang ying hua	50000
+动脉粥样硬化	dong mai zhou yang ying hua	50000
+冠状动脉	guan zhuang dong mai	50000
+粥样硬化	zhou yang ying hua	50000
+冠状动脉狭窄	guan zhuang dong mai xia zhai	50000
+冠状动脉痉挛	guan zhuang dong mai jing luan	50000
 冠心病	guan xin bing	50000
 急性冠脉综合征	ji xing guan mai zong he zheng	50000
+心肌缺血	xin ji que xue	50000
+诱发心肌缺血	you fa xin ji que xue	50000
+稳定性心绞痛	wen ding xing xin jiao tong	50000
+不稳定性心绞痛	bu wen ding xing xin jiao tong	50000
+颈动脉粥样硬化	jing dong mai zhou yang ying hua	50000
+主动脉粥样硬化	zhu dong mai zhou yang ying hua	50000
+肺血栓栓塞	fei xue shuan shuan se	50000
+肺血栓栓塞	fei xue shuan shuan sai	50000
+肺血栓栓塞	fei xie shuan shuan se	50000
+下肢静脉血栓	xia zhi jing mai xue shuan	50000
+下肢静脉血栓	xia zhi jing mai xie shuan	50000
+心源性肺水肿	xin yuan xing fei shui zhong	50000
+急性呼吸衰竭	ji xing hu xi shuai jie	50000
+慢性呼吸衰竭	man xing hu xi shuai jie	50000
 急性心肌梗死	ji xing xin ji geng si	50000
 心肌梗死	xin ji geng si	50000
 心肌梗塞	xin ji geng se	50000
@@ -1651,7 +1671,6 @@
 脏腑	zang fu	1499
 红斑	hong ban	1495
 感染性疾病	gan ran xing ji bing	1492
-冠状动脉	guan zhuang dong mai	1492
 放射性核素	fang she xing he su	1489
 定神	ding shen	1485
 输卵管	shu luan guan	1483
@@ -1837,7 +1856,6 @@
 骨关节	gu guan jie	1085
 自律性	zi lv xing	1084
 五脏六腑	wu zang liu fu	1083
-动脉粥样硬化	dong mai zhou yang ying hua	1083
 冲剂	chong ji	1079
 狂犬病疫苗	kuang quan bing yi miao	1079
 畏寒	wei han	1077
@@ -2314,7 +2332,6 @@
 基板	ji ban	800
 梗塞	geng se	800
 梗塞	geng sai	800
-心肌缺血	xin ji que xue	800
 内衬	nei chen	800
 黄金搭档	huang jin da dang	800
 熟地	shou de	800
@@ -4528,7 +4545,6 @@
 神阙穴	shen que xue	800
 注意增强	zhu yi zeng qiang	800
 金线莲	jin xian lian	800
-冠状动脉痉挛	guan zhuang dong mai jing luan	800
 飞沫传染	fei mo chuan ran	800
 望诊	wang zhen	800
 松节油	song jie you	800
@@ -5306,7 +5322,6 @@
 同卵双生	tong luan shuang sheng	800
 鼻病毒	bi bing du	800
 语言中枢	yu yan zhong shu	800
-冠状动脉狭窄	guan zhuang dong mai xia zhai	800
 中脘穴	zhong wan xue	800
 风湿热	feng shi re	800
 中和抗体	zhong he kang ti	800

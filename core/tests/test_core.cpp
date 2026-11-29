@@ -625,6 +625,28 @@ int main(int argc, char** argv) {
             auto r_nh = type_string(engine, "nihao");
             assert(r_nh.candidates.has_value() && r_nh.candidates->items[0].text == "你好");
             engine.reset();
+
+            // Regression: a/e/o initial abbreviations ("eq"->而且, "aq"->安全, "az"->安装)
+            auto r_eq = type_string(engine, "eq");
+            assert(r_eq.candidates.has_value() && r_eq.candidates->items[0].text == "而且");
+            std::cout << "    [abbrev-aeo] eq -> #1 " << r_eq.candidates->items[0].text << "\n";
+            engine.reset();
+            auto r_aq = type_string(engine, "aq");
+            assert(r_aq.candidates.has_value() && has_candidate(r_aq, "安全"));
+            engine.reset();
+
+            // Regression: 8-char medical stem + 6-letter syllable missing-'h' & neighbor typo recovery
+            auto r_cad = type_string(engine, "guanzhuangdongmaizhouyangyinghua");
+            assert(r_cad.candidates.has_value() && r_cad.candidates->items[0].text == "冠状动脉粥样硬化");
+            engine.reset();
+            auto r_cad_h = type_string(engine, "guanzuangdongmaizhouyangyinghua");
+            assert(r_cad_h.candidates.has_value() && r_cad_h.candidates->items[0].text == "冠状动脉粥样硬化");
+            std::cout << "    [med-h-typo] guanzuangdongmaizhouyangyinghua -> #1 " << r_cad_h.candidates->items[0].text << "\n";
+            engine.reset();
+            auto r_cad_f = type_string(engine, "guanzhuanfdongmai");
+            assert(r_cad_f.candidates.has_value() && r_cad_f.candidates->items[0].text == "冠状动脉");
+            std::cout << "    [med-6-typo] guanzhuanfdongmai -> #1 " << r_cad_f.candidates->items[0].text << "\n";
+            engine.reset();
         }
 
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText

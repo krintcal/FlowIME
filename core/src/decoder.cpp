@@ -170,8 +170,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     }
 
     constexpr size_t kMaxSpanSyllables = 10;
-    constexpr size_t kMaxExpandedPathsStart0 = 96;
-    constexpr size_t kMaxExpandedPathsMid = 32;
+    constexpr size_t kMaxExpandedPathsStart0 = 128;
+    constexpr size_t kMaxExpandedPathsMid = 36;
 
     struct SpanPart {
         std::string text;
@@ -202,7 +202,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (idx >= parts.size()) return false;
             std::string_view syl = cand_pinyin.substr(pos, end - pos);
             const auto& part = parts[idx];
-            if (part.is_abbrev) {
+            if (part.is_abbrev || part.text.size() == 1) {
                 if (syl.size() < part.text.size() || syl.compare(0, part.text.size(), part.text) != 0) {
                     return false;
                 }
@@ -539,15 +539,18 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                               : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
                 }
 
+                double pack_cont = (st.last_from_pack && node.source == CandidateSource::UserPack) ? 0.75 : 0.0;
+
                 BeamState next;
                 next.pos = node.end;
-                next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus;
+                next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus + pack_cont;
                 next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
                 next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key
                                                         : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
                 next.prev2_word = st.last_word;
                 next.last_word = node.word;
                 next.word_count = st.word_count + 1;
+                next.last_from_pack = (node.source == CandidateSource::UserPack);
                 beams[node.end].push_back(std::move(next));
             }
         }
