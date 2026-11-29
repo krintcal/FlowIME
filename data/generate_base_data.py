@@ -564,6 +564,84 @@ PHRASES = [
     ("抗凝", "kang ning", -4.2), ("抗凝治疗", "kang ning zhi liao", -4.2),
     ("高凝状态", "gao ning zhuang tai", -4.2), ("利伐沙班", "li fa sha ban", -4.2),
     ("溶栓", "rong shuan", -4.2), ("溶栓治疗", "rong shuan zhi liao", -4.2),
+    # Full 24 Greek letters (lowercase & uppercase) via Chinese phonetic transliterations
+    # 1. Alpha (Α/α)
+    ("α", "a er fa", -4.3), ("Α", "a er fa", -4.8),
+    # 2. Beta (Β/β)
+    ("β", "bei ta", -4.3), ("Β", "bei ta", -4.8),
+    # 3. Gamma (Γ/γ)
+    ("γ", "ga ma", -4.3), ("Γ", "ga ma", -4.8),
+    ("γ", "jia ma", -4.3), ("Γ", "jia ma", -4.8),
+    # 4. Delta (Δ/δ)
+    ("δ", "de er ta", -4.3), ("Δ", "de er ta", -4.8),
+    ("δ", "dai er ta", -4.3), ("Δ", "dai er ta", -4.8),
+    # 5. Epsilon (Ε/ε)
+    ("ε", "yi pu xi long", -4.3), ("Ε", "yi pu xi long", -4.8),
+    ("ε", "ai pu xi long", -4.3), ("Ε", "ai pu xi long", -4.8),
+    ("ε", "e pu xi long", -4.3), ("Ε", "e pu xi long", -4.8),
+    # 6. Zeta (Ζ/ζ)
+    ("ζ", "ze ta", -4.3), ("Ζ", "ze ta", -4.8),
+    ("ζ", "jie ta", -4.6), ("Ζ", "jie ta", -5.0),
+    ("ζ", "zai ta", -4.6), ("Ζ", "zai ta", -5.0),
+    # 7. Eta (Η/η)
+    ("η", "yi ta", -4.5), ("Η", "yi ta", -4.9),
+    ("η", "ai ta", -4.5), ("Η", "ai ta", -4.9),
+    # 8. Theta (Θ/θ)
+    ("θ", "xi ta", -4.3), ("Θ", "xi ta", -4.8),
+    ("θ", "si ta", -4.6), ("Θ", "si ta", -5.0),
+    ("θ", "sai ta", -4.5), ("Θ", "sai ta", -4.9),
+    # 9. Iota (Ι/ι)
+    ("ι", "yue ta", -4.3), ("Ι", "yue ta", -4.8),
+    ("ι", "yao ta", -4.5), ("Ι", "yao ta", -4.9),
+    ("ι", "ai ao ta", -4.3), ("Ι", "ai ao ta", -4.8),
+    # 10. Kappa (Κ/κ)
+    ("κ", "ka pa", -4.3), ("Κ", "ka pa", -4.8),
+    # 11. Lambda (Λ/λ)
+    ("λ", "lan mu da", -4.3), ("Λ", "lan mu da", -4.8),
+    ("λ", "la mu da", -4.3), ("Λ", "la mu da", -4.8),
+    ("λ", "lan da", -4.5), ("Λ", "lan da", -4.9),
+    # 12. Mu (Μ/μ)
+    ("μ", "miu", -4.6), ("Μ", "miu", -5.2),
+    ("μ", "mi wu", -4.5), ("Μ", "mi wu", -5.0),
+    # 13. Nu (Ν/ν)
+    ("ν", "niu", -5.0), ("Ν", "niu", -5.5),
+    ("ν", "nv", -5.2), ("Ν", "nv", -5.6),
+    # 14. Xi (Ξ/ξ)
+    ("ξ", "ke sai", -4.3), ("Ξ", "ke sai", -4.8),
+    ("ξ", "ke xi", -4.5), ("Ξ", "ke xi", -4.9),
+    # 15. Omicron (Ο/ο)
+    ("ο", "ou mi ke rong", -4.3), ("Ο", "ou mi ke rong", -4.8),
+    ("ο", "ao mi ke rong", -4.3), ("Ο", "ao mi ke rong", -4.8),
+    ("ο", "ou mi ke long", -4.3), ("Ο", "ou mi ke long", -4.8),
+    # 16. Pi (Π/π)
+    ("π", "pai", -4.8), ("Π", "pai", -5.3),
+    # 17. Rho (Ρ/ρ)
+    ("ρ", "rou", -4.9), ("Ρ", "rou", -5.4),
+    ("ρ", "ruo", -5.1), ("Ρ", "ruo", -5.5),
+    # 18. Sigma (Σ/σ)
+    ("σ", "xi ge ma", -4.3), ("Σ", "xi ge ma", -4.7),
+    ("σ", "si ge ma", -4.3), ("Σ", "si ge ma", -4.7),
+    # 19. Tau (Τ/τ)
+    ("τ", "tao", -4.9), ("Τ", "tao", -5.4),
+    # 20. Upsilon (Υ/υ)
+    ("υ", "yu pu xi long", -4.3), ("Υ", "yu pu xi long", -4.8),
+    ("υ", "you pu xi long", -4.3), ("Υ", "you pu xi long", -4.8),
+    ("υ", "wu pu xi long", -4.3), ("Υ", "wu pu xi long", -4.8),
+    # 21. Phi (Φ/φ)
+    ("φ", "fei", -4.9), ("Φ", "fei", -5.4),
+    ("φ", "fa yi", -4.5), ("Φ", "fa yi", -4.9),
+    # 22. Chi (Χ/χ)
+    ("χ", "kai", -5.0), ("Χ", "kai", -5.5),
+    ("χ", "ka yi", -4.5), ("Χ", "ka yi", -4.9),
+    # 23. Psi (Ψ/ψ)
+    ("ψ", "pu sai", -4.3), ("Ψ", "pu sai", -4.8),
+    ("ψ", "pu xi", -4.5), ("Ψ", "pu xi", -4.9),
+    ("ψ", "po sai", -4.5), ("Ψ", "po sai", -4.9),
+    # 24. Omega (Ω/ω)
+    ("ω", "ou mi ga", -4.3), ("Ω", "ou mi ga", -4.7),
+    ("ω", "ao mi ga", -4.3), ("Ω", "ao mi ga", -4.7),
+    ("ω", "ou mi qie", -4.3), ("Ω", "ou mi qie", -4.7),
+    ("ω", "ou mei ga", -4.3), ("Ω", "ou mei ga", -4.7),
 ]
 
 # High-value bigrams for natural Viterbi sentence decoding

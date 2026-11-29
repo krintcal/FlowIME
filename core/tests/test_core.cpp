@@ -541,7 +541,24 @@ int main(int argc, char** argv) {
         engine.reset_typing_stats();
         auto tst0 = engine.get_typing_stats();
         assert(tst0.total_chars == 0 && tst0.today_chars == 0);
-        std::cout << "[PASS] Test 11: v0.6.0 URL/Email, ,/. Paging, Ctrl+. Punct, S2T, Stale Prune & Local Stats\n";
+        // 11g. Greek alphabet phonetic transliteration lookup
+        auto r_alpha = type_string(engine, "aerfa");
+        assert(has_candidate(r_alpha, "α") && has_candidate(r_alpha, "Α"));
+        engine.reset();
+        auto r_beta = type_string(engine, "beita");
+        assert(has_candidate(r_beta, "β") && has_candidate(r_beta, "Β"));
+        engine.reset();
+        auto r_gamma = type_string(engine, "gama");
+        assert(has_candidate(r_gamma, "γ") && has_candidate(r_gamma, "Γ"));
+        engine.reset();
+        auto r_sigma = type_string(engine, "xigema");
+        assert(has_candidate(r_sigma, "σ") && has_candidate(r_sigma, "Σ"));
+        engine.reset();
+        auto r_omega = type_string(engine, "oumiga");
+        assert(has_candidate(r_omega, "ω") && has_candidate(r_omega, "Ω"));
+        engine.reset();
+
+        std::cout << "[PASS] Test 11: v0.6.0 URL/Email, ,/. Paging, Ctrl+. Punct, S2T, Stale Prune, Stats & Greek Alphabet\n";
     }
 
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams
