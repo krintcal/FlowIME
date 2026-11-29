@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sqlite3.h>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -593,6 +594,52 @@ int main(int argc, char** argv) {
         }
 
         std::cout << "[PASS] Test 11: v0.7.0 Context-Compound, Long-Sentence N-best, Medical Packs & Greek Alphabet\n";
+    }
+
+    // Test 12: Cross-Version SQLite Schema Migration & Automatic Backup Snapshot (v0.3 legacy -> v0.8)
+    {
+        fs::path tmp_mig = fs::temp_directory_path() / "flowime_test_mig";
+        fs::remove_all(tmp_mig, ec);
+        fs::create_directories(tmp_mig, ec);
+        fs::path legacy_db = tmp_mig / "user.db";
+        {
+            sqlite3* ldb = nullptr;
+            assert(sqlite3_open(legacy_db.string().c_str(), &ldb) == SQLITE_OK);
+            const char* legacy_sql = R"SQL(
+                PRAGMA user_version = 0;
+                CREATE TABLE user_words (
+                    pinyin TEXT NOT NULL,
+                    word TEXT NOT NULL,
+                    freq REAL NOT NULL DEFAULT 1.0,
+                    last_used INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (pinyin, word)
+                );
+                INSERT INTO user_words (pinyin, word, freq, last_used) VALUES ('ce shi ci', '旧版测试词', 12.0, 1700000000);
+            )SQL";
+            assert(sqlite3_exec(ldb, legacy_sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+            sqlite3_close(ldb);
+        }
+        UserDatabase mig_db;
+        assert(mig_db.open(legacy_db.string()));
+        std::vector<UserWordEntry> words;
+        mig_db.lookup_exact("ce shi ci", 5, words);
+        assert(!words.empty() && words[0].word == "旧版测试词");
+        mig_db.close();
+
+        // Verify backup snapshot was created and user_version bumped to 3
+        assert(fs::exists(tmp_mig / "backups" / "user.db.v0.bak"));
+        sqlite3* vdb = nullptr;
+        assert(sqlite3_open(legacy_db.string().c_str(), &vdb) == SQLITE_OK);
+        sqlite3_stmt* vst = nullptr;
+        int ver_after = 0;
+        if (sqlite3_prepare_v2(vdb, "PRAGMA user_version;", -1, &vst, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(vst) == SQLITE_ROW) ver_after = sqlite3_column_int(vst, 0);
+            sqlite3_finalize(vst);
+        }
+        sqlite3_close(vdb);
+        assert(ver_after == 3);
+        fs::remove_all(tmp_mig, ec);
+        std::cout << "[PASS] Test 12: Cross-Version SQLite Schema Migration & Lossless Auto-Backup Snapshot\n";
     }
 
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams

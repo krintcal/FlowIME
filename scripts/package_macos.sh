@@ -7,8 +7,8 @@ DIST_DIR="$ROOT_DIR/dist"
 STAGE_DIR="$BUILD_DIR/pkg_stage"
 SCRIPTS_STAGE="$BUILD_DIR/pkg_scripts"
 DMG_STAGE="$BUILD_DIR/dmg_stage"
-VERSION="0.7.0-beta"
-PKG_VERSION="0.7.0"
+VERSION="0.8.0-beta"
+PKG_VERSION="0.8.0"
 ARCH="$(uname -m)"
 
 if [ ! -d "$BUILD_DIR/FlowIME.app" ] || [ ! -d "$BUILD_DIR/app/FlowIME.app" ]; then

@@ -148,8 +148,37 @@ final class SettingsViewModel: ObservableObject {
     @Published var imeEnabled: Bool = false
     @Published var imeInstalled: Bool = false
 
+    // v0.8.0 Onboarding wizard & diagnostics
+    @Published var showOnboarding: Bool = false
+    @Published var onboardingStep: Int = 0
+    @Published var crashLogCount: Int = 0
+
     init() {
+        DiagnosticsManager.shared.installCrashHandlers(processName: "FlowIME-Settings")
         reloadAll()
+        crashLogCount = DiagnosticsManager.shared.recentCrashLogCount()
+        let done = UserDefaults.standard.bool(forKey: "flowime.onboardingCompleted")
+        if !done && !imeEnabled {
+            showOnboarding = true
+        }
+    }
+
+    func completeOnboarding() {
+        UserDefaults.standard.set(true, forKey: "flowime.onboardingCompleted")
+        showOnboarding = false
+    }
+
+    func exportDiagnosticsZip() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "FlowIME-Diagnostics.zip"
+        panel.allowedContentTypes = [.zip]
+        panel.title = "导出隐私安全诊断包 (.zip)"
+        if panel.runModal() == .OK, let url = panel.url {
+            let packsSummary = packs.map { "\($0.name) [\($0.enabled ? "ON" : "OFF")] entries=\($0.entryCount)" }.joined(separator: "\n")
+            let statsSummary = "entries=\(stats.entries) bigrams=\(stats.bigrams) trigrams=\(stats.trigrams) totalChars=\(typingStats.totalChars)"
+            let ok = DiagnosticsManager.shared.exportDiagnosticsZip(to: url, packsSummary: packsSummary, statsSummary: statsSummary)
+            showStatus(ok ? "已导出诊断包（不含个人词库与输入内容）" : "导出诊断包失败", isError: !ok)
+        }
     }
 
     var effectiveAccentColor: Color {
@@ -515,7 +544,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("FlowIME/0.7.0-beta", forHTTPHeaderField: "User-Agent")
+        req.setValue("FlowIME/0.8.0-beta", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -529,11 +558,11 @@ final class SettingsViewModel: ObservableObject {
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = obj["tag_name"] as? String else {
-                    self.updateStatusText = "当前已是最新本地构建（v0.7.0-beta）"
+                    self.updateStatusText = "当前已是最新本地构建（v0.8.0-beta）"
                     return
                 }
                 let html = obj["html_url"] as? String
-                if tag == "v0.7.0-beta" || tag == "0.7.0-beta" {
+                if tag == "v0.8.0-beta" || tag == "0.8.0-beta" {
                     self.updateStatusText = "当前已是最新版本（\(tag)）"
                 } else {
                     self.updateStatusText = "发现新版本：\(tag)"
@@ -647,7 +676,7 @@ struct SettingsRootView: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
-                        Text("v0.7.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
+                        Text("v0.8.0-beta").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -725,6 +754,148 @@ struct SettingsRootView: View {
             }
         }
         .frame(minWidth: 800, minHeight: 580)
+        .sheet(isPresented: $vm.showOnboarding) {
+            onboardingSheet
+        }
+    }
+
+    // MARK: - v0.8.0 First-Run 4-Step Onboarding Wizard
+
+    private var onboardingSheet: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("欢迎使用 FlowIME").font(.title3).fontWeight(.semibold)
+                    Text("第 \(vm.onboardingStep + 1) / 4 步 · 10 秒完成最佳配置").font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("跳过") { vm.completeOnboarding() }.buttonStyle(.plain).foregroundColor(.secondary)
+            }
+            .padding(20)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch vm.onboardingStep {
+                    case 0:
+                        Text("1. 启用系统输入法").font(.headline)
+                        Text("点击下方按钮将自动注册并启用 FlowIME，之后即可按 Control + 空格或地球键切换。").font(.system(size: 13)).foregroundColor(.secondary)
+                        HStack(spacing: 12) {
+                            Image(systemName: vm.imeEnabled ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                .font(.system(size: 20))
+                                .foregroundColor(vm.imeEnabled ? .green : .orange)
+                            Text(vm.imeEnabled ? "FlowIME 已成功启用" : "尚未在系统输入源中启用").font(.system(size: 13.5, weight: .medium))
+                            Spacer()
+                            Button(vm.imeEnabled ? "重新检测" : "一键注册并启用") { vm.registerAndEnableInSystem() }
+                                .buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                        }
+                        .padding(14)
+                        .background(Color(nsColor: .controlBackgroundColor))
+                        .cornerRadius(10)
+                    case 1:
+                        Text("2. 选择你习惯的拼音方案").font(.headline)
+                        Text("支持全拼与主流双拼方案，均内置漏键补全与邻键纠错。").font(.system(size: 13)).foregroundColor(.secondary)
+                        VStack(spacing: 8) {
+                            ForEach([
+                                (UInt32(0), "全拼（默认）", "标准汉语拼音 + 智能纠错"),
+                                (UInt32(1), "小鹤双拼", "经典双拼方案，含双键倒序容错"),
+                                (UInt32(2), "自然码双拼", "自然码键位映射"),
+                                (UInt32(3), "微软双拼", "Windows / macOS 微软双拼键位"),
+                                (UInt32(4), "搜狗双拼", "搜狗双拼键位映射"),
+                            ], id: \.0) { code, title, desc in
+                                let active = (vm.schema == code)
+                                Button {
+                                    vm.schema = code
+                                    vm.pushConfig()
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(title).font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
+                                            Text(desc).font(.system(size: 11.5)).foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        if active {
+                                            Image(systemName: "checkmark.circle.fill").foregroundColor(accentSwiftUI)
+                                        }
+                                    }
+                                    .padding(.horizontal, 12).padding(.vertical, 9)
+                                    .background(active ? accentSwiftUI.opacity(0.10) : Color(nsColor: .controlBackgroundColor))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? accentSwiftUI : Color.primary.opacity(0.08), lineWidth: active ? 1.2 : 0.5))
+                                    .cornerRadius(8)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    case 2:
+                        Text("3. 挑选候选窗视觉风格").font(.headline)
+                        Text("随时可在「外观」页自定义字号、圆角或导入/导出 JSON 皮肤。").font(.system(size: 13)).foregroundColor(.secondary)
+                        HStack(spacing: 8) {
+                            ForEach(FlowVisualStyle.allCases) { st in
+                                let active = (vm.visualStyle == st)
+                                Button { vm.applyVisualPreset(st) } label: {
+                                    VStack(spacing: 3) {
+                                        Text(st.title).font(.system(size: 12, weight: active ? .semibold : .regular))
+                                            .foregroundColor(active ? .white : .primary)
+                                        Text(st.subtitle).font(.system(size: 9.5))
+                                            .foregroundColor(active ? .white.opacity(0.85) : .secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity).padding(.vertical, 10).padding(.horizontal, 4)
+                                    .background(active ? accentSwiftUI : Color(nsColor: .controlBackgroundColor))
+                                    .cornerRadius(8)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    default:
+                        Text("4. 迁移旧词库或按需装词包（可选）").font(.headline)
+                        Text("支持一键导入搜狗 .scel、Rime .dict.yaml 或纯文本词库，自动标注多音字拼音。").font(.system(size: 13)).foregroundColor(.secondary)
+                        HStack(spacing: 10) {
+                            Button("导入搜狗 / Rime / 文本词库...") { pickAndImport(asPack: true) }
+                                .buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                        }
+                        VStack(spacing: 8) {
+                            ForEach(CuratedPackItem.catalog.prefix(3)) { item in
+                                let installed = vm.isCuratedInstalled(item)
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name).font(.system(size: 13, weight: .medium))
+                                        Text(item.subtitle).font(.system(size: 11)).foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    if installed {
+                                        Text("已安装").font(.system(size: 11.5)).foregroundColor(accentSwiftUI)
+                                    } else {
+                                        Button("安装") { vm.installCuratedPack(item) }.buttonStyle(.bordered).controlSize(.small)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color(nsColor: .controlBackgroundColor))
+                                .cornerRadius(8)
+                            }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+
+            Divider()
+
+            HStack {
+                if vm.onboardingStep > 0 {
+                    Button("上一步") { vm.onboardingStep -= 1 }.buttonStyle(.bordered)
+                }
+                Spacer()
+                if vm.onboardingStep < 3 {
+                    Button("下一步") { vm.onboardingStep += 1 }
+                        .buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                } else {
+                    Button("开始使用") { vm.completeOnboarding() }
+                        .buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                }
+            }
+            .padding(16)
+        }
+        .frame(width: 560, height: 420)
     }
 
     // MARK: - Native macOS Grouped Row Helpers
@@ -1564,10 +1735,10 @@ struct SettingsRootView: View {
                 switchRow("长句语义重排", subtitle: "本地辅助优化长句通顺度", isOn: $vm.rerankerEnabled) { vm.pushConfig() }
             }
 
-            settingsSection(title: "软件更新", footer: "仅在点击按钮时检查版本，不进行任何后台静默联网。") {
+            settingsSection(title: "软件更新与诊断", footer: "诊断包仅包含系统版本、配置与崩溃堆栈日志，绝不包含个人词库或任何输入文本。") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 v0.7.0-beta").font(.system(size: 13))
+                        Text("当前版本 v0.8.0-beta").font(.system(size: 13))
                         if !vm.updateStatusText.isEmpty {
                             Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }
@@ -1582,6 +1753,36 @@ struct SettingsRootView: View {
                     } else {
                         Button("检查更新") { vm.checkForUpdates() }.buttonStyle(.bordered).controlSize(.small)
                     }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 11)
+
+                rowDivider()
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("本地崩溃日志与诊断导出").font(.system(size: 13))
+                        Text(vm.crashLogCount > 0 ? "检测到 \(vm.crashLogCount) 份历史崩溃记录" : "运行稳定，暂无崩溃记录")
+                            .font(.system(size: 11.5)).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button("日志目录") {
+                        NSWorkspace.shared.open(DiagnosticsManager.shared.logsDirectory)
+                    }.buttonStyle(.bordered).controlSize(.small)
+                    Button("导出诊断包 (.zip)") {
+                        vm.exportDiagnosticsZip()
+                    }.buttonStyle(.bordered).controlSize(.small)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 11)
+
+                rowDivider()
+
+                HStack {
+                    Text("首次安装引导向导").font(.system(size: 13))
+                    Spacer()
+                    Button("重新打开向导") {
+                        vm.onboardingStep = 0
+                        vm.showOnboarding = true
+                    }.buttonStyle(.bordered).controlSize(.small)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 11)
             }

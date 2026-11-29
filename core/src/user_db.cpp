@@ -4,9 +4,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <random>
 #include <sqlite3.h>
 #include <sstream>
+
+namespace fs = std::filesystem;
 
 namespace flowime {
 
@@ -63,13 +66,61 @@ uint64_t UserDatabase::bigram_key(std::string_view prev, std::string_view curr) 
 
 bool UserDatabase::open(const std::string& db_path) {
     close();
+    std::error_code ec;
+    const bool file_existed = fs::exists(db_path, ec) && fs::file_size(db_path, ec) > 0;
+
     if (sqlite3_open(db_path.c_str(), &db_) != SQLITE_OK) {
         if (db_) { sqlite3_close(db_); db_ = nullptr; }
         return false;
     }
 
+    constexpr int kCurrentSchemaVersion = 3;
+    int existing_ver = 0;
+    {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_, "PRAGMA user_version;", -1, &st, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                existing_ver = sqlite3_column_int(st, 0);
+            }
+            sqlite3_finalize(st);
+        }
+    }
+
+    // Before migrating an existing older database, take a lossless backup snapshot (keep latest 3)
+    if (file_existed && existing_ver < kCurrentSchemaVersion) {
+        fs::path src(db_path);
+        fs::path bak_dir = src.parent_path() / "backups";
+        fs::create_directories(bak_dir, ec);
+        fs::path bak_file = bak_dir / (src.filename().string() + ".v" + std::to_string(existing_ver) + ".bak");
+        fs::copy_file(src, bak_file, fs::copy_options::overwrite_existing, ec);
+        // Prune older snapshots beyond 3
+        std::vector<fs::directory_entry> baks;
+        for (const auto& entry : fs::directory_iterator(bak_dir, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".bak") {
+                baks.push_back(entry);
+            }
+        }
+        if (baks.size() > 3) {
+            std::sort(baks.begin(), baks.end(), [](const auto& a, const auto& b) {
+                std::error_code e1, e2;
+                return a.last_write_time(e1) > b.last_write_time(e2);
+            });
+            for (size_t i = 3; i < baks.size(); ++i) {
+                fs::remove(baks[i].path(), ec);
+            }
+        }
+    }
+
     sqlite3_exec(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=3000;", nullptr, nullptr, nullptr);
     init_schema();
+    if (existing_ver < kCurrentSchemaVersion) {
+        // Idempotent column migrations for legacy v0.1-v0.3 databases missing newer columns
+        sqlite3_exec(db_, "ALTER TABLE user_words ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+        sqlite3_exec(db_, "ALTER TABLE snippets ADD COLUMN is_dynamic INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+        sqlite3_exec(db_, "ALTER TABLE snippets ADD COLUMN priority INTEGER NOT NULL DEFAULT 100;", nullptr, nullptr, nullptr);
+        std::string ver_sql = "PRAGMA user_version = " + std::to_string(kCurrentSchemaVersion) + ";";
+        sqlite3_exec(db_, ver_sql.c_str(), nullptr, nullptr, nullptr);
+    }
     init_device_id();
     load_caches_from_db();
     seed_default_snippets();

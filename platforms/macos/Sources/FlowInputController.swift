@@ -36,10 +36,24 @@ final class FlowInputController: IMKInputController {
         "com.tinyspeck.slackmacgap",
         "md.obsidian",
         "notion.id",
+        "com.electron.lark",
+        "com.bytedance.feishu",
+        "com.kingsoft.wpsoffice.mac",
+        "com.microsoft.Word",
+    ]
+
+    private static let remoteDesktopBundleIds: Set<String> = [
+        "com.microsoft.rdc.macos",
+        "com.microsoft.rdc.osx.beta",
+        "tv.parsec.www",
+        "com.moonlight-stream.Moonlight",
+        "com.todesk.mac",
+        "com.oray.sunlogin.macclient",
     ]
 
     private func isVimOrTerminalClient(_ bundleId: String) -> Bool {
         if Self.vimTerminalBundleIds.contains(bundleId) { return true }
+        if Self.remoteDesktopBundleIds.contains(bundleId) { return true }
         return bundleId.hasPrefix("com.jetbrains.")
     }
 
@@ -63,6 +77,11 @@ final class FlowInputController: IMKInputController {
         let resp = EngineBridge.shared.commitRaw()
         if let text = resp.commitText, !text.isEmpty {
             client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        } else {
+            let marked = client?.markedRange() ?? NSRange(location: NSNotFound, length: 0)
+            if marked.location != NSNotFound && marked.length > 0 {
+                client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            }
         }
         CandidatePanel.shared.hidePanel()
         super.deactivateServer(sender)
@@ -73,6 +92,11 @@ final class FlowInputController: IMKInputController {
         let resp = EngineBridge.shared.commitRaw()
         if let text = resp.commitText, !text.isEmpty {
             client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        } else {
+            let marked = client?.markedRange() ?? NSRange(location: NSNotFound, length: 0)
+            if marked.location != NSNotFound && marked.length > 0 {
+                client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            }
         }
         CandidatePanel.shared.hidePanel()
     }
@@ -329,6 +353,7 @@ final class FlowInputController: IMKInputController {
     private func syncClientContext(_ client: (any IMKTextInput)?) {
         guard let client = client else { return }
         let bundleId = client.bundleIdentifier() ?? ""
+        DiagnosticsManager.shared.setActiveClientBundleId(bundleId)
 
         // Never overwrite surroundingBefore while marked composition text is active:
         // Chrome/Electron/WebKit include the underlined pinyin ("shuan'sai") in attributedSubstring(selectedRange - N),
@@ -414,6 +439,14 @@ final class FlowInputController: IMKInputController {
                 lastValidCaretRect = lineRect
                 return lineRect
             }
+            let marked = client.markedRange()
+            if marked.location != NSNotFound && marked.location > 0 {
+                client.attributes(forCharacterIndex: marked.location, lineHeightRectangle: &lineRect)
+                if isReasonableScreenRect(lineRect) {
+                    lastValidCaretRect = lineRect
+                    return lineRect
+                }
+            }
         }
         if let axRect = queryAccessibilityCaretRect(), isReasonableScreenRect(axRect) {
             lastValidCaretRect = axRect
@@ -424,7 +457,8 @@ final class FlowInputController: IMKInputController {
     }
 
     private func isReasonableScreenRect(_ r: NSRect) -> Bool {
-        if r.origin == .zero && r.size == .zero { return false }
+        // Reject bogus (0,0,w,h) rects returned by Spotlight / Raycast / Electron before layout settles
+        if r.origin.x <= 1.0 && r.origin.y <= 1.0 { return false }
         if r.height < 1 || r.height > 200 { return false }
         for screen in NSScreen.screens {
             if screen.frame.insetBy(dx: -40, dy: -40).contains(r.origin) {

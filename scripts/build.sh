@@ -118,6 +118,7 @@ COMMON_SWIFT_FLAGS=(
 swiftc \
     "${COMMON_SWIFT_FLAGS[@]}" \
     -framework InputMethodKit \
+    "$ROOT_DIR/platforms/macos/Sources/DiagnosticsManager.swift" \
     "$ROOT_DIR/platforms/macos/Sources/EngineBridge.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ClipboardManager.swift" \
     "$ROOT_DIR/platforms/macos/Sources/CoreMLReranker.swift" \
@@ -147,6 +148,7 @@ mkdir -p "$SETTINGS_BUNDLE/Contents/MacOS" "$SETTINGS_BUNDLE/Contents/Resources"
 swiftc \
     "${COMMON_SWIFT_FLAGS[@]}" \
     -framework SwiftUI \
+    "$ROOT_DIR/platforms/macos/Sources/DiagnosticsManager.swift" \
     "$ROOT_DIR/platforms/macos/Sources/EngineBridge.swift" \
     "$ROOT_DIR/platforms/macos/Sources/InputSourceRegistrar.swift" \
     "$ROOT_DIR/platforms/macos/Sources/ClipboardManager.swift" \
@@ -164,7 +166,7 @@ codesign --force --deep --sign - "$SETTINGS_BUNDLE" 2>/dev/null || true
 
 echo "==> [7/7] Build verification complete!"
 echo ""
-echo "✅ FlowIME v0.7.0-beta Build succeeded!"
+echo "✅ FlowIME v0.8.0-beta Build succeeded!"
 echo "   Input Method:   $APP_BUNDLE"
 echo "   Companion App:  $SETTINGS_BUNDLE"
 echo "   Desktop Dict:   $BASE_FDICT"

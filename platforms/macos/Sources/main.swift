@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var server: IMKServer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DiagnosticsManager.shared.installCrashHandlers(processName: "FlowIME-IMKit")
         _ = EngineBridge.shared
         _ = CoreMLRerankerBridge.shared
 

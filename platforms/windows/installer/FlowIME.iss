@@ -2,7 +2,7 @@
 ; Compiles into FlowIME-Windows-x64-Setup.exe (automated in GitHub Actions)
 
 #define MyAppName "FlowIME"
-#define MyAppVersion "0.7.0-beta"
+#define MyAppVersion "0.8.0-beta"
 #define MyAppPublisher "FlowIME"
 #define MyAppExeName "FlowIMESettings.exe"
 
