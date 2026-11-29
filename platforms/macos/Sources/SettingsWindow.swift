@@ -1846,47 +1846,50 @@ struct SettingsRootView: View {
     ) -> some View {
         let isDark = darkOverride ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         let st = vm.visualStyle
-        let monoDarkInvert = (st == .minimalFlat && isDark)
+        let isFloatingPill = (st == .wechatFresh && vm.layout == .horizontal && !expandedGrid)
+        let isKeycap = (st == .minimalFlat)
+        let isSerif = (st == .warmPaper)
         let cardBg: Color = {
             switch st {
             case .macOSNative:
                 return isDark ? Color(red: 0.13, green: 0.14, blue: 0.16).opacity(vm.panelOpacity * 0.72) : Color.white.opacity(vm.panelOpacity * 0.68)
             case .wechatFresh:
-                return isDark ? Color(red: 0.125, green: 0.132, blue: 0.14).opacity(0.96) : Color(red: 0.996, green: 0.998, blue: 0.996)
+                return isDark ? Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.90) : Color.white.opacity(0.92)
             case .minimalFlat:
-                return isDark ? Color(red: 0.08, green: 0.08, blue: 0.085) : Color(white: 0.992)
+                return isDark ? Color(red: 0.10, green: 0.105, blue: 0.12) : Color(red: 0.90, green: 0.91, blue: 0.93)
             case .warmPaper:
                 return isDark ? Color(red: 0.135, green: 0.115, blue: 0.092) : Color(red: 0.969, green: 0.945, blue: 0.890)
             case .compactGeek:
                 return isDark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color(red: 0.965, green: 0.972, blue: 0.982)
             }
         }()
-        let textPrimary: Color = (st == .warmPaper)
+        let textPrimary: Color = isSerif
             ? (isDark ? Color(red: 0.94, green: 0.89, blue: 0.81) : Color(red: 0.23, green: 0.18, blue: 0.13))
             : (isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.88))
-        let textSecondary: Color = (st == .warmPaper)
+        let textSecondary: Color = isSerif
             ? (isDark ? Color(red: 0.72, green: 0.65, blue: 0.56).opacity(0.78) : Color(red: 0.45, green: 0.37, blue: 0.28).opacity(0.65))
             : (isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42))
         let effRadius: CGFloat = {
+            if isFloatingPill { return 999 }
             switch st {
             case .compactGeek: return 6
-            case .minimalFlat: return 8
+            case .minimalFlat: return 10
             case .wechatFresh: return max(vm.cornerRadius, 14)
             default: return vm.cornerRadius
             }
         }()
         let pillRadius: CGFloat = {
+            if isFloatingPill { return 999 }
             switch st {
             case .compactGeek: return 4
-            case .minimalFlat: return 5
-            case .wechatFresh: return 9
+            case .minimalFlat: return 6
             default: return max(6, effRadius - 4)
             }
         }()
         let borderCol: Color = {
             switch st {
-            case .wechatFresh: return isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)
-            case .minimalFlat: return isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.14)
+            case .wechatFresh: return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+            case .minimalFlat: return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
             case .warmPaper: return isDark ? Color(red: 0.36, green: 0.30, blue: 0.23) : Color(red: 0.84, green: 0.78, blue: 0.68)
             case .compactGeek: return isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.10)
             case .macOSNative: return isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)
@@ -1894,7 +1897,7 @@ struct SettingsRootView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
-            if vm.showPreeditInPanel && (!preedit.isEmpty || auxHint != nil) {
+            if !isFloatingPill && vm.showPreeditInPanel && (!preedit.isEmpty || auxHint != nil) {
                 HStack {
                     if !preedit.isEmpty {
                         Text(preedit)
@@ -1911,22 +1914,21 @@ struct SettingsRootView: View {
             }
 
             if vm.layout == .horizontal {
-                HStack(spacing: st == .compactGeek ? 3 : 5) {
+                HStack(spacing: st == .compactGeek ? 3 : (isKeycap ? 6 : 5)) {
+                    if isFloatingPill && vm.showPreeditInPanel && !preedit.isEmpty {
+                        Text(preedit)
+                            .font(.system(size: vm.fontSize - 2.4, weight: .medium))
+                            .foregroundColor(accentSwiftUI)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(accentSwiftUI.opacity(isDark ? 0.22 : 0.12))
+                            .clipShape(Capsule())
+                    }
                     ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                         let sel = (idx == highlighted)
-                        let selNumCol: Color = sel ? (monoDarkInvert ? .black.opacity(0.65) : .white.opacity(0.85)) : textSecondary
-                        let selTxtCol: Color = sel ? (monoDarkInvert ? .black : .white) : textPrimary
-                        let selBg: Color = {
-                            guard sel else { return .clear }
-                            switch st {
-                            case .minimalFlat:
-                                return isDark ? Color(white: 0.95) : Color(red: 0.11, green: 0.11, blue: 0.12)
-                            case .warmPaper:
-                                return vm.useCustomAccent ? accentSwiftUI : Color(red: 0.72, green: 0.42, blue: 0.17)
-                            case .macOSNative, .wechatFresh, .compactGeek:
-                                return accentSwiftUI
-                            }
-                        }()
+                        let selNumCol: Color = sel ? .white.opacity(0.85) : textSecondary
+                        let selTxtCol: Color = sel ? .white : textPrimary
+                        let keycapBg: Color = isDark ? Color(red: 0.18, green: 0.19, blue: 0.22) : Color(white: 0.995)
+                        let keycapLip: Color = isDark ? Color.black.opacity(0.85) : Color(red: 0.74, green: 0.76, blue: 0.80)
                         Button { onSelect(idx) } label: {
                             HStack(spacing: st == .compactGeek ? 4 : 5) {
                                 let numStr = vm.numberStyle.format(idx)
@@ -1934,13 +1936,23 @@ struct SettingsRootView: View {
                                     Text(numStr).font(.system(size: vm.fontSize - 3.0, weight: .regular, design: .monospaced))
                                         .foregroundColor(selNumCol)
                                 }
-                                Text(item.text).font(.system(size: vm.fontSize, weight: sel ? .medium : .regular))
+                                Text(item.text)
+                                    .font(isSerif
+                                          ? .custom("Songti SC", size: vm.fontSize + 0.5)
+                                          : .system(size: vm.fontSize, weight: sel ? .medium : .regular))
                                     .foregroundColor(selTxtCol)
                             }
-                            .padding(.horizontal, st == .compactGeek ? 7 : (st == .wechatFresh ? 10.5 : 9))
-                            .padding(.vertical, st == .compactGeek ? 4 : (st == .wechatFresh ? 6 : 5.5))
-                            .background(selBg)
+                            .padding(.horizontal, st == .compactGeek ? 7 : (isFloatingPill ? 11 : 9))
+                            .padding(.vertical, st == .compactGeek ? 4 : 5.5)
+                            .background(sel ? accentSwiftUI : (isKeycap ? keycapBg : Color.clear))
                             .clipShape(RoundedRectangle(cornerRadius: pillRadius, style: .continuous))
+                            .overlay {
+                                if isKeycap && !sel {
+                                    RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
+                                        .stroke(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08), lineWidth: 0.7)
+                                }
+                            }
+                            .shadow(color: (isKeycap && !sel) ? keycapLip : .clear, radius: 0, x: 0, y: 2.2)
                         }.buttonStyle(.plain)
                     }
                     if hasPrev || hasNext {

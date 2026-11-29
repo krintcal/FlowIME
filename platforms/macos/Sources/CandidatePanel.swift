@@ -65,9 +65,9 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .macOSNative: return "原生毛玻璃"
-        case .wechatFresh: return "微信清雅"
-        case .minimalFlat: return "极简墨白"
-        case .warmPaper: return "纸感护眼"
+        case .wechatFresh: return "灵动全胶囊"
+        case .minimalFlat: return "机械键帽"
+        case .warmPaper: return "纸感书卷"
         case .compactGeek: return "紧凑极客"
         }
     }
@@ -75,9 +75,9 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .macOSNative: return "通透毛玻璃 · 实心胶囊"
-        case .wechatFresh: return "温润瓷白 · 舒展绿胶囊"
-        case .minimalFlat: return "高对比黑白 · 哑光反相"
-        case .warmPaper: return "宣纸米白 · 暖棕护眼"
+        case .wechatFresh: return "单行超级药丸 · 拼音内联"
+        case .minimalFlat: return "独立 3D 键帽 · 立体触感"
+        case .warmPaper: return "宣纸暖底 · 宋体书卷风"
         case .compactGeek: return "高密度单行 · 利落小圆角"
         }
     }
@@ -343,6 +343,7 @@ final class CandidateCanvasView: NSView {
     private var prevBtnRect: NSRect = .zero
     private var nextBtnRect: NSRect = .zero
     private var expandBtnRect: NSRect = .zero
+    private var inlinePreeditRect: NSRect = .zero
     private var controlDividerX: CGFloat? = nil
     private var hoveredIndex: Int? = nil
     private var hoveredControl: Int = 0 // 0=none, 1=prev, 2=next, 3=expand
@@ -415,19 +416,21 @@ final class CandidateCanvasView: NSView {
 
         let settings = AppearanceSettings.shared
         let style = settings.visualStyle
+        let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
         let cr: CGFloat = {
+            if isFloatingPill { return size.height / 2.0 }
             switch style {
             case .compactGeek: return 6
-            case .minimalFlat: return 8
+            case .minimalFlat: return 10
             case .wechatFresh: return max(settings.cornerRadius, 14)
             default: return settings.cornerRadius
             }
         }()
         let pillCr: CGFloat = {
+            if isFloatingPill { return (settings.fontSize + 14) / 2.0 }
             switch style {
             case .compactGeek: return 4
-            case .minimalFlat: return 5
-            case .wechatFresh: return 9
+            case .minimalFlat: return 6
             default: return max(6, cr - 4)
             }
         }()
@@ -446,18 +449,23 @@ final class CandidateCanvasView: NSView {
             rimLayer.frame = NSRect(x: cr * 0.5, y: 0.5, width: max(0, boundsRect.width - cr), height: 0.5)
             rimLayer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.18) : NSColor.white.withAlphaComponent(0.78)).cgColor
         case .wechatFresh:
+            // Floating Pill (Dynamic Island-inspired sleek capsule)
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.125, green: 0.132, blue: 0.14, alpha: 0.96)
-                : NSColor(red: 0.996, green: 0.998, blue: 0.996, alpha: 0.98)
+                ? NSColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 0.88)
+                : NSColor(white: 1.0, alpha: 0.92)
             ).cgColor
-            rimLayer.isHidden = true
+            rimLayer.isHidden = false
+            rimLayer.frame = NSRect(x: cr * 0.7, y: 0.5, width: max(0, boundsRect.width - cr * 1.4), height: 0.5)
+            rimLayer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.white.withAlphaComponent(0.85)).cgColor
         case .minimalFlat:
+            // Mechanical Keycap tray base (recessed matte tray)
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.08, green: 0.08, blue: 0.085, alpha: 0.99)
-                : NSColor(white: 0.992, alpha: 0.99)
+                ? NSColor(red: 0.10, green: 0.105, blue: 0.12, alpha: 0.98)
+                : NSColor(red: 0.90, green: 0.91, blue: 0.93, alpha: 0.98)
             ).cgColor
             rimLayer.isHidden = true
         case .warmPaper:
+            // Warm Xuan Paper + Editorial Serif
             tintLayer.backgroundColor = (dark
                 ? NSColor(red: 0.135, green: 0.115, blue: 0.092, alpha: 0.98)
                 : NSColor(red: 0.969, green: 0.945, blue: 0.890, alpha: 0.99)
@@ -492,20 +500,26 @@ final class CandidateCanvasView: NSView {
 
     private func computeLayout(for resp: FlowResponse) -> NSSize {
         let settings = AppearanceSettings.shared
-        let activeFont = NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
+        let style = settings.visualStyle
+        let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
+        let isSerif = (style == .warmPaper)
+        let activeFont: NSFont = isSerif
+            ? (NSFont(name: "Songti SC", size: settings.fontSize + 0.5) ?? NSFont.systemFont(ofSize: settings.fontSize, weight: .medium))
+            : NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
         let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
         let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
         let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
 
-        let padX: CGFloat = (settings.visualStyle == .compactGeek) ? 7 : 10
-        let padY: CGFloat = (settings.visualStyle == .compactGeek) ? 5 : 8
-        let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
-        let headerHeight: CGFloat = showHeader ? ((settings.visualStyle == .compactGeek) ? 25 : 30) : 0
+        let padX: CGFloat = (style == .compactGeek) ? 7 : (isFloatingPill ? 12 : 10)
+        let padY: CGFloat = (style == .compactGeek) ? 5 : (isFloatingPill ? 6 : 8)
+        let showHeader = !isFloatingPill && settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
+        let headerHeight: CGFloat = showHeader ? ((style == .compactGeek) ? 25 : 30) : 0
 
         itemRects.removeAll()
         prevBtnRect = .zero
         nextBtnRect = .zero
         expandBtnRect = .zero
+        inlinePreeditRect = .zero
         controlDividerX = nil
 
         // Mode A: 5x5 Expandable Multi-Row Candidate Grid
@@ -542,8 +556,16 @@ final class CandidateCanvasView: NSView {
         if settings.layout == .horizontal {
             var curX: CGFloat = padX
             let rowY: CGFloat = padY + headerHeight
-            let compact = (settings.visualStyle == .compactGeek)
+            let compact = (style == .compactGeek)
+            let isKeycap = (style == .minimalFlat)
             let rowHeight: CGFloat = compact ? (settings.fontSize + 10) : (settings.fontSize + 14)
+
+            // Floating Pill: inline preedit badge on the left of the single-row super-capsule
+            if isFloatingPill, settings.showPreeditInPanel, let pre = resp.preeditDisplay, !pre.isEmpty {
+                let preW = min(pre.size(withAttributes: [.font: preeditFont]).width + 18, 160)
+                inlinePreeditRect = NSRect(x: curX, y: rowY + 2, width: ceil(preW), height: rowHeight - 4)
+                curX += ceil(preW) + 8
+            }
 
             let maxItemTextW: CGFloat = 220
             let hideNum = (settings.numberStyle == .hidden)
@@ -556,10 +578,10 @@ final class CandidateCanvasView: NSView {
                 if let c = item.comment, !c.isEmpty {
                     commentW = min(c.size(withAttributes: [.font: commentFont]).width, 64) + 6
                 }
-                let sidePad: CGFloat = compact ? 7 : 9.5
+                let sidePad: CGFloat = compact ? 7 : (isFloatingPill ? 11 : 9.5)
                 let w = ceil(sidePad + numW + clampedTextW + commentW + sidePad)
                 itemRects.append(NSRect(x: curX, y: rowY, width: w, height: rowHeight))
-                curX += w + (compact ? 3 : 5)
+                curX += w + (compact ? 3 : (isKeycap ? 6 : 5))
             }
 
             if resp.hasPrevPage || resp.hasNextPage {
@@ -633,26 +655,11 @@ final class CandidateCanvasView: NSView {
         let targetFrame = itemRects[resp.highlightedIndex]
         let settings = AppearanceSettings.shared
         let accent = settings.effectiveAccentColor
-        let style = settings.visualStyle
-        let dark = isDark
 
+        // Every visual style respects the user's chosen accent color 100%
         highlightLayer.borderWidth = 0
         highlightLayer.borderColor = nil
-        switch style {
-        case .minimalFlat:
-            // High-contrast monochrome inverted pill (ink black in light mode, pure white in dark mode)
-            highlightLayer.backgroundColor = (dark
-                ? NSColor(white: 0.95, alpha: 1.0)
-                : NSColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
-            ).cgColor
-        case .warmPaper:
-            highlightLayer.backgroundColor = (settings.useCustomAccent
-                ? accent
-                : NSColor(red: 0.72, green: 0.42, blue: 0.17, alpha: 1.0)
-            ).cgColor
-        case .macOSNative, .wechatFresh, .compactGeek:
-            highlightLayer.backgroundColor = accent.cgColor
-        }
+        highlightLayer.backgroundColor = accent.cgColor
 
         if !animated || highlightLayer.opacity == 0 {
             CATransaction.begin()
@@ -704,18 +711,25 @@ final class CandidateCanvasView: NSView {
     private func drawForeground(_ dirtyRect: NSRect) {
         guard let resp = response else { return }
         let settings = AppearanceSettings.shared
-        let font = NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
-        let activeFont = NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
+        let style = settings.visualStyle
+        let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
+        let isKeycap = (style == .minimalFlat)
+        let isSerif = (style == .warmPaper)
+        let font: NSFont = isSerif
+            ? (NSFont(name: "Songti SC", size: settings.fontSize + 0.5) ?? NSFont.systemFont(ofSize: settings.fontSize, weight: .regular))
+            : NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
+        let activeFont: NSFont = isSerif
+            ? (NSFont(name: "Songti SC", size: settings.fontSize + 0.5) ?? NSFont.systemFont(ofSize: settings.fontSize, weight: .medium))
+            : NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
         let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
         let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
         let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
 
         let dark = isDark
-        let style = settings.visualStyle
-        let primaryText: NSColor = (style == .warmPaper)
+        let primaryText: NSColor = isSerif
             ? (dark ? NSColor(red: 0.94, green: 0.89, blue: 0.81, alpha: 1.0) : NSColor(red: 0.23, green: 0.18, blue: 0.13, alpha: 1.0))
             : (dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88))
-        let secondaryText: NSColor = (style == .warmPaper)
+        let secondaryText: NSColor = isSerif
             ? (dark ? NSColor(red: 0.72, green: 0.65, blue: 0.56, alpha: 0.78) : NSColor(red: 0.45, green: 0.37, blue: 0.28, alpha: 0.65))
             : (dark ? NSColor.white.withAlphaComponent(0.46) : NSColor.black.withAlphaComponent(0.42))
         let accent = settings.effectiveAccentColor
@@ -723,7 +737,23 @@ final class CandidateCanvasView: NSView {
         let truncStyle = NSMutableParagraphStyle()
         truncStyle.lineBreakMode = .byTruncatingTail
 
-        let showHeader = settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
+        // Floating Pill inline preedit badge on the left
+        if isFloatingPill && inlinePreeditRect != .zero, let preText = resp.preeditDisplay, !preText.isEmpty {
+            let badgeBg = accent.withAlphaComponent(dark ? 0.22 : 0.12)
+            badgeBg.setFill()
+            let badgePath = NSBezierPath(roundedRect: inlinePreeditRect, xRadius: inlinePreeditRect.height / 2, yRadius: inlinePreeditRect.height / 2)
+            badgePath.fill()
+            let preSize = preText.size(withAttributes: [.font: preeditFont])
+            let py = inlinePreeditRect.minY + (inlinePreeditRect.height - preSize.height) / 2
+            let textRect = NSRect(x: inlinePreeditRect.minX + 9, y: py, width: max(12, inlinePreeditRect.width - 18), height: ceil(preSize.height + 2))
+            preText.draw(in: textRect, withAttributes: [
+                .font: preeditFont,
+                .foregroundColor: accent,
+                .paragraphStyle: truncStyle
+            ])
+        }
+
+        let showHeader = !isFloatingPill && settings.showPreeditInPanel && ((resp.preeditDisplay?.isEmpty == false) || (resp.auxHint != nil))
         if showHeader {
             let preText = resp.preeditDisplay ?? ""
             let hintText = resp.auxHint ?? (resp.expandedGrid ? "选字网格 · Esc 收起" : nil)
@@ -754,17 +784,29 @@ final class CandidateCanvasView: NSView {
         for (idx, item) in resp.candidates.enumerated() where idx < itemRects.count {
             let rect = itemRects[idx]
             let isSelected = (idx == resp.highlightedIndex)
-            let monoDarkInvert = (style == .minimalFlat && dark)
 
-            let numColor: NSColor = isSelected
-                ? (monoDarkInvert ? NSColor.black.withAlphaComponent(0.65) : NSColor.white.withAlphaComponent(0.85))
-                : secondaryText
-            let textColor: NSColor = isSelected
-                ? (monoDarkInvert ? NSColor.black : NSColor.white)
-                : primaryText
-            let commentColor: NSColor = isSelected
-                ? (monoDarkInvert ? NSColor.black.withAlphaComponent(0.60) : NSColor.white.withAlphaComponent(0.80))
-                : secondaryText
+            // Mechanical Keycap: draw 3D tactile keycap body & bottom thickness lip for unselected keys
+            if isKeycap && !isSelected {
+                let lipColor = dark ? NSColor(white: 0.04, alpha: 0.85) : NSColor(red: 0.74, green: 0.76, blue: 0.80, alpha: 1.0)
+                let faceColor = dark ? NSColor(red: 0.18, green: 0.19, blue: 0.22, alpha: 1.0) : NSColor(white: 0.995, alpha: 1.0)
+                let rimCol = dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08)
+
+                let lipRect = NSRect(x: rect.minX, y: rect.minY + 1.5, width: rect.width, height: rect.height)
+                lipColor.setFill()
+                NSBezierPath(roundedRect: lipRect, xRadius: 6, yRadius: 6).fill()
+
+                let faceRect = NSRect(x: rect.minX, y: rect.minY - 0.5, width: rect.width, height: rect.height - 1.5)
+                faceColor.setFill()
+                let facePath = NSBezierPath(roundedRect: faceRect, xRadius: 6, yRadius: 6)
+                facePath.fill()
+                rimCol.setStroke()
+                facePath.lineWidth = 0.7
+                facePath.stroke()
+            }
+
+            let numColor: NSColor = isSelected ? NSColor.white.withAlphaComponent(0.85) : secondaryText
+            let textColor: NSColor = isSelected ? NSColor.white : primaryText
+            let commentColor: NSColor = isSelected ? NSColor.white.withAlphaComponent(0.80) : secondaryText
 
             let compactPad: CGFloat = (settings.visualStyle == .compactGeek) ? 6.5 : 9.0
             let labelStr = resp.expandedGrid ? (idx < 9 ? settings.numberStyle.format(idx) : "·") : settings.numberStyle.format(idx)
@@ -1014,10 +1056,13 @@ final class CandidatePanel: NSPanel {
     func show(response: FlowResponse, caretRect: NSRect) {
         let dark = AppearanceSettings.shared.resolvedIsDark
         let style = AppearanceSettings.shared.visualStyle
+        let size = canvasView.update(with: response)
+        let isFloatingPill = (style == .wechatFresh && AppearanceSettings.shared.layout == .horizontal && !response.expandedGrid)
         let cr: CGFloat = {
+            if isFloatingPill { return size.height / 2.0 }
             switch style {
             case .compactGeek: return 6
-            case .minimalFlat: return 8
+            case .minimalFlat: return 10
             case .wechatFresh: return max(AppearanceSettings.shared.cornerRadius, 14)
             default: return AppearanceSettings.shared.cornerRadius
             }
@@ -1036,9 +1081,9 @@ final class CandidatePanel: NSPanel {
         let borderColor: NSColor = {
             switch style {
             case .wechatFresh:
-                return dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.07)
+                return dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.08)
             case .minimalFlat:
-                return dark ? NSColor.white.withAlphaComponent(0.20) : NSColor.black.withAlphaComponent(0.14)
+                return dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.12)
             case .warmPaper:
                 return dark ? NSColor(red: 0.36, green: 0.30, blue: 0.23, alpha: 1.0) : NSColor(red: 0.84, green: 0.78, blue: 0.68, alpha: 1.0)
             case .compactGeek:
@@ -1049,7 +1094,6 @@ final class CandidatePanel: NSPanel {
         }()
         effectView.layer?.borderColor = borderColor.cgColor
 
-        let size = canvasView.update(with: response)
         effectView.frame = NSRect(origin: .zero, size: size)
         let targetAlpha = AppearanceSettings.shared.panelOpacity
 
