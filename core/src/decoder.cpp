@@ -280,8 +280,11 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             auto ubit = user_boost_map.find(de.word);
             if (ubit != user_boost_map.end()) extra += ubit->second;
             if (de.source == CandidateSource::UserPack) {
-                extra += 1.65;
-                if (de.word.size() >= 9) extra += 0.55; // Strong domain preference for 3+ char specialty terms
+                // Tiered specialty-pack domain boost (only active when user explicitly enables a pack):
+                // 2-char: +1.25 | 3-char: +2.05 | 4+ char specialty phrase: +2.85
+                if (de.word.size() >= 12) extra += 2.85;
+                else if (de.word.size() >= 9) extra += 2.05;
+                else extra += 1.25;
             }
             if (sk.start == 0 && init_ctx != "<s>") {
                 bool from_pack = false;

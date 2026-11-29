@@ -198,9 +198,11 @@ uint16_t read_u16le(const uint8_t* p) {
 
 float calibrate_raw_weight(float raw_w) {
     if (raw_w <= 0.0f) return raw_w;
-    double lp = std::log10((static_cast<double>(raw_w) + 1.0) / 5.0e8);
-    if (lp < -8.5) lp = -8.5;
-    if (lp > -1.2) lp = -1.2;
+    // Calibrate user-pack / THUOCL / Sogou frequencies onto a realistic [-4.6, -2.1] scale
+    // so curated domain words compete fairly with Rime-Ice general vocabulary.
+    double lp = std::log10((static_cast<double>(raw_w) + 50.0) / 1.0e7);
+    if (lp < -4.8) lp = -4.8;
+    if (lp > -2.1) lp = -2.1;
     return static_cast<float>(lp);
 }
 

@@ -74,11 +74,11 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .macOSNative: return "通透系统材质 · 玻璃高光"
-        case .wechatFresh: return "瓷白圆润 · 明快胶囊"
-        case .minimalFlat: return "无模糊无重阴影 · 干净专注"
-        case .warmPaper: return "暖米白纸感 · 久看护眼"
-        case .compactGeek: return "高密度紧凑 · 极小圆角"
+        case .macOSNative: return "通透毛玻璃 · 实心胶囊"
+        case .wechatFresh: return "淡绿微底 · 左竖条清雅"
+        case .minimalFlat: return "零阴影纯平 · 底部下划线"
+        case .warmPaper: return "复古暖纸底 · 暖墨护眼"
+        case .compactGeek: return "高密度极客 · 描边框线"
         }
     }
 }
@@ -415,9 +415,24 @@ final class CandidateCanvasView: NSView {
 
         let settings = AppearanceSettings.shared
         let style = settings.visualStyle
-        let cr = (style == .compactGeek) ? min(settings.cornerRadius, 6) : (style == .wechatFresh ? max(settings.cornerRadius, 12) : settings.cornerRadius)
-        let pillCr = (style == .compactGeek) ? 4 : max(6, cr - 4)
+        let cr: CGFloat = {
+            switch style {
+            case .compactGeek: return 4
+            case .minimalFlat: return 5
+            case .wechatFresh: return max(settings.cornerRadius, 12)
+            default: return settings.cornerRadius
+            }
+        }()
+        let pillCr: CGFloat = {
+            switch style {
+            case .compactGeek: return 3
+            case .minimalFlat: return 0
+            case .wechatFresh: return 7
+            default: return max(6, cr - 4)
+            }
+        }()
         let dark = isDark
+        let accent = settings.effectiveAccentColor
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -425,39 +440,41 @@ final class CandidateCanvasView: NSView {
         switch style {
         case .macOSNative:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.56)
-                : NSColor(white: 1.0, alpha: 0.58)
+                ? NSColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 0.48)
+                : NSColor(white: 1.0, alpha: 0.44)
             ).cgColor
             rimLayer.isHidden = false
             rimLayer.frame = NSRect(x: cr * 0.5, y: 0.5, width: max(0, boundsRect.width - cr), height: 0.5)
-            rimLayer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.68)).cgColor
+            rimLayer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.18) : NSColor.white.withAlphaComponent(0.78)).cgColor
         case .wechatFresh:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 0.88)
-                : NSColor(white: 1.0, alpha: 0.94)
+                ? NSColor(red: 0.11, green: 0.13, blue: 0.12, alpha: 0.94)
+                : NSColor(red: 0.992, green: 1.0, blue: 0.995, alpha: 0.97)
             ).cgColor
             rimLayer.isHidden = true
         case .minimalFlat:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
-                : NSColor(white: 0.995, alpha: 1.0)
+                ? NSColor(red: 0.09, green: 0.095, blue: 0.105, alpha: 1.0)
+                : NSColor(white: 1.0, alpha: 1.0)
             ).cgColor
             rimLayer.isHidden = true
         case .warmPaper:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.14, green: 0.125, blue: 0.11, alpha: 0.96)
-                : NSColor(red: 0.98, green: 0.965, blue: 0.933, alpha: 0.97)
+                ? NSColor(red: 0.15, green: 0.125, blue: 0.10, alpha: 0.98)
+                : NSColor(red: 0.957, green: 0.918, blue: 0.835, alpha: 0.99)
             ).cgColor
             rimLayer.isHidden = true
         case .compactGeek:
             tintLayer.backgroundColor = (dark
-                ? NSColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.94)
-                : NSColor(red: 0.97, green: 0.975, blue: 0.985, alpha: 0.95)
+                ? NSColor(red: 0.08, green: 0.09, blue: 0.115, alpha: 0.96)
+                : NSColor(red: 0.945, green: 0.955, blue: 0.97, alpha: 0.97)
             ).cgColor
-            rimLayer.isHidden = true
+            rimLayer.isHidden = false
+            rimLayer.frame = NSRect(x: 0, y: 0, width: boundsRect.width, height: 2.0)
+            rimLayer.backgroundColor = accent.withAlphaComponent(0.85).cgColor
         }
         highlightLayer.cornerRadius = pillCr
-        hoverLayer.cornerRadius = pillCr
+        hoverLayer.cornerRadius = max(3, pillCr)
         CATransaction.commit()
 
         updateHighlightLayer(animated: hasAnimatedHighlight)
@@ -616,8 +633,34 @@ final class CandidateCanvasView: NSView {
             highlightLayer.opacity = 0
             return
         }
-        let targetFrame = itemRects[resp.highlightedIndex]
-        highlightLayer.backgroundColor = AppearanceSettings.shared.effectiveAccentColor.cgColor
+        let rawTarget = itemRects[resp.highlightedIndex]
+        let settings = AppearanceSettings.shared
+        let accent = settings.effectiveAccentColor
+        let style = settings.visualStyle
+        let dark = isDark
+
+        var targetFrame = rawTarget
+        switch style {
+        case .macOSNative, .warmPaper:
+            highlightLayer.backgroundColor = accent.cgColor
+            highlightLayer.borderWidth = 0
+            highlightLayer.borderColor = nil
+        case .wechatFresh:
+            highlightLayer.backgroundColor = accent.withAlphaComponent(dark ? 0.22 : 0.13).cgColor
+            highlightLayer.borderWidth = 0
+            highlightLayer.borderColor = nil
+        case .minimalFlat:
+            // Pure bottom underline bar — zero background fill!
+            targetFrame = NSRect(x: rawTarget.minX + 6, y: rawTarget.maxY - 2.5, width: max(12, rawTarget.width - 12), height: 2.5)
+            highlightLayer.backgroundColor = accent.cgColor
+            highlightLayer.borderWidth = 0
+            highlightLayer.borderColor = nil
+        case .compactGeek:
+            // Translucent outline box with crisp accent border
+            highlightLayer.backgroundColor = accent.withAlphaComponent(dark ? 0.14 : 0.09).cgColor
+            highlightLayer.borderWidth = 1.5
+            highlightLayer.borderColor = accent.cgColor
+        }
 
         if !animated || highlightLayer.opacity == 0 {
             CATransaction.begin()
@@ -676,8 +719,13 @@ final class CandidateCanvasView: NSView {
         let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
 
         let dark = isDark
-        let primaryText = dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88)
-        let secondaryText = dark ? NSColor.white.withAlphaComponent(0.46) : NSColor.black.withAlphaComponent(0.42)
+        let style = settings.visualStyle
+        let primaryText: NSColor = (style == .warmPaper)
+            ? (dark ? NSColor(red: 0.94, green: 0.89, blue: 0.81, alpha: 1.0) : NSColor(red: 0.23, green: 0.18, blue: 0.13, alpha: 1.0))
+            : (dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88))
+        let secondaryText: NSColor = (style == .warmPaper)
+            ? (dark ? NSColor(red: 0.72, green: 0.65, blue: 0.56, alpha: 0.78) : NSColor(red: 0.45, green: 0.37, blue: 0.28, alpha: 0.65))
+            : (dark ? NSColor.white.withAlphaComponent(0.46) : NSColor.black.withAlphaComponent(0.42))
         let accent = settings.effectiveAccentColor
 
         let truncStyle = NSMutableParagraphStyle()
@@ -714,10 +762,24 @@ final class CandidateCanvasView: NSView {
         for (idx, item) in resp.candidates.enumerated() where idx < itemRects.count {
             let rect = itemRects[idx]
             let isSelected = (idx == resp.highlightedIndex)
+            let isSolidPill = (style == .macOSNative || style == .warmPaper)
 
-            let numColor = isSelected ? NSColor.white.withAlphaComponent(0.85) : secondaryText
-            let textColor = isSelected ? NSColor.white : primaryText
-            let commentColor = isSelected ? NSColor.white.withAlphaComponent(0.80) : secondaryText
+            // WeChat Fresh: crisp 3pt vertical accent indicator on the left edge of selected candidate
+            if isSelected && style == .wechatFresh {
+                accent.setFill()
+                let bar = NSBezierPath(roundedRect: NSRect(x: rect.minX + 1.5, y: rect.minY + 5, width: 3.0, height: max(8, rect.height - 10)), xRadius: 1.5, yRadius: 1.5)
+                bar.fill()
+            }
+
+            let numColor: NSColor = isSelected
+                ? (isSolidPill ? NSColor.white.withAlphaComponent(0.85) : accent.withAlphaComponent(0.85))
+                : secondaryText
+            let textColor: NSColor = isSelected
+                ? (isSolidPill ? NSColor.white : (style == .minimalFlat ? primaryText : accent))
+                : primaryText
+            let commentColor: NSColor = isSelected
+                ? (isSolidPill ? NSColor.white.withAlphaComponent(0.80) : accent.withAlphaComponent(0.75))
+                : secondaryText
 
             let compactPad: CGFloat = (settings.visualStyle == .compactGeek) ? 6.5 : 9.0
             let labelStr = resp.expandedGrid ? (idx < 9 ? settings.numberStyle.format(idx) : "·") : settings.numberStyle.format(idx)
@@ -967,23 +1029,41 @@ final class CandidatePanel: NSPanel {
     func show(response: FlowResponse, caretRect: NSRect) {
         let dark = AppearanceSettings.shared.resolvedIsDark
         let style = AppearanceSettings.shared.visualStyle
-        let cr = (style == .compactGeek) ? min(AppearanceSettings.shared.cornerRadius, 6)
-               : (style == .wechatFresh ? max(AppearanceSettings.shared.cornerRadius, 12) : AppearanceSettings.shared.cornerRadius)
+        let accent = AppearanceSettings.shared.effectiveAccentColor
+        let cr: CGFloat = {
+            switch style {
+            case .compactGeek: return 4
+            case .minimalFlat: return 5
+            case .wechatFresh: return max(AppearanceSettings.shared.cornerRadius, 12)
+            default: return AppearanceSettings.shared.cornerRadius
+            }
+        }()
 
         hasShadow = (style != .minimalFlat)
         effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         effectView.material = dark ? .hudWindow : .popover
-        effectView.state = (style == .minimalFlat) ? .inactive : .active
+        effectView.state = (style == .minimalFlat || style == .warmPaper) ? .inactive : .active
         effectView.layer?.cornerRadius = cr
         if abs(lastMaskCornerRadius - cr) > 0.1 {
             effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cr)
             lastMaskCornerRadius = cr
         }
-        effectView.layer?.borderWidth = (style == .minimalFlat) ? 1.0 : 0.5
-        effectView.layer?.borderColor = (dark
-            ? NSColor.white.withAlphaComponent(style == .minimalFlat ? 0.18 : 0.14)
-            : NSColor.black.withAlphaComponent(style == .minimalFlat ? 0.12 : 0.08)
-        ).cgColor
+        effectView.layer?.borderWidth = (style == .minimalFlat || style == .warmPaper || style == .compactGeek) ? 1.0 : 0.7
+        let borderColor: NSColor = {
+            switch style {
+            case .wechatFresh:
+                return accent.withAlphaComponent(dark ? 0.30 : 0.26)
+            case .minimalFlat:
+                return dark ? NSColor.white.withAlphaComponent(0.24) : NSColor.black.withAlphaComponent(0.18)
+            case .warmPaper:
+                return dark ? NSColor(red: 0.40, green: 0.33, blue: 0.25, alpha: 1.0) : NSColor(red: 0.82, green: 0.75, blue: 0.64, alpha: 1.0)
+            case .compactGeek:
+                return dark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.14)
+            case .macOSNative:
+                return dark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.08)
+            }
+        }()
+        effectView.layer?.borderColor = borderColor.cgColor
 
         let size = canvasView.update(with: response)
         effectView.frame = NSRect(origin: .zero, size: size)

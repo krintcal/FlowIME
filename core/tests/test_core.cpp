@@ -560,9 +560,11 @@ int main(int argc, char** argv) {
 
         // 11h. Context-compound continuity before punctuation + long medical pack phrases
         fs::path med_pack_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "医学临床综合词库.txt";
-        if (fs::exists(med_pack_txt)) {
+        fs::path drug_pack_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "临床药品与原研药词库.txt";
+        if (fs::exists(med_pack_txt) && fs::exists(drug_pack_txt)) {
             auto med_res = engine.import_lexicon(med_pack_txt.string(), "医学临床综合词库", true);
-            assert(med_res.success);
+            auto drug_res = engine.import_lexicon(drug_pack_txt.string(), "临床药品与原研药词库", true);
+            assert(med_res.success && drug_res.success);
             // Cross-commit context-compound: "粉红色" (no punctuation) + "paomotan" -> #1 "泡沫痰"
             auto r_fhs = type_string(engine, "fenhongse");
             assert(r_fhs.candidates.has_value() && !r_fhs.candidates->items.empty());
