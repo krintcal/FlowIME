@@ -14,8 +14,6 @@
     <string>FlowIME</string>
     <key>CFBundleExecutable</key>
     <string>FlowIME</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.flowime.inputmethod.FlowIME</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -29,7 +27,7 @@
     <key>CFBundleShortVersionString</key>
     <string>0.7.0</string>
     <key>CFBundleVersion</key>
-    <string>71</string>
+    <string>72</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
