@@ -135,7 +135,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return c;
             };
 
-            make_ctrl(L"STATIC", L"FlowIME v0.8.0-beta · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
+            make_ctrl(L"STATIC", L"FlowIME v0.7.0 · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
             make_ctrl(L"STATIC", L"拼音方案：", 0, 20, 56, 80, 24, 0);
             g_hSchema = make_ctrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 52, 180, 140, ID_SCHEMA_COMBO);
             SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全拼"));
