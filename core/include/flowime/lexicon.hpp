@@ -85,6 +85,7 @@ public:
     NgramScoreResult score_ngram(std::string_view prev2_word, std::string_view prev1_word, std::string_view curr_word, float fallback_unigram) const;
 
     bool lookup_word_pinyin(std::string_view word, std::string& out_pinyin) const;
+    bool has_word(std::string_view word) const;
     void predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, float>>& out) const;
 
     uint64_t entry_count() const { return entry_count_; }
@@ -196,6 +197,7 @@ public:
     void lookup_english_prefix(std::string_view prefix_lower, size_t max_results, std::vector<LexiconEntry>& out) const;
     bool lookup_english_exact(std::string_view lower_word, LexiconEntry& out) const;
     NgramScoreResult score_ngram(std::string_view prev2_word, std::string_view prev1_word, std::string_view curr_word, float fallback_unigram) const;
+    bool has_word(std::string_view word, bool* from_pack = nullptr) const;
     void predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, float>>& out) const;
 
     std::string annotate_pinyin(std::string_view chinese_text) const;

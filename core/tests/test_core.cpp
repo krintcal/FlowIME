@@ -558,7 +558,39 @@ int main(int argc, char** argv) {
         assert(has_candidate(r_omega, "ω") && has_candidate(r_omega, "Ω"));
         engine.reset();
 
-        std::cout << "[PASS] Test 11: v0.6.0 URL/Email, ,/. Paging, Ctrl+. Punct, S2T, Stale Prune, Stats & Greek Alphabet\n";
+        // 11h. Context-compound continuity before punctuation + long medical pack phrases
+        fs::path med_pack_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "医学临床综合词库.txt";
+        if (fs::exists(med_pack_txt)) {
+            auto med_res = engine.import_lexicon(med_pack_txt.string(), "医学临床综合词库", true);
+            assert(med_res.success);
+            // Cross-commit context-compound: "粉红色" (no punctuation) + "paomotan" -> #1 "泡沫痰"
+            auto r_fhs = type_string(engine, "fenhongse");
+            assert(r_fhs.candidates.has_value() && !r_fhs.candidates->items.empty());
+            engine.select_candidate(0);
+            auto r_pmt = type_string(engine, "paomotan");
+            assert(r_pmt.candidates.has_value() && !r_pmt.candidates->items.empty());
+            std::cout << "    [ctx-compound] 粉红色 + paomotan -> #1 " << r_pmt.candidates->items[0].text << "\n";
+            assert(r_pmt.candidates->items[0].text == "泡沫痰");
+            engine.reset();
+
+            // Long clinical terms & colloquial readings (including user screenshot exact inputs!)
+            auto r_shock = type_string(engine, "dixuerongliangxingxiuke");
+            assert(r_shock.candidates.has_value() && r_shock.candidates->items[0].text == "低血容量性休克");
+            engine.reset();
+            auto r_shock_typo = type_string(engine, "dixuerongliangxingxiuek");
+            assert(r_shock_typo.candidates.has_value() && has_candidate(r_shock_typo, "低血容量性休克"));
+            std::cout << "    [med-typo] dixuerongliangxingxiuek -> #1 " << r_shock_typo.candidates->items[0].text << "\n";
+            engine.reset();
+            auto r_arni = type_string(engine, "shakubaqujieshatan");
+            assert(r_arni.candidates.has_value() && r_arni.candidates->items[0].text == "沙库巴曲缬沙坦");
+            std::cout << "    [med-drug] shakubaqujieshatan -> #1 " << r_arni.candidates->items[0].text << "\n";
+            engine.reset();
+            auto r_ppv = type_string(engine, "zhengyatongyang");
+            assert(r_ppv.candidates.has_value() && r_ppv.candidates->items[0].text == "正压通氧");
+            engine.reset();
+        }
+
+        std::cout << "[PASS] Test 11: v0.7.0 Context-Compound, Long-Sentence N-best, Medical Packs & Greek Alphabet\n";
     }
 
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams

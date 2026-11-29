@@ -58,6 +58,27 @@ CURATED_CLINICAL = [
     ("社区获得性肺炎", None), ("医院获得性肺炎", None), ("呼吸机相关性肺炎", None), ("间质性肺疾病", None),
     ("特发性肺纤维化", None), ("急性呼吸窘迫综合征", None), ("气胸", None), ("张力性气胸", None),
     ("胸腔积液", None), ("肺不张", None), ("支气管扩张", None), ("肺结核", None), ("肺癌", None),
+    # 心衰 / 肺水肿 / 休克 / 呼吸支持（急诊与 ICU 高频长词）
+    ("粉红色泡沫痰", None), ("泡沫痰", None), ("急性肺水肿", None), ("肺水肿", None),
+    ("急性左心衰竭", None), ("急性左心衰", None), ("急性右心衰竭", None), ("慢性心力衰竭", None),
+    ("端坐呼吸", None), ("夜间阵发性呼吸困难", None), ("劳力性呼吸困难", None), ("心源性呼吸困难", None),
+    ("心源性病因", None), ("非心源性病因", None), ("首要治疗目标", None),
+    ("低血容量性休克", None), ("低血容量休克", None), ("低血容量", None),
+    ("心源性休克", None), ("分布性休克", None), ("梗阻性休克", None),
+    ("感染性休克", None), ("过敏性休克", None), ("失血性休克", None), ("神经源性休克", None),
+    ("休克早期", None), ("休克代偿期", None), ("休克失代偿期", None), ("难治性休克", None),
+    ("有效循环血量", None), ("液体复苏", None), ("补液扩容", None), ("血管活性药物", None),
+    ("中心静脉压", None), ("平均动脉压", None), ("乳酸清除率", None), ("毛细血管再充盈时间", None),
+    ("正压通气", None), ("无创正压通气", None), ("有创正压通气", None),
+    ("正压通氧", None), ("无创正压通氧", None), ("无创呼吸机", None), ("有创呼吸机", None),
+    ("持续气道正压通气", None), ("双水平气道正压通气", None), ("呼气末正压", None),
+    ("高流量氧疗", None), ("经鼻高流量氧疗", None), ("高流量鼻导管氧疗", None),
+    ("面罩吸氧", None), ("储氧面罩", None), ("鼻导管吸氧", None), ("机械通气", None),
+    ("氧合指数", None), ("血氧饱和度", None), ("指脉氧", None), ("潮气量", None), ("气道峰压", None),
+    ("咯血", "ka xue"), ("咯血", "ge xue"), ("咯血", "ka xie"),
+    ("荨麻疹", "xun ma zhen"), ("荨麻疹", "qian ma zhen"),
+    ("沙库巴曲缬沙坦", "sha ku ba qu xie sha tan"), ("沙库巴曲缬沙坦", "sha ku ba qu jie sha tan"),
+    ("缬沙坦", "xie sha tan"), ("缬沙坦", "jie sha tan"),
     # 心血管
     ("冠状动脉粥样硬化性心脏病", None), ("冠心病", None), ("急性冠脉综合征", None), ("不稳定型心绞痛", None),
     ("稳定型心绞痛", None), ("心房颤动", None), ("心房扑动", None), ("室性心动过速", None),
@@ -261,6 +282,30 @@ def build_clinical_pack():
 def build_drugs_pack():
     seen = set()
     lines = ["# FlowIME 临床药品与原研药词库（临床常用西药通用名/商品名 + NMPA 原研药 + 进口药）\n"]
+
+    # High-frequency clinical drug alternate / colloquial readings
+    DRUG_ALIASES = [
+        ("沙库巴曲缬沙坦", "sha ku ba qu xie sha tan"),
+        ("沙库巴曲缬沙坦", "sha ku ba qu jie sha tan"),
+        ("缬沙坦", "xie sha tan"),
+        ("缬沙坦", "jie sha tan"),
+        ("氨氯地平缬沙坦", "an lv di ping xie sha tan"),
+        ("氨氯地平缬沙坦", "an lv di ping jie sha tan"),
+        ("缬沙坦氨氯地平", "xie sha tan an lv di ping"),
+        ("缬沙坦氨氯地平", "jie sha tan an lv di ping"),
+        ("缬沙坦氢氯噻嗪", "xie sha tan qing lv sai qin"),
+        ("缬沙坦氢氯噻嗪", "jie sha tan qing lv sai qin"),
+        ("呋塞米", "fu sai mi"),
+        ("达格列净", "da ge lie jing"),
+        ("恩格列净", "en ge lie jing"),
+        ("卡格列净", "ka ge lie jing"),
+        ("司美格鲁肽", "si mei ge lu tai"),
+        ("替尔泊肽", "ti er bo tai"),
+        ("利拉鲁肽", "li la lu tai"),
+    ]
+    for w, py in DRUG_ALIASES:
+        lines.append(f"{w}\t{py}\t10000\n")
+        seen.add(w)
 
     def add_drug(w: str):
         for cand in clean_drug_name(w):

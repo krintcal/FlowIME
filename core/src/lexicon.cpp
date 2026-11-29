@@ -568,8 +568,8 @@ NgramScoreResult BinaryDictionary::score_ngram(
     return NgramScoreResult{uni_lp + ctx_bow, hit_uni ? NgramHitLevel::Unigram : NgramHitLevel::Fallback};
 }
 
-bool BinaryDictionary::lookup_word_pinyin(std::string_view word, std::string& out_pinyin) const {
-    if (!mapped_data_ || reverse_count_ == 0) return false;
+bool BinaryDictionary::has_word(std::string_view word) const {
+    if (!mapped_data_ || reverse_count_ == 0 || word.empty()) return false;
     uint64_t wh = fnv1a_64(word);
     const auto* rev = reinterpret_cast<const FDictReverse*>(reverse_ptr_);
     const auto* entries = reinterpret_cast<const FDictEntry*>(entries_ptr_);
@@ -583,11 +583,38 @@ bool BinaryDictionary::lookup_word_pinyin(std::string_view word, std::string& ou
     for (size_t i = lo; i < static_cast<size_t>(reverse_count_) && rev[i].word_hash == wh; ++i) {
         const auto& e = entries[rev[i].entry_index];
         if (pool_sv(string_pool_, e.word_off, e.word_len) == word) {
-            out_pinyin = std::string(pool_sv(string_pool_, e.pinyin_off, e.pinyin_len));
             return true;
         }
     }
     return false;
+}
+
+bool BinaryDictionary::lookup_word_pinyin(std::string_view word, std::string& out_pinyin) const {
+    if (!mapped_data_ || reverse_count_ == 0) return false;
+    uint64_t wh = fnv1a_64(word);
+    const auto* rev = reinterpret_cast<const FDictReverse*>(reverse_ptr_);
+    const auto* entries = reinterpret_cast<const FDictEntry*>(entries_ptr_);
+
+    size_t lo = 0, hi = static_cast<size_t>(reverse_count_);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (rev[mid].word_hash < wh) lo = mid + 1;
+        else hi = mid;
+    }
+    bool found = false;
+    int16_t best_w = std::numeric_limits<int16_t>::min();
+    for (size_t i = lo; i < static_cast<size_t>(reverse_count_) && rev[i].word_hash == wh; ++i) {
+        const auto& e = entries[rev[i].entry_index];
+        if (pool_sv(string_pool_, e.word_off, e.word_len) == word) {
+            // Pick the highest-frequency standard pronunciation instead of alphabetically-first polyphone (e.g. 血 -> xue, not xie!)
+            if (!found || e.weight_q > best_w) {
+                best_w = e.weight_q;
+                out_pinyin = std::string(pool_sv(string_pool_, e.pinyin_off, e.pinyin_len));
+                found = true;
+            }
+        }
+    }
+    return found;
 }
 
 void BinaryDictionary::predict_next_words(
@@ -953,6 +980,22 @@ std::string PinyinAnnotator::annotate(std::string_view chinese_text) const {
     auto chars = split_utf8_chars(chinese_text);
     if (chars.empty()) return "";
 
+    // Standard written/medical default readings for equal-weight polyphones when falling back to 1-char lookup
+    static const std::unordered_map<std::string_view, std::string_view> kSingleCharDefaultPy = {
+        {"血", "xue"}, {"塞", "se"},  {"重", "zhong"}, {"长", "chang"}, {"行", "xing"},
+        {"降", "jiang"},{"率", "lv"},  {"秘", "mi"},    {"粘", "nian"},  {"颤", "chan"},
+        {"度", "du"},  {"调", "tiao"},{"传", "chuan"}, {"正", "zheng"}, {"中", "zhong"},
+        {"分", "fen"}, {"发", "fa"},  {"间", "jian"},  {"量", "liang"}, {"数", "shu"},
+        {"切", "qie"}, {"结", "jie"}, {"解", "jie"},   {"压", "ya"},    {"差", "cha"},
+        {"干", "gan"}, {"冠", "guan"},{"脉", "mai"},   {"脏", "zang"},  {"颈", "jing"},
+        {"晕", "yun"}, {"吐", "tu"},  {"咽", "yan"},   {"便", "bian"},  {"尿", "niao"},
+        {"创", "chuang"},{"供", "gong"},{"难", "nan"}, {"强", "qiang"}, {"空", "kong"},
+        {"系", "xi"},  {"相", "xiang"},{"应", "ying"}, {"与", "yu"},    {"为", "wei"},
+        {"着", "zhe"}, {"得", "de"},  {"地", "di"},    {"和", "he"},    {"了", "le"},
+        {"曲", "qu"},  {"低", "di"},  {"性", "xing"},  {"型", "xing"},  {"气", "qi"},
+        {"氧", "yang"},{"痰", "tan"}, {"泡", "pao"},   {"沫", "mo"},    {"粉", "fen"},
+    };
+
     std::string result;
     size_t i = 0;
     while (i < chars.size()) {
@@ -962,7 +1005,13 @@ std::string PinyinAnnotator::annotate(std::string_view chinese_text) const {
             std::string sub;
             for (size_t k = 0; k < wlen; ++k) sub += chars[i + k];
             std::string py;
-            if (lookup_any(sub, py)) {
+            if (wlen == 1) {
+                auto it = kSingleCharDefaultPy.find(sub);
+                if (it != kSingleCharDefaultPy.end()) {
+                    py = std::string(it->second);
+                }
+            }
+            if (!py.empty() || lookup_any(sub, py)) {
                 if (!result.empty()) result.push_back(' ');
                 result += py;
                 i += wlen;
@@ -1231,6 +1280,19 @@ NgramScoreResult CompositeLexicon::score_ngram(std::string_view prev2_word, std:
     std::shared_lock lk(mu_);
     return system_dict_ ? system_dict_->score_ngram(prev2_word, prev1_word, curr_word, fallback_unigram)
                         : NgramScoreResult{fallback_unigram, NgramHitLevel::Fallback};
+}
+
+bool CompositeLexicon::has_word(std::string_view word, bool* from_pack) const {
+    if (from_pack) *from_pack = false;
+    if (word.empty()) return false;
+    std::shared_lock lk(mu_);
+    for (const auto& p : packs_) {
+        if (p.info.enabled && p.dict && p.dict->has_word(word)) {
+            if (from_pack) *from_pack = true;
+            return true;
+        }
+    }
+    return system_dict_ ? system_dict_->has_word(word) : false;
 }
 
 void CompositeLexicon::predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, float>>& out) const {

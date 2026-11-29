@@ -139,6 +139,7 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
     }
     if (!app_bundle_id.empty() && app_bundle_id != current_app_id_) {
         current_app_id_ = app_bundle_id;
+        last_committed_prev2_word_.clear();
         last_committed_word_.clear();
         last_committed_pinyin_.clear();
         if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
@@ -253,8 +254,11 @@ void FlowEngine::recompute_candidates() {
     std::string prev_ctx = !last_segment_word_.empty()
                                ? last_segment_word_
                                : (!last_committed_word_.empty() ? last_committed_word_ : last_utf8_char(surrounding_before_));
+    std::string prev2_ctx = !last_segment_word_.empty()
+                                ? last_committed_word_
+                                : last_committed_prev2_word_;
 
-    auto decoded = decoder_->decode(decode_raw, dag, config_, prev_ctx, locked_spans_);
+    auto decoded = decoder_->decode(decode_raw, dag, config_, prev_ctx, locked_spans_, prev2_ctx);
 
     // Apply semicolon auxiliary code filter & boost (rime-wanxiang style zero-paging disambiguation)
     if (has_aux_semi) {
@@ -504,7 +508,7 @@ EngineResponse FlowEngine::finalize_commit(
                                 ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(last_committed_word_)) &&
                                 ExtensionEngine::is_cjk_codepoint(ExtensionEngine::first_utf8_codepoint(learn_word)) &&
                                 ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(learn_word));
-                if (pure_cjk && combo_chars >= 2 && combo_chars <= 6) {
+                if (pure_cjk && combo_chars >= 2 && combo_chars <= 8) {
                     std::string combo_py = last_committed_pinyin_ + " " + learn_pinyin;
                     // Promote repeated consecutive pair into a first-class learned phrase
                     user_db_.record_commit(combo_py, combo_word);
@@ -513,10 +517,12 @@ EngineResponse FlowEngine::finalize_commit(
                 }
             }
         }
+        last_committed_prev2_word_ = last_committed_word_;
         last_committed_word_ = learn_word;
         last_committed_pinyin_ = learn_pinyin;
         if (decoder_) decoder_->invalidate_cache();
     } else if (!text.empty()) {
+        last_committed_prev2_word_ = last_committed_word_;
         last_committed_word_ = text;
         last_committed_pinyin_.clear();
     }
@@ -1072,6 +1078,7 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         if (!composing && std::ispunct(static_cast<unsigned char>(ch))) {
             if (!config_.chinese_punctuation) {
                 surrounding_before_.push_back(ch);
+                last_committed_prev2_word_.clear();
                 last_committed_word_.clear();
                 last_committed_pinyin_.clear();
                 EngineResponse r;
@@ -1085,6 +1092,7 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
             );
             if (mapped.has_value()) {
                 surrounding_before_ += *mapped;
+                last_committed_prev2_word_.clear();
                 last_committed_word_.clear();
                 last_committed_pinyin_.clear();
                 EngineResponse resp;

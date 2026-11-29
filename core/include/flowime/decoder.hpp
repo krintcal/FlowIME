@@ -26,7 +26,8 @@ public:
         const SyllableDAG& dag,
         const EngineConfig& config,
         std::string_view prev_context_char = "",
-        const std::vector<LockedSpan>& locked_spans = {}
+        const std::vector<LockedSpan>& locked_spans = {},
+        std::string_view prev2_context = ""
     ) const;
 
 private:
@@ -58,6 +59,7 @@ private:
     struct SessionCache {
         std::string raw_input;
         std::string prev_context;
+        std::string prev2_context;
         uint64_t config_sig = 0;
         std::vector<std::vector<LatticeNode>> lattice_from;
         std::vector<std::vector<BeamState>> beams;

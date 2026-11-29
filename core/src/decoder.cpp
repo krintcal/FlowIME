@@ -136,7 +136,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     const SyllableDAG& dag,
     const EngineConfig& config,
     std::string_view prev_context_char,
-    const std::vector<LockedSpan>& locked_spans
+    const std::vector<LockedSpan>& locked_spans,
+    std::string_view prev2_context
 ) const {
     const size_t n = dag.length;
     if (n == 0) return {};
@@ -144,11 +145,12 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     const int64_t now_sec = now_epoch_sec();
     const uint64_t cfg_sig = compute_config_sig(config);
     const std::string init_ctx = prev_context_char.empty() ? "<s>" : std::string(prev_context_char);
+    const std::string init_prev2_ctx = std::string(prev2_context);
 
     // Step 0: Determine reusable prefix from Incremental Session Cache
-    // Lookback of 36 bytes covers up to 8-syllable phrases (e.g. 急性肺血栓栓塞症 = 30 chars)
+    // Lookback of 36 bytes covers up to 10-syllable phrases
     // Bypass cache when mid-sentence locked spans are active so Trigram re-optimizes the whole sentence!
-    constexpr size_t kSafetyLookback = 32;
+    constexpr size_t kSafetyLookback = 36;
     size_t reuse_lattice_until = 0;
     size_t reuse_beam_until = 0;
 
@@ -156,6 +158,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         !cache_.raw_input.empty() &&
         cache_.config_sig == cfg_sig &&
         cache_.prev_context == init_ctx &&
+        cache_.prev2_context == init_prev2_ctx &&
         cache_.lattice_from.size() > cache_.raw_input.size()) {
         size_t lcp = 0;
         size_t lim = std::min(raw_input.size(), cache_.raw_input.size());
@@ -166,9 +169,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     }
 
-    constexpr size_t kMaxSpanSyllables = 8;
-    constexpr size_t kMaxExpandedPathsStart0 = 64;
-    constexpr size_t kMaxExpandedPathsMid = 28;
+    constexpr size_t kMaxSpanSyllables = 10;
+    constexpr size_t kMaxExpandedPathsStart0 = 96;
+    constexpr size_t kMaxExpandedPathsMid = 32;
 
     struct SpanPart {
         std::string text;
@@ -276,7 +279,28 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             double extra = -sk.penalty;
             auto ubit = user_boost_map.find(de.word);
             if (ubit != user_boost_map.end()) extra += ubit->second;
-            if (de.source == CandidateSource::UserPack) extra += 0.9;
+            if (de.source == CandidateSource::UserPack) {
+                extra += 1.65;
+                if (de.word.size() >= 9) extra += 0.55; // Strong domain preference for 3+ char specialty terms
+            }
+            if (sk.start == 0 && init_ctx != "<s>") {
+                bool from_pack = false;
+                std::string compound;
+                compound.reserve(init_ctx.size() + de.word.size());
+                compound.append(init_ctx);
+                compound.append(de.word);
+                if (lexicon_.has_word(compound, &from_pack)) {
+                    extra += from_pack ? 3.4 : 2.4;
+                } else if (!init_prev2_ctx.empty()) {
+                    std::string compound3;
+                    compound3.reserve(init_prev2_ctx.size() + compound.size());
+                    compound3.append(init_prev2_ctx);
+                    compound3.append(compound);
+                    if (lexicon_.has_word(compound3, &from_pack)) {
+                        extra += from_pack ? 3.2 : 2.2;
+                    }
+                }
+            }
             lattice_from[sk.start].push_back(LatticeNode{
                 sk.start, sk.end, de.word, de.pinyin, static_cast<double>(de.weight), extra, de.source
             });
@@ -422,7 +446,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     }
 
     // Step 2: Top-K Trigram/Bigram Beam Search with Personal Bigram Boost + Incremental Prefix Reuse
-    constexpr size_t kBeamWidth = 16;
+    constexpr size_t kBeamWidth = 24;
     std::vector<std::vector<BeamState>> beams(n + 1);
 
     if (reuse_beam_until > 0 && cache_.beams.size() > reuse_beam_until) {
@@ -437,8 +461,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     if (node.end <= reuse_beam_until) continue;
                     NgramScoreResult ng = lexicon_.score_ngram(st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score));
                     double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
-                    double boundary_pen = (st.word_count > 0) ? -0.30 : 0.0;
-                    double hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.45 : (ng.level == NgramHitLevel::Bigram ? 0.25 : 0.0);
+                    double boundary_pen = (st.word_count > 0) ? -0.40 : 0.0;
+                    double hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.50 : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
                     BeamState next;
                     next.pos = node.end;
                     next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus;
@@ -452,7 +476,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             }
         }
     } else {
-        beams[0].push_back(BeamState{0, 0.0, "", "", "", init_ctx, 0});
+        beams[0].push_back(BeamState{0, 0.0, "", "", init_prev2_ctx, init_ctx, 0});
     }
 
     for (size_t pos = reuse_beam_until; pos < n; ++pos) {
@@ -494,9 +518,16 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score)
                 );
                 double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
-                double boundary_pen = (st.word_count > 0) ? -0.30 : 0.0;
-                double hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.45
-                                 : (ng.level == NgramHitLevel::Bigram ? 0.25 : 0.0);
+                double boundary_pen = (st.word_count > 0) ? -0.40 : 0.0;
+                double hit_bonus = 0.0;
+                if (st.word_count == 0 && init_ctx != "<s>") {
+                    // Stronger cross-commit context continuity before punctuation
+                    hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 1.15
+                              : (ng.level == NgramHitLevel::Bigram ? 0.75 : 0.0);
+                } else {
+                    hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.50
+                              : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
+                }
 
                 BeamState next;
                 next.pos = node.end;
@@ -516,6 +547,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     if (locked_spans.empty()) {
         cache_.raw_input = std::string(raw_input);
         cache_.prev_context = init_ctx;
+        cache_.prev2_context = init_prev2_ctx;
         cache_.config_sig = cfg_sig;
         cache_.lattice_from = lattice_from;
         cache_.beams = beams;
@@ -551,9 +583,11 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         if (node.end == n) {
             double ctx_bg_bonus = 0.0;
             if (init_ctx != "<s>") {
-                NgramScoreResult ng = lexicon_.score_ngram("", init_ctx, node.word, static_cast<float>(node.unigram_score));
-                if (ng.level == NgramHitLevel::Bigram) {
-                    ctx_bg_bonus = 0.35;
+                NgramScoreResult ng = lexicon_.score_ngram(init_prev2_ctx, init_ctx, node.word, static_cast<float>(node.unigram_score));
+                if (ng.level == NgramHitLevel::Trigram) {
+                    ctx_bg_bonus = 1.15;
+                } else if (ng.level == NgramHitLevel::Bigram) {
+                    ctx_bg_bonus = 0.75;
                 }
             }
             double user_bg = user_db_.lookup_user_bigram_boost(init_ctx, node.word, now_sec);
@@ -576,24 +610,28 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     }
 
-    // 3b. Full-sentence Viterbi hypotheses (keep clean top sentences; NEVER flood slots #2-#10 with noisy char-by-char beams!)
+    // 3b. Full-sentence Viterbi hypotheses (provide rich N-best full sentences for 4+ char inputs!)
     auto& final_beam = beams[n];
     std::sort(final_beam.begin(), final_beam.end(), [](const BeamState& a, const BeamState& b) {
         return a.score > b.score;
     });
     if (!final_beam.empty()) {
         double best_beam_sc = final_beam[0].score;
-        size_t beam_cap = (!locked_spans.empty()) ? 5 : (has_exact_full_cn ? 1 : 2);
+        bool is_long_input = (n >= 7);
+        size_t beam_cap = (!locked_spans.empty()) ? 5
+                        : (is_long_input ? (has_exact_full_cn ? 3 : 4) : (has_exact_full_cn ? 1 : 2));
+        double score_window = is_long_input ? 2.2 : 0.65;
         size_t added_beams = 0;
+        std::unordered_set<std::string> seen_beam_text;
         for (size_t i = 0; i < final_beam.size() && added_beams < beam_cap; ++i) {
             const auto& st = final_beam[i];
-            // When exact dictionary phrase(s) already exist (e.g. 输入法/可能/怎么/小红书),
+            if (!seen_beam_text.insert(st.text).second) continue;
+            // For short inputs with exact dictionary phrase(s) (e.g. 输入法/可能/怎么),
             // only allow a multi-word Beam composition if it genuinely beats the top exact phrase!
-            if (has_exact_full_cn && locked_spans.empty() && st.word_count > 1 && st.score <= best_exact_cn_score) {
+            if (!is_long_input && has_exact_full_cn && locked_spans.empty() && st.word_count > 1 && st.score <= best_exact_cn_score) {
                 continue;
             }
-            // For pure multi-word sentences, only keep #2 if it is close in confidence to #1
-            if (added_beams > 0 && st.score < best_beam_sc - 0.65) {
+            if (added_beams > 0 && st.score < best_beam_sc - score_window) {
                 break;
             }
             top_full.push_back(CandidateItem{
