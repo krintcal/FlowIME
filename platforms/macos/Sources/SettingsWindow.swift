@@ -14,7 +14,7 @@ struct CuratedPackItem: Identifiable {
         CuratedPackItem(
             id: "medical",
             name: "医学临床综合词库",
-            subtitle: "1.9 万条 · 临床疾病、检查与常见读音",
+            subtitle: "1.93 万条 · 14 大临床学科、多音字展开与真实词频",
             icon: "cross.case",
             remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_medical.txt",
             localFileName: "医学临床综合词库.txt"
@@ -22,7 +22,7 @@ struct CuratedPackItem: Identifiable {
         CuratedPackItem(
             id: "drug",
             name: "临床药品与原研药词库",
-            subtitle: "5,900 条 · 处方药、通用名与原研药",
+            subtitle: "6,100 条 · 16 大药理分类、原研药与临床异读",
             icon: "pills",
             remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_medical.txt",
             localFileName: "临床药品与原研药词库.txt"
@@ -382,15 +382,24 @@ final class SettingsViewModel: ObservableObject {
         packs.contains { !$0.isSystem && $0.name == item.name }
     }
 
+    func reinstallCuratedPack(_ item: CuratedPackItem) {
+        guard downloadingPackId == nil else { return }
+        for existing in packs where !existing.isSystem && existing.name == item.name {
+            _ = EngineBridge.shared.removePack(id: existing.id)
+        }
+        reloadAll()
+        installCuratedPack(item)
+    }
+
     func installCuratedPack(_ item: CuratedPackItem) {
         guard downloadingPackId == nil else { return }
 
-        // Check if enriched local copy exists in user Downloads / FlowIME workspace packs folder first
+        // Prefer freshest local workspace pack before Downloads / user packs folder
         if let localName = item.localFileName {
             let home = NSHomeDirectory()
             let candidatePaths = [
-                (home as NSString).appendingPathComponent("Downloads/\(localName)"),
                 (home as NSString).appendingPathComponent(".gemini/antigravity/scratch/FlowIME/data/packs/\(localName)"),
+                (home as NSString).appendingPathComponent("Downloads/\(localName)"),
                 (home as NSString).appendingPathComponent("Library/Application Support/FlowIME/packs/\(localName)"),
             ]
             for path in candidatePaths where FileManager.default.fileExists(atPath: path) {
@@ -1298,15 +1307,21 @@ struct SettingsRootView: View {
                             Text(item.subtitle).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }
                         Spacer()
-                        if installed {
-                            Text("已安装")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(accentSwiftUI)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(accentSwiftUI.opacity(0.11))
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        } else if busy {
+                        if busy {
                             ProgressView().controlSize(.small)
+                        } else if installed {
+                            HStack(spacing: 6) {
+                                Text("已安装")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(accentSwiftUI)
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(accentSwiftUI.opacity(0.11))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                Button("重装更新") { vm.reinstallCuratedPack(item) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(vm.downloadingPackId != nil)
+                            }
                         } else {
                             Button("安装") { vm.installCuratedPack(item) }
                                 .buttonStyle(.bordered)
