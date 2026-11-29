@@ -12,9 +12,10 @@ import CoreText
 
 let outPath = CommandLine.arguments[1]
 
-// Render crisp multi-DPI monochrome template representations (16, 32, 64, 128 px)
-// so both the 16pt menu bar AND the 64pt Control+Space TextInputSwitcher HUD stay razor-sharp
-// and automatically invert (white on dark/blue selection, black on light menu bar) via TISIconIsTemplate=true.
+// Positive alpha mask template icon: transparent background (alpha=0),
+// crisp rounded outline + PingFangSC-Semibold "流" glyph (alpha=1 ONLY on strokes).
+// Works flawlessly in menu bar AND Control+Space HUD across light/dark/selected states
+// when TISIconIsTemplate=true is declared at Info.plist top-level.
 func renderBadgeRep(pixelSize: Int) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
@@ -34,20 +35,22 @@ func renderBadgeRep(pixelSize: Int) -> NSBitmapImageRep {
     if let gctx = NSGraphicsContext(bitmapImageRep: rep) {
         NSGraphicsContext.current = gctx
         let ctx = gctx.cgContext
+        ctx.clear(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
         ctx.scaleBy(x: CGFloat(pixelSize) / 16.0, y: CGFloat(pixelSize) / 16.0)
         ctx.setShouldAntialias(true)
         ctx.setAllowsAntialiasing(true)
 
-        // Clean Apple-style rounded square outline + bold 'F' glyph (template alpha mask)
+        // Subtle rounded frame outline (stroke only, transparent inside!)
         let box = CGRect(x: 1.0, y: 1.2, width: 14.0, height: 13.6)
-        let boxPath = CGPath(roundedRect: box, cornerWidth: 3.2, cornerHeight: 3.2, transform: nil)
+        let boxPath = CGPath(roundedRect: box, cornerWidth: 3.4, cornerHeight: 3.4, transform: nil)
         ctx.setStrokeColor(CGColor(gray: 0.0, alpha: 1.0))
-        ctx.setLineWidth(1.35)
+        ctx.setLineWidth(1.25)
         ctx.addPath(boxPath)
         ctx.strokePath()
 
-        let font = CTFontCreateWithName("SFProDisplay-Bold" as CFString, 10.2, nil)
-        let attrStr = CFAttributedStringCreate(nil, "F" as CFString, [kCTFontAttributeName: font] as CFDictionary)!
+        // Centered "流" glyph in PingFangSC-Semibold
+        let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 9.4, nil)
+        let attrStr = CFAttributedStringCreate(nil, "流" as CFString, [kCTFontAttributeName: font] as CFDictionary)!
         let line = CTLineCreateWithAttributedString(attrStr)
         let runs = CTLineGetGlyphRuns(line) as! [CTRun]
         if let run = runs.first {
@@ -89,4 +92,4 @@ guard let tiffData = img.tiffRepresentation(using: .lzw, factor: 0.0) else {
 try tiffData.write(to: URL(fileURLWithPath: outPath))
 SWIFT
 
-echo "✅ Generated multi-DPI template TIFF menu icon: $OUT_TIFF"
+echo "✅ Generated positive-mask multi-DPI template TIFF ('流'): $OUT_TIFF"

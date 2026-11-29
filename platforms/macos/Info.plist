@@ -46,8 +46,10 @@
     <array>
         <string>Hans</string>
     </array>
+    <key>TISIconIsTemplate</key>
+    <true/>
     <key>tsInputMethodIconFileKey</key>
-    <string>AppIcon.icns</string>
+    <string>menu_icon.tiff</string>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
