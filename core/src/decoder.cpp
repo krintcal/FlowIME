@@ -1,6 +1,7 @@
 #include "flowime/decoder.hpp"
 #include "flowime/extensions.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -131,6 +132,8 @@ void LatticeDecoder::invalidate_cache() {
     cache_.raw_input.clear();
     cache_.lattice_from.clear();
     cache_.beams.clear();
+    if (cache_.lattice_from.capacity() > 32) cache_.lattice_from.shrink_to_fit();
+    if (cache_.beams.capacity() > 32) cache_.beams.shrink_to_fit();
 }
 
 uint64_t LatticeDecoder::compute_config_sig(const EngineConfig& cfg) {
@@ -186,24 +189,38 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     constexpr size_t kMaxExpandedPathsMid = 36;
 
     struct SpanPart {
-        std::string text;
+        char text[8] = {};
+        uint8_t len = 0;
         bool is_abbrev = false;
+        std::string_view sv() const noexcept { return std::string_view(text, len); }
+    };
+
+    auto make_span_part = [](std::string_view s, bool is_abbr) -> SpanPart {
+        SpanPart p;
+        size_t ncopy = std::min<size_t>(s.size(), 8);
+        for (size_t i = 0; i < ncopy; ++i) p.text[i] = s[i];
+        p.len = static_cast<uint8_t>(ncopy);
+        p.is_abbrev = is_abbr;
+        return p;
     };
 
     struct SpanKey {
         size_t start;
         size_t end;
-        std::string key;
+        std::string_view key;
         bool is_initials;
         double penalty;
-        std::vector<SpanPart> parts;
+        const std::array<SpanPart, kMaxSpanSyllables>& parts;
+        uint8_t part_count;
     };
 
     // Verify that every candidate returned from lookup_initials actually matches every full syllable
     // in a mixed span (e.g. "ye's" matches "ye shi" 也是, rejects "yin su" 因素;
     // "s+huan+sai" rejects "she hui shang" 社会上!).
-    auto matches_span_parts = [](std::string_view cand_pinyin, const std::vector<SpanPart>& parts) -> bool {
-        if (parts.empty()) return true;
+    auto matches_span_parts = [](std::string_view cand_pinyin,
+                                 const std::array<SpanPart, kMaxSpanSyllables>& parts,
+                                 uint8_t part_count) -> bool {
+        if (part_count == 0) return true;
         size_t idx = 0;
         size_t pos = 0;
         while (pos < cand_pinyin.size()) {
@@ -211,20 +228,21 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (pos >= cand_pinyin.size()) break;
             size_t end = pos;
             while (end < cand_pinyin.size() && cand_pinyin[end] != ' ') ++end;
-            if (idx >= parts.size()) return false;
+            if (idx >= part_count) return false;
             std::string_view syl = cand_pinyin.substr(pos, end - pos);
             const auto& part = parts[idx];
-            if (part.is_abbrev || part.text.size() == 1) {
-                if (syl.size() < part.text.size() || syl.compare(0, part.text.size(), part.text) != 0) {
+            std::string_view psv = part.sv();
+            if (part.is_abbrev || part.len == 1) {
+                if (syl.size() < psv.size() || syl.compare(0, psv.size(), psv) != 0) {
                     return false;
                 }
             } else {
-                if (syl != part.text) return false;
+                if (syl != psv) return false;
             }
             ++idx;
             pos = end;
         }
-        return idx == parts.size();
+        return idx == part_count;
     };
 
     std::vector<std::vector<LatticeNode>> lattice_from(n + 1);
@@ -236,8 +254,21 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
     std::vector<LexiconEntry> dict_buf;
     std::vector<UserWordEntry> user_buf;
-    dict_buf.reserve(48);
+    dict_buf.reserve(64);
     user_buf.reserve(16);
+
+    // Hoisted reusable scratch containers eliminate hundreds of per-span heap allocs per keystroke
+    std::unordered_set<uint64_t> emitted_hashes;
+    emitted_hashes.reserve(64);
+    std::unordered_map<std::string_view, double> user_boost_map;
+    auto hash_word_sv = [](std::string_view sv) noexcept -> uint64_t {
+        uint64_t h = 14695981039346656037ULL;
+        for (unsigned char c : sv) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        return h;
+    };
 
     const bool input_is_pure_pinyin = (n >= 2) && can_segment_as_pure_pinyin(dag, 0, n);
 
@@ -253,8 +284,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
         bool has_mixed_full = false;
         if (sk.is_initials) {
-            for (const auto& pt : sk.parts) {
-                if (!pt.is_abbrev) { has_mixed_full = true; break; }
+            for (uint8_t pi = 0; pi < sk.part_count; ++pi) {
+                if (!sk.parts[pi].is_abbrev) { has_mixed_full = true; break; }
             }
         }
 
@@ -270,24 +301,27 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             lexicon_.lookup_initials(sk.key, dict_limit, dict_buf);
             user_db_.lookup_initials(sk.key, has_mixed_full ? 24 : 6, user_buf);
         }
+        if (dict_buf.empty() && user_buf.empty()) return;
 
-        std::unordered_map<std::string, double> user_boost_map;
-        for (const auto& uw : user_buf) {
-            if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
-            if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts)) continue;
-            user_boost_map[uw.word] = user_db_.compute_boost(uw, now_sec);
-        }
-
-        std::unordered_set<std::string> emitted;
-        for (const auto& uw : user_buf) {
-            if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
-            if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts)) continue;
-            if (!emitted.insert(uw.word).second) continue;
-            double extra = user_boost_map[uw.word] - sk.penalty;
-            if (uw.pinned) extra += 6.0;
-            lattice_from[sk.start].push_back(LatticeNode{
-                sk.start, sk.end, uw.word, uw.pinyin, -3.6, extra, CandidateSource::UserLearned
-            });
+        emitted_hashes.clear();
+        const bool has_user_hits = !user_buf.empty();
+        if (has_user_hits) {
+            user_boost_map.clear();
+            for (const auto& uw : user_buf) {
+                if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
+                if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts, sk.part_count)) continue;
+                user_boost_map[uw.word] = user_db_.compute_boost(uw, now_sec);
+            }
+            for (const auto& uw : user_buf) {
+                if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
+                if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts, sk.part_count)) continue;
+                if (!emitted_hashes.insert(hash_word_sv(uw.word)).second) continue;
+                double extra = user_boost_map[uw.word] - sk.penalty;
+                if (uw.pinned) extra += 6.0;
+                lattice_from[sk.start].push_back(LatticeNode{
+                    sk.start, sk.end, uw.word, uw.pinyin, -3.6, extra, CandidateSource::UserLearned
+                });
+            }
         }
 
         if (sk.is_initials && dict_buf.size() > 1) {
@@ -301,20 +335,22 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         size_t max_keep = (sk.start == 0) ? 16 : 8;
         for (const auto& de : dict_buf) {
             if (user_db_.is_blocked(de.pinyin, de.word)) continue;
-            if (sk.is_initials && !matches_span_parts(de.pinyin, sk.parts)) continue;
-            if (!emitted.insert(de.word).second) continue;
+            if (sk.is_initials && !matches_span_parts(de.pinyin, sk.parts, sk.part_count)) continue;
+            if (!emitted_hashes.insert(hash_word_sv(de.word)).second) continue;
             double extra = -sk.penalty;
-            auto ubit = user_boost_map.find(de.word);
-            if (ubit != user_boost_map.end()) extra += ubit->second;
+            if (has_user_hits) {
+                auto ubit = user_boost_map.find(de.word);
+                if (ubit != user_boost_map.end()) extra += ubit->second;
+            }
             if (de.source == CandidateSource::UserPack && !sk.is_initials) {
                 // Tiered specialty-pack domain boost ONLY for 3+ char specialty terms!
-                // 2-char pack words get a slight dampening (-0.65) so rare medical 2-char words
+                // 2-char pack words get a slight dampening (-1.10) so rare medical 2-char words
                 // (胆石/憩室/趾疣/跗跖/涎石/吴萸/骁悉) NEVER hijack top-500 everyday words (但是/其实/只有/复制/显示/无语/消息)!
                 if (de.word.size() >= 12) extra += 2.35;
                 else if (de.word.size() >= 9) extra += 1.05;
                 else extra -= 1.10;
             }
-            if (sk.is_initials && input_is_pure_pinyin && sk.parts.size() >= 3) {
+            if (sk.is_initials && input_is_pure_pinyin && sk.part_count >= 3) {
                 // When input cleanly segments as valid full pinyin (e.g. huxi, paomo, fashao, beijing),
                 // heavily penalize 3-6 char initial-letter abbreviation matches so 2-syllable words never jump to 4-5 char phrases!
                 extra -= 2.8;
@@ -364,92 +400,104 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     for (size_t start = reuse_lattice_until; start < n; ++start) {
         if (!dag.edges_from[start].empty()) {
             struct SearchFrame {
-            size_t pos;
-            size_t depth;
-            std::string full_key;
-            std::string init_key;
-            bool has_abbrev;
-            double penalty;
-            std::vector<SpanPart> parts;
-        };
+                size_t pos;
+                size_t depth;
+                std::string full_key;
+                std::string init_key;
+                bool has_abbrev;
+                double penalty;
+                std::array<SpanPart, kMaxSpanSyllables> parts{};
+                uint8_t part_count = 0;
+            };
 
-        auto cmp = [](const SearchFrame& a, const SearchFrame& b) {
-            if (a.has_abbrev != b.has_abbrev) return a.has_abbrev;
-            if (a.penalty != b.penalty) return a.penalty > b.penalty;
-            return a.depth > b.depth;
-        };
+            auto cmp = [](const SearchFrame& a, const SearchFrame& b) {
+                if (a.has_abbrev != b.has_abbrev) return a.has_abbrev;
+                if (a.penalty != b.penalty) return a.penalty > b.penalty;
+                return a.depth > b.depth;
+            };
 
-        std::priority_queue<SearchFrame, std::vector<SearchFrame>, decltype(cmp)> pq(cmp);
-        pq.push(SearchFrame{start, 0, "", "", false, 0.0, {}});
-        size_t paths_explored = 0;
-        visited_span.clear();
+            std::priority_queue<SearchFrame, std::vector<SearchFrame>, decltype(cmp)> pq(cmp);
+            pq.push(SearchFrame{start, 0, "", "", false, 0.0, {}, 0});
+            size_t paths_explored = 0;
+            visited_span.clear();
 
-        const size_t max_paths_here = (start == 0) ? kMaxExpandedPathsStart0 : kMaxExpandedPathsMid;
-        bool start_has_multi_full = false;
-        if (start > 0) {
-            for (const auto& se : dag.edges_from[start]) {
-                if (!se.is_abbrev && se.penalty == 0.0 && !se.syllable.empty() && (se.end - start) >= 2) {
-                    start_has_multi_full = true;
-                    break;
+            const size_t max_paths_here = (start == 0) ? kMaxExpandedPathsStart0 : kMaxExpandedPathsMid;
+            bool start_has_multi_full = false;
+            if (start > 0) {
+                for (const auto& se : dag.edges_from[start]) {
+                    if (!se.is_abbrev && se.penalty == 0.0 && !se.syllable.empty() && (se.end - start) >= 2) {
+                        start_has_multi_full = true;
+                        break;
+                    }
                 }
             }
-        }
-        while (!pq.empty() && paths_explored < max_paths_here) {
-            SearchFrame cur = pq.top();
-            pq.pop();
+            while (!pq.empty() && paths_explored < max_paths_here) {
+                SearchFrame cur = std::move(const_cast<SearchFrame&>(pq.top()));
+                pq.pop();
 
-            // Lookup on pop so ALL zero-penalty full-syllable spans (depth 1..8, e.g. 急性肺血栓栓塞症)
-            // are guaranteed to be evaluated before ANY typo/abbrev paths consume the expansion budget!
-            if (cur.depth > 0) {
-                ++paths_explored;
-                add_nodes_for_span(SpanKey{
-                    start, cur.pos, cur.has_abbrev ? cur.init_key : cur.full_key, cur.has_abbrev, cur.penalty, cur.parts
-                });
-            }
-
-            if (cur.depth >= kMaxSpanSyllables || cur.pos >= n) continue;
-
-            for (const auto& e : dag.edges_from[cur.pos]) {
-                if (e.syllable.empty()) {
-                    pq.push(SearchFrame{e.end, cur.depth, cur.full_key, cur.init_key, cur.has_abbrev, cur.penalty, cur.parts});
-                    continue;
+                // Lookup on pop so ALL zero-penalty full-syllable spans (depth 1..8, e.g. 急性肺血栓栓塞症)
+                // are guaranteed to be evaluated before ANY typo/abbrev paths consume the expansion budget!
+                if (cur.depth > 0) {
+                    ++paths_explored;
+                    add_nodes_for_span(SpanKey{
+                        start, cur.pos, cur.has_abbrev ? std::string_view(cur.init_key) : std::string_view(cur.full_key),
+                        cur.has_abbrev, cur.penalty, cur.parts, cur.part_count
+                    });
                 }
 
-                bool next_abbrev = cur.has_abbrev || e.is_abbrev;
-                if (next_abbrev && input_is_pure_pinyin && n >= 3) continue;
-                double next_pen = cur.penalty + e.penalty;
+                if (cur.depth >= kMaxSpanSyllables || cur.pos >= n) continue;
 
-                // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
-                // while preserving multi-letter initial abbreviations at start == 0 (e.g. zgr -> 中国人, wxsrf -> 微信输入法)!
-                if (!next_abbrev && next_pen > 4.4) continue;
-                if (next_abbrev && start == 0 && next_pen > 17.5) continue;
-                // Allow pure 2-letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "bc"->不错 in "zhenbc", "kd"->看懂 in "meikd")
-                // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency well below 4ms!
-                if (next_abbrev && start > 0) {
-                    if (cur.depth >= 2 || next_pen > 6.0) continue;
-                    if (cur.depth == 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
+                for (const auto& e : dag.edges_from[cur.pos]) {
+                    if (e.syllable.empty()) {
+                        pq.push(SearchFrame{e.end, cur.depth, cur.full_key, cur.init_key, cur.has_abbrev, cur.penalty, cur.parts, cur.part_count});
+                        continue;
+                    }
+
+                    bool next_abbrev = cur.has_abbrev || e.is_abbrev;
+                    if (next_abbrev && input_is_pure_pinyin && n >= 3) continue;
+                    double next_pen = cur.penalty + e.penalty;
+
+                    // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
+                    // while preserving multi-letter initial abbreviations at start == 0 (e.g. zgr -> 中国人, wxsrf -> 微信输入法)!
+                    if (!next_abbrev && next_pen > 4.4) continue;
+                    if (next_abbrev && start == 0 && next_pen > 17.5) continue;
+                    // Allow pure 2-letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "bc"->不错 in "zhenbc", "kd"->看懂 in "meikd")
+                    // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency well below 4ms!
+                    if (next_abbrev && start > 0) {
+                        if (cur.depth >= 2 || next_pen > 6.0) continue;
+                        if (cur.depth == 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
+                    }
+
+                    std::string next_full;
+                    next_full.reserve(cur.full_key.size() + 1 + e.syllable.size());
+                    next_full.append(cur.full_key);
+                    if (!next_full.empty()) next_full.push_back(' ');
+                    next_full.append(e.syllable);
+
+                    uint64_t dedup_sig = hash_span_sig(e.end, next_abbrev, next_full);
+                    if (!visited_span.insert(dedup_sig).second) continue;
+
+                    std::string next_init;
+                    next_init.reserve(cur.init_key.size() + 2);
+                    next_init.append(cur.init_key);
+                    if (!next_init.empty()) next_init.push_back(' ');
+                    next_init.push_back(e.syllable[0]);
+
+                    SearchFrame nf;
+                    nf.pos = e.end;
+                    nf.depth = cur.depth + 1;
+                    nf.full_key = std::move(next_full);
+                    nf.init_key = std::move(next_init);
+                    nf.has_abbrev = next_abbrev;
+                    nf.penalty = next_pen;
+                    nf.parts = cur.parts;
+                    nf.part_count = cur.part_count;
+                    if (nf.part_count < kMaxSpanSyllables) {
+                        nf.parts[nf.part_count++] = make_span_part(e.syllable, e.is_abbrev);
+                    }
+                    pq.push(std::move(nf));
                 }
-
-                std::string next_full;
-                next_full.reserve(cur.full_key.size() + 1 + e.syllable.size());
-                next_full.append(cur.full_key);
-                if (!next_full.empty()) next_full.push_back(' ');
-                next_full.append(e.syllable);
-
-                uint64_t dedup_sig = hash_span_sig(e.end, next_abbrev, next_full);
-                if (!visited_span.insert(dedup_sig).second) continue;
-
-                std::string next_init;
-                next_init.reserve(cur.init_key.size() + 2);
-                next_init.append(cur.init_key);
-                if (!next_init.empty()) next_init.push_back(' ');
-                next_init.push_back(e.syllable[0]);
-
-                auto next_parts = cur.parts;
-                next_parts.push_back(SpanPart{e.syllable, e.is_abbrev});
-                pq.push(SearchFrame{e.end, cur.depth + 1, std::move(next_full), std::move(next_init), next_abbrev, next_pen, std::move(next_parts)});
             }
-        }
         } // end if (!dag.edges_from[start].empty())
 
         // Step 1b: Sentence-level CN-EN Mixed Decoding — inject exact English dictionary tokens as Lattice nodes!
@@ -499,9 +547,14 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     }
 
-    // Step 2: Top-K Trigram/Bigram Beam Search with Personal Bigram Boost + Incremental Prefix Reuse
-    constexpr size_t kBeamWidth = 24;
+    // Step 2: Top-K Trigram/Bigram Beam Search with Sliced L1-Cache N-gram Scoring
+    constexpr size_t kBeamWidth = 16;
     std::vector<std::vector<BeamState>> beams(n + 1);
+    auto sys_dict = lexicon_.get_system_dict();
+    std::unordered_set<uint64_t> seen_hist;
+    seen_hist.reserve(32);
+    std::vector<BinaryDictionary::PrecompNodeLM> node_lms;
+    node_lms.reserve(64);
 
     if (reuse_beam_until > 0 && cache_.beams.size() > reuse_beam_until) {
         for (size_t i = 0; i <= reuse_beam_until; ++i) {
@@ -542,7 +595,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         });
         std::vector<BeamState> pruned;
         pruned.reserve(std::min(beam.size(), kBeamWidth));
-        std::unordered_set<uint64_t> seen_hist;
+        seen_hist.clear();
         for (auto& st : beam) {
             uint64_t h = BinaryDictionary::hash_pair(st.prev2_word, st.last_word);
             if (seen_hist.insert(h).second) {
@@ -562,15 +615,30 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
 
         const auto& nodes = lattice_from[pos];
+        if (nodes.empty()) continue;
+
+        // Precompute unigram LM & word_hash ONCE per node (instead of kBeamWidth times!)
+        node_lms.resize(nodes.size());
+        if (sys_dict) {
+            for (size_t j = 0; j < nodes.size(); ++j) {
+                node_lms[j] = sys_dict->prepare_node_lm(nodes[j].word, static_cast<float>(nodes[j].unigram_score));
+            }
+        }
+
         size_t full_span_beam_count = 0;
         for (const auto& st : beam) {
             full_span_beam_count = 0;
-            for (const auto& node : nodes) {
+            BinaryDictionary::NgramContextSlice ctx_slice;
+            if (sys_dict) {
+                ctx_slice = sys_dict->prepare_ngram_context(st.prev2_word, st.last_word);
+            }
+            for (size_t j = 0; j < nodes.size(); ++j) {
+                const auto& node = nodes[j];
                 // Step 3a collects ALL 220 exact full-span matches directly; cap Beam Search at top 12 full-span nodes for speed!
                 if (pos == 0 && node.end == n && ++full_span_beam_count > 12) continue;
-                NgramScoreResult ng = lexicon_.score_ngram(
-                    st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score)
-                );
+                NgramScoreResult ng = sys_dict
+                    ? sys_dict->score_ngram_sliced(ctx_slice, node_lms[j])
+                    : NgramScoreResult{static_cast<float>(node.unigram_score), NgramHitLevel::Fallback};
                 double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
                 double boundary_pen = (st.word_count > 0) ? -0.40 : 0.0;
                 double hit_bonus = 0.0;
@@ -611,8 +679,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
     }
 
-    // Update incremental session cache (only when unlocked so locked constraints don't leak into cache)
-    if (locked_spans.empty()) {
+    // Update incremental session cache ONLY when input is long enough for future reuse (n >= kSafetyLookback)
+    // Avoids deep-copying lattice_from & beams on short/medium inputs (< 36 chars), saving both CPU and ~4MB heap RAM!
+    if (locked_spans.empty() && n >= kSafetyLookback) {
         cache_.raw_input = std::string(raw_input);
         cache_.prev_context = init_ctx;
         cache_.prev2_context = init_prev2_ctx;

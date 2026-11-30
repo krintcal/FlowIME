@@ -111,7 +111,7 @@ bool UserDatabase::open(const std::string& db_path) {
         }
     }
 
-    sqlite3_exec(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=3000;", nullptr, nullptr, nullptr);
+    sqlite3_exec(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=3000; PRAGMA cache_size=-512; PRAGMA temp_store=MEMORY;", nullptr, nullptr, nullptr);
     init_schema();
     if (existing_ver < kCurrentSchemaVersion) {
         // Idempotent column migrations for legacy v0.1-v0.3 databases missing newer columns
@@ -227,6 +227,7 @@ void UserDatabase::load_caches_from_db() {
     by_initials_.clear();
     user_bigrams_.clear();
     blocked_set_.clear();
+    blocked_hashes_.clear();
     snippets_by_code_.clear();
     app_modes_.clear();
 
@@ -261,9 +262,13 @@ void UserDatabase::load_caches_from_db() {
             std::string py = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
             std::string wd = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
             blocked_set_.insert(py + "\t" + wd);
+            blocked_hashes_.insert(bigram_key(py, wd));
         }
         sqlite3_finalize(stmt);
     }
+    has_user_words_.store(!by_pinyin_.empty(), std::memory_order_relaxed);
+    has_bigrams_.store(!user_bigrams_.empty(), std::memory_order_relaxed);
+    has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
 
     if (sqlite3_prepare_v2(db_, "SELECT code, expansion, is_dynamic, priority FROM snippets;", -1, &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -341,10 +346,11 @@ void UserDatabase::upsert_memory_word(const UserWordEntry& entry) {
     update_vec(by_pinyin_[entry.pinyin]);
     std::string ini = PinyinProcessor::to_initials(entry.pinyin);
     if (!ini.empty()) update_vec(by_initials_[ini]);
+    has_user_words_.store(true, std::memory_order_relaxed);
 }
 
 void UserDatabase::remove_memory_word(const std::string& pinyin, const std::string& word) {
-    auto erase_from = [&](std::unordered_map<std::string, std::vector<UserWordEntry>>& m, const std::string& key) {
+    auto erase_from = [&](auto& m, const std::string& key) {
         auto it = m.find(key);
         if (it == m.end()) return;
         auto& v = it->second;
@@ -356,6 +362,7 @@ void UserDatabase::remove_memory_word(const std::string& pinyin, const std::stri
     erase_from(by_pinyin_, pinyin);
     std::string ini = PinyinProcessor::to_initials(pinyin);
     if (!ini.empty()) erase_from(by_initials_, ini);
+    has_user_words_.store(!by_pinyin_.empty(), std::memory_order_relaxed);
 }
 
 double UserDatabase::compute_boost(const UserWordEntry& entry, int64_t now_sec) const {
@@ -368,8 +375,9 @@ double UserDatabase::compute_boost(const UserWordEntry& entry, int64_t now_sec) 
 }
 
 void UserDatabase::lookup_exact(std::string_view pinyin, size_t max_results, std::vector<UserWordEntry>& out) const {
+    if (!has_user_words_.load(std::memory_order_relaxed)) return;
     std::shared_lock lk(cache_mu_);
-    auto it = by_pinyin_.find(std::string(pinyin));
+    auto it = by_pinyin_.find(pinyin);
     if (it == by_pinyin_.end()) return;
     int64_t now = now_epoch_sec();
     auto list = it->second;
@@ -380,8 +388,9 @@ void UserDatabase::lookup_exact(std::string_view pinyin, size_t max_results, std
 }
 
 void UserDatabase::lookup_initials(std::string_view initials, size_t max_results, std::vector<UserWordEntry>& out) const {
+    if (!has_user_words_.load(std::memory_order_relaxed)) return;
     std::shared_lock lk(cache_mu_);
-    auto it = by_initials_.find(std::string(initials));
+    auto it = by_initials_.find(initials);
     if (it == by_initials_.end()) return;
     int64_t now = now_epoch_sec();
     auto list = it->second;
@@ -392,13 +401,9 @@ void UserDatabase::lookup_initials(std::string_view initials, size_t max_results
 }
 
 bool UserDatabase::is_blocked(std::string_view pinyin, std::string_view word) const {
+    if (!has_blocked_.load(std::memory_order_relaxed)) return false;
     std::shared_lock lk(cache_mu_);
-    std::string k;
-    k.reserve(pinyin.size() + word.size() + 1);
-    k.append(pinyin);
-    k.push_back('\t');
-    k.append(word);
-    return blocked_set_.find(k) != blocked_set_.end();
+    return blocked_hashes_.find(bigram_key(pinyin, word)) != blocked_hashes_.end();
 }
 
 double UserDatabase::record_bigram(const std::string& prev_word, const std::string& curr_word) {
@@ -419,6 +424,7 @@ double UserDatabase::record_bigram(const std::string& prev_word, const std::stri
         } else {
             user_bigrams_[k] = UserBigramEntry{prev_word, curr_word, 1.0, now};
         }
+        has_bigrams_.store(true, std::memory_order_relaxed);
     }
 
     WriteTask t;
@@ -432,7 +438,7 @@ double UserDatabase::record_bigram(const std::string& prev_word, const std::stri
 }
 
 double UserDatabase::lookup_user_bigram_boost(std::string_view prev_word, std::string_view curr_word, int64_t now_sec) const {
-    if (prev_word.empty() || curr_word.empty()) return 0.0;
+    if (prev_word.empty() || curr_word.empty() || !has_bigrams_.load(std::memory_order_relaxed)) return 0.0;
     std::shared_lock lk(cache_mu_);
     auto it = user_bigrams_.find(bigram_key(prev_word, curr_word));
     if (it == user_bigrams_.end()) return 0.0;
@@ -478,6 +484,8 @@ void UserDatabase::record_commit(const std::string& raw_pinyin, const std::strin
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.erase(py + "\t" + word);
+        blocked_hashes_.erase(bigram_key(py, word));
+        has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
         auto it = by_pinyin_.find(py);
         if (it != by_pinyin_.end()) {
             for (const auto& e : it->second) {
@@ -508,6 +516,8 @@ bool UserDatabase::add_user_word(const std::string& raw_pinyin, const std::strin
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.erase(py + "\t" + word);
+        blocked_hashes_.erase(bigram_key(py, word));
+        has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
         upsert_memory_word(entry);
     }
 
@@ -583,6 +593,8 @@ bool UserDatabase::block_word(const std::string& raw_pinyin, const std::string& 
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.insert(py + "\t" + word);
+        blocked_hashes_.insert(bigram_key(py, word));
+        has_blocked_.store(true, std::memory_order_relaxed);
         remove_memory_word(py, word);
     }
     WriteTask t;
@@ -598,6 +610,8 @@ bool UserDatabase::unblock_word(const std::string& raw_pinyin, const std::string
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.erase(py + "\t" + word);
+        blocked_hashes_.erase(bigram_key(py, word));
+        has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
     }
     WriteTask t;
     t.kind = WriteTask::Kind::UnblockWord;
@@ -889,6 +903,7 @@ uint64_t UserDatabase::apply_crdt_ops(const std::vector<CrdtOp>& ops) {
                 auto it = user_bigrams_.find(bk);
                 if (it == user_bigrams_.end()) {
                     user_bigrams_[bk] = UserBigramEntry{op.k1, op.k2, op.d1, op.ts};
+                    has_bigrams_.store(true, std::memory_order_relaxed);
                     changed = true;
                 } else if (op.d1 > it->second.freq + 1e-6 || op.ts > it->second.last_used) {
                     merged_f = std::max(it->second.freq, op.d1);

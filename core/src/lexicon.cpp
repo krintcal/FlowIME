@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -279,6 +280,9 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
         ::close(fd);
         return false;
     }
+    // Tell XNU/OS VM that FDICT binary searches are random-access so it doesn't fault
+    // unnecessary 64KB-256KB sequential read-ahead pages into resident memory (RSS).
+    ::madvise(mem, sz, MADV_RANDOM);
     fd_ = fd;
 #endif
 
@@ -568,6 +572,123 @@ NgramScoreResult BinaryDictionary::score_ngram(
     }
 
     return NgramScoreResult{uni_lp + ctx_bow, hit_uni ? NgramHitLevel::Unigram : NgramHitLevel::Fallback};
+}
+
+BinaryDictionary::NgramContextSlice BinaryDictionary::prepare_ngram_context(
+    std::string_view prev2_word,
+    std::string_view prev1_word
+) const {
+    NgramContextSlice ctx;
+    if (!mapped_data_ || prev1_word.empty()) return ctx;
+
+    // 1. Pre-locate contiguous trigram slice [tg_lo, tg_hi) for (prev2_word, prev1_word)
+    if (!prev2_word.empty() && trigram_count_ > 0) {
+        uint64_t ctx2 = hash_pair(prev2_word, prev1_word);
+        const auto* tg_keys = reinterpret_cast<const HashPairKey*>(trigram_keys_ptr_);
+        size_t lo = 0, hi = static_cast<size_t>(trigram_count_);
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (tg_keys[mid].k1 < ctx2) lo = mid + 1;
+            else hi = mid;
+        }
+        size_t end = lo;
+        while (end < static_cast<size_t>(trigram_count_) && tg_keys[end].k1 == ctx2) ++end;
+        ctx.tg_lo = lo;
+        ctx.tg_hi = end;
+    }
+
+    // 2. Pre-locate contiguous bigram slice [bg_lo, bg_hi) for prev1_word
+    if (bigram_count_ > 0) {
+        uint64_t ph = fnv1a_64(prev1_word);
+        const auto* bg_keys = reinterpret_cast<const HashPairKey*>(bigram_keys_ptr_);
+        size_t lo = 0, hi = static_cast<size_t>(bigram_count_);
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (bg_keys[mid].k1 < ph) lo = mid + 1;
+            else hi = mid;
+        }
+        size_t hi2 = static_cast<size_t>(bigram_count_);
+        size_t lo2 = lo;
+        while (lo2 < hi2) {
+            size_t mid = lo2 + (hi2 - lo2) / 2;
+            if (bg_keys[mid].k1 <= ph) lo2 = mid + 1;
+            else hi2 = mid;
+        }
+        ctx.bg_lo = lo;
+        ctx.bg_hi = lo2;
+    }
+
+    // 3. Precompute bigram backoff (prev2, prev1) and unigram backoff (prev1) ONCE per beam state
+    if (!prev2_word.empty()) {
+        float dummy = 0.0f;
+        if (!lookup_bigram(prev2_word, prev1_word, dummy, &ctx.bg_bow)) ctx.bg_bow = 0.0f;
+    }
+    if (prev1_word != "<s>") {
+        float p_lp = 0.0f;
+        if (!lookup_unigram_lm(prev1_word, p_lp, ctx.ctx_bow)) ctx.ctx_bow = -0.45f;
+        ctx.ctx_bow += ctx.bg_bow;
+    }
+    return ctx;
+}
+
+BinaryDictionary::PrecompNodeLM BinaryDictionary::prepare_node_lm(
+    std::string_view curr_word,
+    float fallback_unigram
+) const {
+    PrecompNodeLM res;
+    res.word_hash = curr_word.empty() ? 0 : fnv1a_64(curr_word);
+    res.blended_uni_lp = fallback_unigram;
+    if (!mapped_data_ || unigram_lm_count_ == 0 || res.word_hash == 0) return res;
+
+    const auto* keys = reinterpret_cast<const uint64_t*>(unigram_keys_ptr_);
+    const auto* vals = reinterpret_cast<const QuantLPBow*>(unigram_vals_ptr_);
+    size_t lo = 0, hi = static_cast<size_t>(unigram_lm_count_);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (keys[mid] < res.word_hash) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < static_cast<size_t>(unigram_lm_count_) && keys[lo] == res.word_hash) {
+        res.hit_uni = true;
+        res.blended_uni_lp = 0.72f * fallback_unigram + 0.28f * dequantize_f16(vals[lo].lp_q);
+    }
+    return res;
+}
+
+NgramScoreResult BinaryDictionary::score_ngram_sliced(
+    const NgramContextSlice& ctx,
+    const PrecompNodeLM& node_lm
+) const {
+    uint64_t ch = node_lm.word_hash;
+    if (ch != 0) {
+        if (ctx.tg_lo < ctx.tg_hi) {
+            const auto* tg_keys = reinterpret_cast<const HashPairKey*>(trigram_keys_ptr_);
+            const auto* tg_vals = reinterpret_cast<const int16_t*>(trigram_vals_ptr_);
+            size_t lo = ctx.tg_lo, hi = ctx.tg_hi;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                if (tg_keys[mid].k2 < ch) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < ctx.tg_hi && tg_keys[lo].k2 == ch) {
+                return NgramScoreResult{dequantize_f16(tg_vals[lo]), NgramHitLevel::Trigram};
+            }
+        }
+        if (ctx.bg_lo < ctx.bg_hi) {
+            const auto* bg_keys = reinterpret_cast<const HashPairKey*>(bigram_keys_ptr_);
+            const auto* bg_vals = reinterpret_cast<const QuantLPBow*>(bigram_vals_ptr_);
+            size_t lo = ctx.bg_lo, hi = ctx.bg_hi;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                if (bg_keys[mid].k2 < ch) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < ctx.bg_hi && bg_keys[lo].k2 == ch) {
+                return NgramScoreResult{dequantize_f16(bg_vals[lo].lp_q) + ctx.bg_bow, NgramHitLevel::Bigram};
+            }
+        }
+    }
+    return NgramScoreResult{node_lm.blended_uni_lp + ctx.ctx_bow, node_lm.hit_uni ? NgramHitLevel::Unigram : NgramHitLevel::Fallback};
 }
 
 bool BinaryDictionary::has_word(std::string_view word) const {

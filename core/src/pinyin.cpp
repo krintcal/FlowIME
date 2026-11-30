@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 
@@ -125,27 +126,27 @@ PinyinProcessor::PinyinProcessor() {
 
 void PinyinProcessor::init_tables() {
     for (const char* s : kAllSyllables) {
-        std::string syl(s);
-        valid_syllables_.insert(syl);
+        std::string_view syl(s);
+        valid_syllables_.insert(pack_ascii8(syl));
         for (size_t len = 1; len <= syl.size(); ++len) {
-            valid_prefixes_.insert(syl.substr(0, len));
+            valid_prefixes_.insert(pack_ascii8(syl.substr(0, len)));
         }
     }
     for (const char* ini : kInitials) {
-        valid_initials_.insert(ini);
+        valid_initials_.insert(pack_ascii8(ini));
     }
 }
 
 bool PinyinProcessor::is_valid_syllable(std::string_view syl) const {
-    return valid_syllables_.find(std::string(syl)) != valid_syllables_.end();
+    return valid_syllables_.contains(pack_ascii8(syl));
 }
 
 bool PinyinProcessor::is_valid_initial(std::string_view ini) const {
-    return valid_initials_.find(std::string(ini)) != valid_initials_.end();
+    return valid_initials_.contains(pack_ascii8(ini));
 }
 
 bool PinyinProcessor::is_valid_prefix(std::string_view prefix) const {
-    return valid_prefixes_.find(std::string(prefix)) != valid_prefixes_.end();
+    return valid_prefixes_.contains(pack_ascii8(prefix));
 }
 
 std::vector<std::string> PinyinProcessor::expand_double_pinyin(std::string_view pair, InputSchema schema) const {
@@ -302,9 +303,13 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
             if (is_valid_syllable(sub)) {
                 found_full = true;
-                auto fuzzy_list = expand_fuzzy(sub, config.fuzzy_flags);
-                for (const auto& [fsyl, fpen] : fuzzy_list) {
-                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen + medial_split_pen});
+                if (config.fuzzy_flags == FUZZY_NONE) {
+                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, std::string(sub), false, medial_split_pen});
+                } else {
+                    auto fuzzy_list = expand_fuzzy(sub, config.fuzzy_flags);
+                    for (const auto& [fsyl, fpen] : fuzzy_list) {
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen + medial_split_pen});
+                    }
                 }
 
                 // Strong whole-phrase typo tolerance for valid-syllable slips (e.g. "weixingshurifa" -> "微信输入法":
@@ -460,18 +465,18 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 }
 
                 // 2b) Missing-key single letter insertion (including 'h' for zhuang/shuan/chuan, and 6-char syllables!)
-                // Try trailing position first (pos_ins = len down to 1) since omitted final/medial letters are most common.
+                // Stack-allocated probe buffer avoids ~48 heap allocations per invalid substring.
                 if ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4)) {
                     static constexpr const char kInsertChars[] = "hiuoaeng";
                     size_t added_ins = 0;
+                    char probe[8];
                     for (size_t pos_ins = len; pos_ins >= 1 && added_ins < 4; --pos_ins) {
+                        std::memcpy(probe, sub.data(), pos_ins);
+                        std::memcpy(probe + pos_ins + 1, sub.data() + pos_ins, len - pos_ins);
                         for (const char* cp = kInsertChars; *cp && added_ins < 4; ++cp) {
-                            std::string cand;
-                            cand.reserve(len + 1);
-                            cand.append(sub.data(), pos_ins);
-                            cand.push_back(*cp);
-                            cand.append(sub.data() + pos_ins, len - pos_ins);
-                            if (is_valid_syllable(cand) && add_invalid_typo(cand, 1.95)) {
+                            probe[pos_ins] = *cp;
+                            std::string_view cand_sv(probe, len + 1);
+                            if (is_valid_syllable(cand_sv) && add_invalid_typo(std::string(cand_sv), 1.95)) {
                                 ++added_ins;
                             }
                         }
@@ -485,26 +490,50 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 };
                 bool allow_len2_neighbor = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
                 if ((len >= 3 && len <= 6) || allow_len2_neighbor) {
-                    static const std::unordered_map<char, const char*> kNeighbors = {
-                        {'q', "wa"}, {'w', "qes"}, {'e', "wrd"}, {'r', "etf"}, {'t', "ryg"},
-                        {'y', "tuh"}, {'u', "yij"}, {'i', "uok"}, {'o', "ipl"}, {'p', "ol"},
-                        {'a', "qwsz"}, {'s', "awedxz"}, {'d', "serfcx"}, {'f', "drtgvc"},
-                        {'g', "ftyhbv"}, {'h', "gyujnb"}, {'j', "huikmn"}, {'k', "jiolm"},
-                        {'l', "kop"}, {'z', "asx"}, {'x', "zsdc"}, {'c', "xdfv"},
-                        {'v', "cfgb"}, {'b', "vghn"}, {'n', "bhjm"}, {'m', "njk"}
+                    static constexpr const char* kNeighbors[26] = {
+                        "qwsz",   // a
+                        "vghn",   // b
+                        "xdfv",   // c
+                        "serfcx", // d
+                        "wrd",    // e
+                        "drtgvc", // f
+                        "ftyhbv", // g
+                        "gyujnb", // h
+                        "uok",    // i
+                        "huikmn", // j
+                        "jiolm",  // k
+                        "kop",    // l
+                        "njk",    // m
+                        "bhjm",   // n
+                        "ipl",    // o
+                        "ol",     // p
+                        "wa",     // q
+                        "etf",    // r
+                        "awedxz", // s
+                        "ryg",    // t
+                        "yij",    // u
+                        "cfgb",   // v
+                        "qes",    // w
+                        "zsdc",   // x
+                        "tuh",    // y
+                        "asx"     // z
                     };
                     size_t added_typos = 0;
                     size_t start_pos = (len >= 3) ? 0 : 1;
+                    char probe[8];
+                    std::memcpy(probe, sub.data(), len);
                     for (size_t pos_c = start_pos; pos_c < len && added_typos < 3; ++pos_c) {
-                        auto nit = kNeighbors.find(sub[pos_c]);
-                        if (nit == kNeighbors.end()) continue;
-                        for (const char* np = nit->second; *np && added_typos < 3; ++np) {
-                            std::string cand(sub);
-                            cand[pos_c] = *np;
-                            if (is_valid_syllable(cand) && add_invalid_typo(cand, 2.25)) {
+                        char orig = probe[pos_c];
+                        if (orig < 'a' || orig > 'z') continue;
+                        const char* nb = kNeighbors[orig - 'a'];
+                        for (const char* np = nb; *np && added_typos < 3; ++np) {
+                            probe[pos_c] = *np;
+                            std::string_view cand_sv(probe, len);
+                            if (is_valid_syllable(cand_sv) && add_invalid_typo(std::string(cand_sv), 2.25)) {
                                 ++added_typos;
                             }
                         }
+                        probe[pos_c] = orig;
                     }
                 }
             }

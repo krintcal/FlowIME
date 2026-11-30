@@ -148,15 +148,32 @@ final class AppearanceSettings {
         }
     }
 
+    private var cachedSystemIsDark: Bool = {
+        if let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") {
+            return style.caseInsensitiveCompare("Dark") == .orderedSame
+        }
+        return false
+    }()
+
+    private init() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            if let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") {
+                self?.cachedSystemIsDark = (style.caseInsensitiveCompare("Dark") == .orderedSame)
+            } else {
+                self?.cachedSystemIsDark = false
+            }
+        }
+    }
+
     var resolvedIsDark: Bool {
         switch appearanceMode {
         case .light: return false
         case .dark: return true
-        case .system:
-            if let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") {
-                return style.caseInsensitiveCompare("Dark") == .orderedSame
-            }
-            return false
+        case .system: return cachedSystemIsDark
         }
     }
 
@@ -498,17 +515,50 @@ final class CandidateCanvasView: NSView {
         CATransaction.commit()
     }
 
+    private struct CachedFontSet {
+        let fontSize: CGFloat
+        let isSerif: Bool
+        let font: NSFont
+        let activeFont: NSFont
+        let numFont: NSFont
+        let commentFont: NSFont
+        let preeditFont: NSFont
+    }
+    private var cachedFonts: CachedFontSet?
+
+    private func fontSet(fontSize: CGFloat, isSerif: Bool) -> CachedFontSet {
+        if let c = cachedFonts, c.fontSize == fontSize, c.isSerif == isSerif {
+            return c
+        }
+        let font: NSFont = isSerif
+            ? (NSFont(name: "Songti SC", size: fontSize + 0.5) ?? NSFont.systemFont(ofSize: fontSize, weight: .regular))
+            : NSFont.systemFont(ofSize: fontSize, weight: .regular)
+        let activeFont: NSFont = isSerif
+            ? (NSFont(name: "Songti SC", size: fontSize + 0.5) ?? NSFont.systemFont(ofSize: fontSize, weight: .medium))
+            : NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        let set = CachedFontSet(
+            fontSize: fontSize,
+            isSerif: isSerif,
+            font: font,
+            activeFont: activeFont,
+            numFont: NSFont.monospacedDigitSystemFont(ofSize: fontSize - 3.0, weight: .regular),
+            commentFont: NSFont.systemFont(ofSize: fontSize - 3.2, weight: .regular),
+            preeditFont: NSFont.systemFont(ofSize: fontSize - 2.2, weight: .medium)
+        )
+        cachedFonts = set
+        return set
+    }
+
     private func computeLayout(for resp: FlowResponse) -> NSSize {
         let settings = AppearanceSettings.shared
         let style = settings.visualStyle
         let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
         let isSerif = (style == .warmPaper)
-        let activeFont: NSFont = isSerif
-            ? (NSFont(name: "Songti SC", size: settings.fontSize + 0.5) ?? NSFont.systemFont(ofSize: settings.fontSize, weight: .medium))
-            : NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
-        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
-        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
-        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
+        let fonts = fontSet(fontSize: settings.fontSize, isSerif: isSerif)
+        let activeFont = fonts.activeFont
+        let numFont = fonts.numFont
+        let commentFont = fonts.commentFont
+        let preeditFont = fonts.preeditFont
 
         let padX: CGFloat = (style == .compactGeek) ? 7 : (isFloatingPill ? 12 : 10)
         let padY: CGFloat = (style == .compactGeek) ? 5 : (isFloatingPill ? 6 : 8)
@@ -715,15 +765,12 @@ final class CandidateCanvasView: NSView {
         let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
         let isKeycap = (style == .minimalFlat)
         let isSerif = (style == .warmPaper)
-        let font: NSFont = isSerif
-            ? (NSFont(name: "Songti SC", size: settings.fontSize + 0.5) ?? NSFont.systemFont(ofSize: settings.fontSize, weight: .regular))
-            : NSFont.systemFont(ofSize: settings.fontSize, weight: .regular)
-        let activeFont: NSFont = isSerif
-            ? (NSFont(name: "Songti SC", size: settings.fontSize + 0.5) ?? NSFont.systemFont(ofSize: settings.fontSize, weight: .medium))
-            : NSFont.systemFont(ofSize: settings.fontSize, weight: .medium)
-        let numFont = NSFont.monospacedDigitSystemFont(ofSize: settings.fontSize - 3.0, weight: .regular)
-        let commentFont = NSFont.systemFont(ofSize: settings.fontSize - 3.2, weight: .regular)
-        let preeditFont = NSFont.systemFont(ofSize: settings.fontSize - 2.2, weight: .medium)
+        let fonts = fontSet(fontSize: settings.fontSize, isSerif: isSerif)
+        let font = fonts.font
+        let activeFont = fonts.activeFont
+        let numFont = fonts.numFont
+        let commentFont = fonts.commentFont
+        let preeditFont = fonts.preeditFont
 
         let dark = isDark
         let primaryText: NSColor = isSerif

@@ -1,10 +1,11 @@
 #pragma once
 
 #include "flowime/types.hpp"
+#include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
-#include <unordered_set>
 
 namespace flowime {
 
@@ -52,9 +53,37 @@ public:
     static std::string normalize_pinyin(std::string_view raw);
 
 private:
-    std::unordered_set<std::string> valid_syllables_;
-    std::unordered_set<std::string> valid_prefixes_;
-    std::unordered_set<std::string> valid_initials_;
+    // L1-cache-resident open-addressed flat sets for zero-allocation 2ns syllable/prefix/initial checks
+    static inline uint64_t pack_ascii8(std::string_view sv) noexcept {
+        if (sv.empty() || sv.size() > 8) return 0;
+        uint64_t v = 0;
+        for (unsigned char c : sv) v = (v << 8) | c;
+        return v;
+    }
+
+    template <size_t N>
+    struct FlatU64Set {
+        std::array<uint64_t, N> slots{};
+        void insert(uint64_t k) noexcept {
+            if (k == 0) return;
+            size_t idx = (k * 11400714819323198485ULL) & (N - 1);
+            while (slots[idx] != 0 && slots[idx] != k) idx = (idx + 1) & (N - 1);
+            slots[idx] = k;
+        }
+        bool contains(uint64_t k) const noexcept {
+            if (k == 0) return false;
+            size_t idx = (k * 11400714819323198485ULL) & (N - 1);
+            while (slots[idx] != 0) {
+                if (slots[idx] == k) return true;
+                idx = (idx + 1) & (N - 1);
+            }
+            return false;
+        }
+    };
+
+    FlatU64Set<1024> valid_syllables_;
+    FlatU64Set<2048> valid_prefixes_;
+    FlatU64Set<64>   valid_initials_;
 
     void init_tables();
     SyllableDAG build_full_pinyin_dag(std::string_view raw_input, const EngineConfig& config) const;

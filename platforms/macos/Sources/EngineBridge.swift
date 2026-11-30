@@ -1,7 +1,7 @@
 import Foundation
 
 struct FlowCandidateItem: Identifiable {
-    let id = UUID()
+    var id: Int { index }
     let index: Int
     let text: String
     let comment: String?

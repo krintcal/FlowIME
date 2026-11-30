@@ -139,10 +139,21 @@ private:
     mutable std::mutex db_mu_;
     mutable std::shared_mutex cache_mu_;
 
-    std::unordered_map<std::string, std::vector<UserWordEntry>> by_pinyin_;
-    std::unordered_map<std::string, std::vector<UserWordEntry>> by_initials_;
+    struct TransparentStrHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+    };
+
+    std::unordered_map<std::string, std::vector<UserWordEntry>, TransparentStrHash, std::equal_to<>> by_pinyin_;
+    std::unordered_map<std::string, std::vector<UserWordEntry>, TransparentStrHash, std::equal_to<>> by_initials_;
     std::unordered_map<uint64_t, UserBigramEntry> user_bigrams_;
     std::unordered_set<std::string> blocked_set_;
+    std::unordered_set<uint64_t> blocked_hashes_;
+    std::atomic<bool> has_user_words_{false};
+    std::atomic<bool> has_bigrams_{false};
+    std::atomic<bool> has_blocked_{false};
     std::unordered_map<std::string, std::vector<SnippetItem>> snippets_by_code_;
     std::unordered_map<std::string, bool> app_modes_;
     TypingStats typing_stats_;

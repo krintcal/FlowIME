@@ -92,6 +92,22 @@ public:
     uint64_t initials_count() const { return initials_count_; }
     uint64_t unigram_lm_count() const { return unigram_lm_count_; }
     uint64_t bigram_count() const { return bigram_count_; }
+    struct NgramContextSlice {
+        size_t tg_lo = 0, tg_hi = 0;
+        size_t bg_lo = 0, bg_hi = 0;
+        float bg_bow = 0.0f;
+        float ctx_bow = 0.0f;
+    };
+    struct PrecompNodeLM {
+        uint64_t word_hash = 0;
+        float blended_uni_lp = 0.0f;
+        bool hit_uni = false;
+    };
+
+    NgramContextSlice prepare_ngram_context(std::string_view prev2_word, std::string_view prev1_word) const;
+    PrecompNodeLM prepare_node_lm(std::string_view curr_word, float fallback_unigram) const;
+    NgramScoreResult score_ngram_sliced(const NgramContextSlice& ctx, const PrecompNodeLM& node_lm) const;
+
     uint64_t trigram_count() const { return trigram_count_; }
     uint64_t english_count() const { return en_count_; }
     const std::string& path() const { return path_; }
@@ -201,6 +217,10 @@ public:
     void predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, float>>& out) const;
 
     std::string annotate_pinyin(std::string_view chinese_text) const;
+    std::shared_ptr<BinaryDictionary> get_system_dict() const {
+        std::shared_lock lk(mu_);
+        return system_dict_;
+    }
 
 private:
     struct LoadedPack {
