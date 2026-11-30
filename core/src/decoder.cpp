@@ -460,7 +460,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
                     // while preserving multi-letter initial abbreviations at start == 0 (e.g. zgr -> 中国人, wxsrf -> 微信输入法)!
                     if (!next_abbrev && next_pen > 4.4) continue;
-                    if (next_abbrev && start == 0 && next_pen > 17.5) continue;
+                    if (next_abbrev && start == 0 && (cur.depth >= 6 || next_pen > 17.5)) continue;
                     // Allow pure 2-letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "bc"->不错 in "zhenbc", "kd"->看懂 in "meikd")
                     // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency well below 4ms!
                     if (next_abbrev && start > 0) {
@@ -757,12 +757,17 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         bool is_long_input = (n >= 7);
         size_t beam_cap = (!locked_spans.empty()) ? 5
                         : (is_long_input ? (has_exact_full_cn ? 3 : 4) : (has_exact_full_cn ? 1 : 2));
-        double score_window = is_long_input ? 2.2 : 0.65;
+        double score_window = is_long_input ? 1.6 : 0.65;
+        size_t best_word_count = final_beam[0].word_count;
         size_t added_beams = 0;
         std::unordered_set<std::string> seen_beam_text;
         for (size_t i = 0; i < final_beam.size() && added_beams < beam_cap; ++i) {
             const auto& st = final_beam[i];
             if (!seen_beam_text.insert(st.text).second) continue;
+            // Suppress chopped-up nonsensical multi-word compositions when a cleaner shorter-word-count sentence already won
+            if (added_beams > 0 && st.word_count > best_word_count + 2 && st.score < best_beam_sc - 0.8) {
+                continue;
+            }
             // For short inputs with exact dictionary phrase(s) (e.g. 输入法/可能/怎么),
             // only allow a multi-word Beam composition if it genuinely beats the top exact phrase!
             if (!is_long_input && has_exact_full_cn && locked_spans.empty() && st.word_count > 1 && st.score <= best_exact_cn_score) {

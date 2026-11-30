@@ -396,9 +396,15 @@ final class FlowInputController: IMKInputController {
                 .underlineColor: AppearanceSettings.shared.effectiveAccentColor
             ]
             let marked = NSAttributedString(string: preedit, attributes: attrs)
+            let utf8Count = preedit.utf8.count
+            let clampedByteOffset = max(0, min(resp.preeditCaret, utf8Count))
+            let utf8Idx = preedit.utf8.index(preedit.utf8.startIndex, offsetBy: clampedByteOffset)
+            let caretUtf16 = utf8Idx.samePosition(in: preedit.utf16)
+                .map { preedit.utf16.distance(from: preedit.utf16.startIndex, to: $0) }
+                ?? preedit.utf16.count
             client?.setMarkedText(
                 marked,
-                selectionRange: NSRange(location: preedit.utf16.count, length: 0),
+                selectionRange: NSRange(location: caretUtf16, length: 0),
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
             hasActiveMarkedText = true

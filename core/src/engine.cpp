@@ -1032,8 +1032,16 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
                 return commit_raw();
 
             case KeyCode::Left:
-                if (highlighted_in_page_ > 0) --highlighted_in_page_;
-                else if (page_index_ > 0) { --page_index_; highlighted_in_page_ = psize - 1; }
+                if (!grid_expanded_ && (raw_caret_pos_ < raw_buffer_.size() || (highlighted_in_page_ == 0 && page_index_ == 0))) {
+                    // Move caret left inside the pinyin preedit so the user can insert missed letters!
+                    segment_edit_mode_ = false;
+                    if (raw_caret_pos_ > 0) --raw_caret_pos_;
+                } else if (highlighted_in_page_ > 0) {
+                    --highlighted_in_page_;
+                } else if (page_index_ > 0) {
+                    --page_index_;
+                    highlighted_in_page_ = psize - 1;
+                }
                 return build_composing_response(true);
 
             case KeyCode::Up:
@@ -1047,6 +1055,13 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
                 return build_composing_response(true);
 
             case KeyCode::Right:
+                if (!grid_expanded_ && raw_caret_pos_ < raw_buffer_.size()) {
+                    // Continue moving caret right inside the pinyin preedit while editing mid-word!
+                    segment_edit_mode_ = false;
+                    ++raw_caret_pos_;
+                    return build_composing_response(true);
+                }
+                [[fallthrough]];
             case KeyCode::Tab:
                 if (highlighted_in_page_ + 1 < in_page) ++highlighted_in_page_;
                 else if (start + psize < all_candidates_.size()) { ++page_index_; highlighted_in_page_ = 0; }

@@ -263,7 +263,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
     dag.edges_from.resize(dag.length + 1);
 
     // Precompute positions strictly inside a valid multi-char syllable (e.g. 'a' inside "jiao", "xia", "xian")
-    // so we can penalize apostrophe-less medial vowel splits ("ti ji ao" vs "ti jiao") without hurting "yi hui er" ("huier" is invalid)!
+    // AND whether the whole input cleanly segments as pure pinyin WITHOUT any medial vowel splits (like "zu|ang" in "guanzuang...").
     std::vector<bool> inside_valid_syl(dag.length + 1, false);
     for (size_t s = 0; s < dag.length; ++s) {
         if (lower[s] == '\'') continue;
@@ -276,6 +276,27 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
             }
         }
     }
+    auto is_medial_split_at = [&](size_t pos) -> bool {
+        if (pos == 0 || !inside_valid_syl[pos]) return false;
+        char prev_c = lower[pos - 1];
+        char curr_c = lower[pos];
+        return (prev_c == 'i' || prev_c == 'u' || prev_c == 'a' || prev_c == 'o' || prev_c == 'e') &&
+               (curr_c == 'a' || curr_c == 'o' || curr_c == 'e');
+    };
+    std::vector<bool> pure_dp(dag.length + 1, false);
+    pure_dp[0] = true;
+    for (size_t s = 0; s < dag.length; ++s) {
+        if (!pure_dp[s]) continue;
+        if (lower[s] == '\'') { pure_dp[s + 1] = true; continue; }
+        if (is_medial_split_at(s)) continue;
+        size_t mlen = std::min<size_t>(6, dag.length - s);
+        for (size_t l = 1; l <= mlen; ++l) {
+            std::string_view sv(lower.data() + s, l);
+            if (sv.find('\'') != std::string_view::npos) break;
+            if (is_valid_syllable(sv)) pure_dp[s + l] = true;
+        }
+    }
+    const bool whole_is_pure = (dag.length >= 2) && pure_dp[dag.length];
 
     for (size_t i = 0; i < dag.length; ++i) {
         if (lower[i] == '\'') {
@@ -365,11 +386,19 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         {"da", "dao"}, {"ha", "hao"}, {"ga", "gao"}, {"ka", "kao"},
                         {"la", "lao"}, {"ma", "mao"}, {"ba", "bao"}, {"ya", "yao"},
                         {"sha", "shao"}, {"zha", "zhao"}, {"ji", "jia"}, {"xi", "xia"},
-                        {"sa", "sai"}
+                        {"sa", "sai"},
+                        {"mao", "miao"}, {"bao", "biao"}, {"pao", "piao"},
+                        {"dao", "diao"}, {"tao", "tiao"}, {"lao", "liao"}, {"nao", "niao"}
                     };
                     auto mit = kValidMissingKey.find(sub);
                     if (mit != kValidMissingKey.end()) {
                         add_typo_edge(i + len, mit->second, 1.95);
+                    }
+                    // Additional common -un / -ing omissions on longer multi-syllable phrases (>= 6 chars):
+                    // recovers jijiyudong -> 积极运动, momiqimiao -> 莫名其妙 without hijacking clean jijiyundong -> 积极运动!
+                    if (dag.length >= 6 && len == 2) {
+                        if (sub == "yu") add_typo_edge(i + len, "yun", 2.05);
+                        else if (sub == "mi") add_typo_edge(i + len, "ming", 2.35);
                     }
 
                     // C2) Valid-syllable vowel-pair transposition (ou<->uo, ie<->ei):
@@ -465,8 +494,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 }
 
                 // 2b) Missing-key single letter insertion (including 'h' for zhuang/shuan/chuan, and 6-char syllables!)
-                // Stack-allocated probe buffer avoids ~48 heap allocations per invalid substring.
-                if ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4)) {
+                // Only run on non-pure inputs so clean pure-pinyin words (e.g. "duojige") never hallucinate bogus splits ("jig"->"jing" + "e" = 多惊愕)!
+                if (!whole_is_pure && ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4))) {
                     static constexpr const char kInsertChars[] = "hiuoaeng";
                     size_t added_ins = 0;
                     char probe[8];
@@ -489,7 +518,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'v';
                 };
                 bool allow_len2_neighbor = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
-                if ((len >= 3 && len <= 6) || allow_len2_neighbor) {
+                if (!whole_is_pure && ((len >= 3 && len <= 6) || allow_len2_neighbor)) {
                     static constexpr const char* kNeighbors[26] = {
                         "qwsz",   // a
                         "vghn",   // b
