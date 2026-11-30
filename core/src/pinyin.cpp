@@ -318,6 +318,14 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
         bool found_full = false;
         size_t max_len = std::min<size_t>(6, dag.length - i);
+        // Track the longest valid zero-penalty syllable starting at i (e.g. "chao" len=4, "sheng" len=5, "dong" len=4)
+        // so we NEVER run kInsertChars/kNeighbors on strict prefixes ("ch", "sh", "do", "zh", "don") of an intact syllable!
+        size_t longest_valid_len = 0;
+        for (size_t l = max_len; l >= 2; --l) {
+            std::string_view sv(lower.data() + i, l);
+            if (sv.find('\'') != std::string_view::npos) continue;
+            if (is_valid_syllable(sv)) { longest_valid_len = l; break; }
+        }
         for (size_t len = 1; len <= max_len; ++len) {
             std::string_view sub(lower.data() + i, len);
             if (sub.find('\'') != std::string_view::npos) break;
@@ -494,8 +502,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 }
 
                 // 2b) Missing-key single letter insertion (including 'h' for zhuang/shuan/chuan, and 6-char syllables!)
-                // Only run on non-pure inputs so clean pure-pinyin words (e.g. "duojige") never hallucinate bogus splits ("jig"->"jing" + "e" = 多惊愕)!
-                if (!whole_is_pure && ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4))) {
+                // Skip strict prefixes of an intact valid syllable at i (e.g. "ch" inside "chao", "sh" inside "sheng", "do" inside "dong")!
+                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4))) {
                     static constexpr const char kInsertChars[] = "hiuoaeng";
                     size_t added_ins = 0;
                     char probe[8];
@@ -518,7 +526,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'v';
                 };
                 bool allow_len2_neighbor = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
-                if (!whole_is_pure && ((len >= 3 && len <= 6) || allow_len2_neighbor)) {
+                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || allow_len2_neighbor)) {
                     static constexpr const char* kNeighbors[26] = {
                         "qwsz",   // a
                         "vghn",   // b

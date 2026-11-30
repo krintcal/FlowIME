@@ -434,6 +434,18 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         return h;
     };
 
+    // Precompute which positions begin a 2+-char zero-penalty full syllable (e.g. "chao", "sheng")
+    // so long mixed inputs (e.g. "chaoshengxdt") don't waste PQ budget splitting "chao" into "c+h+a+o"!
+    std::vector<bool> pos_has_multi_full(n, false);
+    for (size_t i = 0; i < n; ++i) {
+        for (const auto& se : dag.edges_from[i]) {
+            if (!se.is_abbrev && se.penalty == 0.0 && !se.syllable.empty() && (se.end - i) >= 2) {
+                pos_has_multi_full[i] = true;
+                break;
+            }
+        }
+    }
+
     // Step 1: Build Lattice from reuse_lattice_until..n
     std::unordered_set<uint64_t> visited_span;
     visited_span.reserve(128);
@@ -445,35 +457,30 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 std::string full_key;
                 std::string init_key;
                 bool has_abbrev;
+                uint8_t abbrev_count = 0;
                 double penalty;
                 std::array<SpanPart, kMaxSpanSyllables> parts{};
                 uint8_t part_count = 0;
             };
 
             auto cmp = [](const SearchFrame& a, const SearchFrame& b) {
-                // Order by penalty FIRST so zero-penalty full syllables (0.0) always win,
-                // AND clean 1-abbrev mixed spans (e.g. chao+sheng+xin+d+tu, pen=2.8) pop BEFORE
-                // noisy 2-typo full paths (pen=4.0..4.4) instead of being starved by kMaxExpandedPathsStart0!
-                if (a.penalty != b.penalty) return a.penalty > b.penalty;
+                // A* priority (penalty - 0.12 * pos): zero-penalty full paths reach the end immediately,
+                // and deep mixed/typo paths (e.g. guanzuhangdongmaizaoy, jiazhuangxiangongnengkangj)
+                // pop BEFORE shallow dead-end typo prefixes can starve the expansion budget!
+                double fa = a.penalty - 0.12 * static_cast<double>(a.pos);
+                double fb = b.penalty - 0.12 * static_cast<double>(b.pos);
+                if (fa != fb) return fa > fb;
                 if (a.has_abbrev != b.has_abbrev) return a.has_abbrev;
                 return a.depth > b.depth;
             };
 
             std::priority_queue<SearchFrame, std::vector<SearchFrame>, decltype(cmp)> pq(cmp);
-            pq.push(SearchFrame{start, 0, "", "", false, 0.0, {}, 0});
+            pq.push(SearchFrame{start, 0, "", "", false, 0, 0.0, {}, 0});
             size_t paths_explored = 0;
             visited_span.clear();
 
             const size_t max_paths_here = (start == 0) ? kMaxExpandedPathsStart0 : kMaxExpandedPathsMid;
-            bool start_has_multi_full = false;
-            if (start > 0) {
-                for (const auto& se : dag.edges_from[start]) {
-                    if (!se.is_abbrev && se.penalty == 0.0 && !se.syllable.empty() && (se.end - start) >= 2) {
-                        start_has_multi_full = true;
-                        break;
-                    }
-                }
-            }
+            const bool start_has_multi_full = pos_has_multi_full[start];
             while (!pq.empty() && paths_explored < max_paths_here) {
                 SearchFrame cur = std::move(const_cast<SearchFrame&>(pq.top()));
                 pq.pop();
@@ -492,23 +499,27 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
                 for (const auto& e : dag.edges_from[cur.pos]) {
                     if (e.syllable.empty()) {
-                        pq.push(SearchFrame{e.end, cur.depth, cur.full_key, cur.init_key, cur.has_abbrev, cur.penalty, cur.parts, cur.part_count});
+                        pq.push(SearchFrame{e.end, cur.depth, cur.full_key, cur.init_key, cur.has_abbrev, cur.abbrev_count, cur.penalty, cur.parts, cur.part_count});
                         continue;
                     }
 
                     bool next_abbrev = cur.has_abbrev || e.is_abbrev;
+                    uint8_t next_abbrev_cnt = cur.abbrev_count + (e.is_abbrev ? 1 : 0);
                     if (next_abbrev && input_is_pure_pinyin && n >= 3) continue;
+                    // On long inputs (n >= 6), never split an intact 2+-char full syllable (like "chao"/"sheng")
+                    // into single-letter abbrevs ("c+h+a+o"); reserve abbrev edges for actual consonant/short abbrevs ("x+d+t")!
+                    if (e.is_abbrev && n >= 6 && pos_has_multi_full[cur.pos]) continue;
                     double next_pen = cur.penalty + e.penalty;
 
                     // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
-                    // while preserving multi-letter initial abbreviations at start == 0 (e.g. zgr -> 中国人, wxsrf -> 微信输入法)!
+                    // while allowing mixed full+abbrev spans up to kMaxSpanSyllables (e.g. 7-8 char medical terms with 1-3 trailing abbrevs)!
                     if (!next_abbrev && next_pen > 4.4) continue;
-                    if (next_abbrev && start == 0 && (cur.depth >= 6 || next_pen > 17.5)) continue;
-                    // Allow pure 2-letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "bc"->不错 in "zhenbc", "kd"->看懂 in "meikd")
-                    // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency well below 4ms!
+                    if (next_abbrev && start == 0 && (next_abbrev_cnt > 5 || next_pen > 17.5)) continue;
+                    // Allow pure 2-3 letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "xdt"->心动图 in "chaoshengxdt")
+                    // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency < 2ms!
                     if (next_abbrev && start > 0) {
-                        if (cur.depth >= 2 || next_pen > 6.0) continue;
-                        if (cur.depth == 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
+                        if (cur.depth >= 3 || next_pen > 8.6) continue;
+                        if (cur.depth >= 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
                     }
 
                     std::string next_full;
@@ -532,6 +543,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     nf.full_key = std::move(next_full);
                     nf.init_key = std::move(next_init);
                     nf.has_abbrev = next_abbrev;
+                    nf.abbrev_count = next_abbrev_cnt;
                     nf.penalty = next_pen;
                     nf.parts = cur.parts;
                     nf.part_count = cur.part_count;
