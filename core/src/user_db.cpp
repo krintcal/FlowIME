@@ -369,8 +369,8 @@ double UserDatabase::compute_boost(const UserWordEntry& entry, int64_t now_sec) 
     constexpr double kLambda = 0.693147 / (14.0 * 86400.0);
     double dt = static_cast<double>(std::max<int64_t>(0, now_sec - entry.last_used));
     double decayed = entry.freq * std::exp(-kLambda * dt);
-    // Bounded logarithmic boost (caps at +3.2) so frequent history never produces positive log-probabilities
-    double boost = std::min(std::log(1.0 + decayed) * 1.15, 3.2);
+    // Uncapped smooth logarithmic strength (bounded asymptotically in LatticeDecoder so freq=100 ALWAYS beats freq=10!)
+    double boost = std::log(1.0 + decayed) * 1.15;
     if (entry.pinned) boost += 6.0;
     return boost;
 }

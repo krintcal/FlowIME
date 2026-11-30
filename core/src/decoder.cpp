@@ -310,19 +310,23 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         // so it gets full personal habit memory! Only strict sub-spans (start > 0 || end < n) are tightly capped.
         const bool is_full_exact_span = (sk.start == 0 && sk.end == n);
 
-        // Enforce strict negative log-probability invariant (Rime / Google Pinyin style):
-        // - Single chars inside a multi-syllable sentence get a small bounded boost (<= +0.40) so they
-        //   gently reorder same-syllable homophones but can NEVER split exact words (我觉得 -> 我绝的, 利尿剂 -> 利尿级)!
-        // - Exact full-span matches retain full personal habit memory (single char <= +1.80, phrase <= +3.20, pinned +6.0).
+        // Strictly monotonic asymptotic curve: NEVER saturates (freq=100 always beats freq=10 on standalone inputs like "l"->了 vs 来),
+        // while staying strictly bounded on sub-spans (< +0.20 for single chars) so frequent single chars can NEVER split exact words!
+        auto smooth_cap = [](double x, double cap, double k) -> double {
+            return (x <= 0.0) ? 0.0 : (cap * x / (x + k));
+        };
         auto cap_user_boost = [&](double raw_boost, size_t word_bytes, bool pinned) -> double {
             double freq_part = pinned ? std::max(0.0, raw_boost - 6.0) : raw_boost;
             bool is_single_char = (word_bytes <= 4);
             double capped_freq = 0.0;
             if (is_full_exact_span) {
-                capped_freq = std::min(freq_part, is_single_char ? 1.80 : 3.20);
-                return pinned ? (capped_freq + 6.0) : capped_freq;
+                // Standalone full-input candidate (0..n): use full logarithmic personal frequency directly
+                // so freq=100 ALWAYS decisively beats freq=10 (e.g. "l" -> 了 over 来, "d" -> 打, "mm" -> 明明).
+                return pinned ? (freq_part + 6.0) : freq_part;
             } else {
-                capped_freq = std::min(freq_part, is_single_char ? 0.15 : 1.20);
+                capped_freq = is_single_char
+                    ? smooth_cap(freq_part, 0.20, 3.0)
+                    : smooth_cap(freq_part, 1.35, 3.0);
                 return pinned ? (capped_freq + 1.80) : capped_freq;
             }
         };
