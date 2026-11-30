@@ -305,7 +305,10 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
         emitted_hashes.clear();
         const bool has_user_hits = !user_buf.empty();
-        const bool is_full_exact_span = (sk.start == 0 && sk.end == n && !sk.is_initials);
+        // Any candidate spanning the ENTIRE input (0..n) — including single-letter ("l"->了, "d"->打) and
+        // abbrev ("mm"->明明) inputs — is a standalone target, NOT a sub-word splitting a longer phrase,
+        // so it gets full personal habit memory! Only strict sub-spans (start > 0 || end < n) are tightly capped.
+        const bool is_full_exact_span = (sk.start == 0 && sk.end == n);
 
         // Enforce strict negative log-probability invariant (Rime / Google Pinyin style):
         // - Single chars inside a multi-syllable sentence get a small bounded boost (<= +0.40) so they
