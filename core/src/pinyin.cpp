@@ -431,7 +431,12 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 }
 
                 // 3) QWERTY physical neighbor single-key typo tolerance (len 3..6 including pos 0 for invalid syllables like fong->dong, zhuanf->zhuang!)
-                if ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4)) {
+                // For len == 2, NEVER mutate two-consonant pairs (e.g. mk in haomk, bc in zhenbc, bj/dx in bjdx) since those are intentional abbreviations!
+                auto is_ascii_vowel = [](char ch) -> bool {
+                    return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'v';
+                };
+                bool allow_len2_neighbor = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
+                if ((len >= 3 && len <= 6) || allow_len2_neighbor) {
                     static const std::unordered_map<char, const char*> kNeighbors = {
                         {'q', "wa"}, {'w', "qes"}, {'e', "wrd"}, {'r', "etf"}, {'t', "ryg"},
                         {'y', "tuh"}, {'u', "yij"}, {'i', "uok"}, {'o', "ipl"}, {'p', "ol"},

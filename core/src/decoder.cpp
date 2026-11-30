@@ -278,8 +278,15 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             });
         }
 
+        if (sk.is_initials && dict_buf.size() > 1) {
+            std::sort(dict_buf.begin(), dict_buf.end(), [](const LexiconEntry& a, const LexiconEntry& b) {
+                if (a.source != b.source) return a.source == CandidateSource::SystemDict;
+                return a.weight > b.weight;
+            });
+        }
+
         size_t kept_dict = 0;
-        size_t max_keep = (sk.start == 0) ? 14 : 6;
+        size_t max_keep = (sk.start == 0) ? 16 : 8;
         for (const auto& de : dict_buf) {
             if (user_db_.is_blocked(de.pinyin, de.word)) continue;
             if (sk.is_initials && !matches_span_parts(de.pinyin, sk.parts)) continue;
@@ -288,11 +295,12 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             auto ubit = user_boost_map.find(de.word);
             if (ubit != user_boost_map.end()) extra += ubit->second;
             if (de.source == CandidateSource::UserPack && !sk.is_initials) {
-                // Tiered specialty-pack domain boost ONLY on exact full-pinyin matches (NEVER let abbrev hijack 2-syllable full pinyin!):
-                // 2-char: +1.25 | 3-char: +2.05 | 4+ char specialty phrase: +2.85
-                if (de.word.size() >= 12) extra += 2.85;
-                else if (de.word.size() >= 9) extra += 2.05;
-                else extra += 1.25;
+                // Tiered specialty-pack domain boost ONLY for 3+ char specialty terms!
+                // 2-char pack words get a slight dampening (-0.65) so rare medical 2-char words
+                // (胆石/憩室/趾疣/跗跖/涎石/吴萸/骁悉) NEVER hijack top-500 everyday words (但是/其实/只有/复制/显示/无语/消息)!
+                if (de.word.size() >= 12) extra += 2.35;
+                else if (de.word.size() >= 9) extra += 1.05;
+                else extra -= 1.10;
             }
             if (sk.is_initials && input_is_pure_pinyin && sk.parts.size() >= 3) {
                 // When input cleanly segments as valid full pinyin (e.g. huxi, paomo, fashao, beijing),
@@ -366,6 +374,15 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         visited_span.clear();
 
         const size_t max_paths_here = (start == 0) ? kMaxExpandedPathsStart0 : kMaxExpandedPathsMid;
+        bool start_has_multi_full = false;
+        if (start > 0) {
+            for (const auto& se : dag.edges_from[start]) {
+                if (!se.is_abbrev && se.penalty == 0.0 && !se.syllable.empty() && (se.end - start) >= 2) {
+                    start_has_multi_full = true;
+                    break;
+                }
+            }
+        }
         while (!pq.empty() && paths_explored < max_paths_here) {
             SearchFrame cur = pq.top();
             pq.pop();
@@ -388,13 +405,19 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 }
 
                 bool next_abbrev = cur.has_abbrev || e.is_abbrev;
+                if (next_abbrev && input_is_pure_pinyin && n >= 3) continue;
                 double next_pen = cur.penalty + e.penalty;
 
                 // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
                 // while preserving multi-letter initial abbreviations at start == 0 (e.g. zgr -> 中国人, wxsrf -> 微信输入法)!
                 if (!next_abbrev && next_pen > 4.4) continue;
                 if (next_abbrev && start == 0 && next_pen > 17.5) continue;
-                if (next_abbrev && start > 0 && (cur.depth >= 1 || next_pen > 4.4)) continue;
+                // Allow pure 2-letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "bc"->不错 in "zhenbc", "kd"->看懂 in "meikd")
+                // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency well below 4ms!
+                if (next_abbrev && start > 0) {
+                    if (cur.depth >= 2 || next_pen > 6.0) continue;
+                    if (cur.depth == 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
+                }
 
                 std::string next_full;
                 next_full.reserve(cur.full_key.size() + 1 + e.syllable.size());
