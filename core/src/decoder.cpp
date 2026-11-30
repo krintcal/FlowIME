@@ -305,22 +305,34 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
         emitted_hashes.clear();
         const bool has_user_hits = !user_buf.empty();
+        const bool is_full_exact_span = (sk.start == 0 && sk.end == n && !sk.is_initials);
+
+        // Enforce strict negative log-probability invariant (Rime / Google Pinyin style):
+        // - Single chars inside a multi-syllable sentence get a small bounded boost (<= +0.40) so they
+        //   gently reorder same-syllable homophones but can NEVER split exact words (我觉得 -> 我绝的, 利尿剂 -> 利尿级)!
+        // - Exact full-span matches retain full personal habit memory (single char <= +1.80, phrase <= +3.20, pinned +6.0).
+        auto cap_user_boost = [&](double raw_boost, size_t word_bytes, bool pinned) -> double {
+            double freq_part = pinned ? std::max(0.0, raw_boost - 6.0) : raw_boost;
+            bool is_single_char = (word_bytes <= 4);
+            double capped_freq = 0.0;
+            if (is_full_exact_span) {
+                capped_freq = std::min(freq_part, is_single_char ? 1.80 : 3.20);
+                return pinned ? (capped_freq + 6.0) : capped_freq;
+            } else {
+                capped_freq = std::min(freq_part, is_single_char ? 0.15 : 1.20);
+                return pinned ? (capped_freq + 1.80) : capped_freq;
+            }
+        };
+
+        std::unordered_map<std::string_view, bool> user_pinned_map;
         if (has_user_hits) {
             user_boost_map.clear();
             for (const auto& uw : user_buf) {
                 if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
                 if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts, sk.part_count)) continue;
-                user_boost_map[uw.word] = user_db_.compute_boost(uw, now_sec);
-            }
-            for (const auto& uw : user_buf) {
-                if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
-                if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts, sk.part_count)) continue;
-                if (!emitted_hashes.insert(hash_word_sv(uw.word)).second) continue;
-                double extra = user_boost_map[uw.word] - sk.penalty;
-                if (uw.pinned) extra += 6.0;
-                lattice_from[sk.start].push_back(LatticeNode{
-                    sk.start, sk.end, uw.word, uw.pinyin, -3.6, extra, CandidateSource::UserLearned
-                });
+                double raw_b = user_db_.compute_boost(uw, now_sec);
+                user_boost_map[uw.word] = cap_user_boost(raw_b, uw.word.size(), uw.pinned);
+                if (uw.pinned) user_pinned_map[uw.word] = true;
             }
         }
 
@@ -331,6 +343,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             });
         }
 
+        // Emit SystemDict / UserPack FIRST so real calibrated dictionary unigram scores are NEVER shadowed
+        // by a hardcoded UserLearned weight; merge bounded user_boost directly onto the real dictionary node!
         size_t kept_dict = 0;
         size_t max_keep = (sk.start == 0) ? 16 : 8;
         for (const auto& de : dict_buf) {
@@ -338,9 +352,13 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (sk.is_initials && !matches_span_parts(de.pinyin, sk.parts, sk.part_count)) continue;
             if (!emitted_hashes.insert(hash_word_sv(de.word)).second) continue;
             double extra = -sk.penalty;
+            bool is_pinned = false;
             if (has_user_hits) {
                 auto ubit = user_boost_map.find(de.word);
-                if (ubit != user_boost_map.end()) extra += ubit->second;
+                if (ubit != user_boost_map.end()) {
+                    extra += ubit->second;
+                    is_pinned = (user_pinned_map.find(de.word) != user_pinned_map.end());
+                }
             }
             if (de.source == CandidateSource::UserPack && !sk.is_initials) {
                 // Tiered specialty-pack domain boost ONLY for 3+ char specialty terms!
@@ -375,10 +393,31 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     }
                 }
             }
+            // Hard non-positive log-prob clamp for sub-word nodes (prevents positive-score word-splitting!)
+            if (!is_full_exact_span && !is_pinned && (static_cast<double>(de.weight) + extra > -0.35)) {
+                extra = -0.35 - static_cast<double>(de.weight);
+            }
             lattice_from[sk.start].push_back(LatticeNode{
                 sk.start, sk.end, de.word, de.pinyin, static_cast<double>(de.weight), extra, de.source
             });
             if (++kept_dict >= max_keep && sk.is_initials) break;
+        }
+
+        // Emit User-Only words (custom names, auto-created phrases not in SystemDict) AFTER dict_buf
+        if (has_user_hits) {
+            for (const auto& uw : user_buf) {
+                if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
+                if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts, sk.part_count)) continue;
+                if (!emitted_hashes.insert(hash_word_sv(uw.word)).second) continue;
+                double base_uni = (uw.word.size() >= 6) ? -3.2 : -4.0;
+                double extra = user_boost_map[uw.word] - sk.penalty;
+                if (!is_full_exact_span && !uw.pinned && (base_uni + extra > -0.35)) {
+                    extra = -0.35 - base_uni;
+                }
+                lattice_from[sk.start].push_back(LatticeNode{
+                    sk.start, sk.end, uw.word, uw.pinyin, base_uni, extra, CandidateSource::UserLearned
+                });
+            }
         }
     };
 
@@ -640,7 +679,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     ? sys_dict->score_ngram_sliced(ctx_slice, node_lms[j])
                     : NgramScoreResult{static_cast<float>(node.unigram_score), NgramHitLevel::Fallback};
                 double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
-                double boundary_pen = (st.word_count > 0) ? -0.40 : 0.0;
+                double boundary_pen = (st.word_count > 0) ? -0.55 : 0.0;
                 double hit_bonus = 0.0;
                 if (st.word_count == 0 && init_ctx != "<s>") {
                     // Stronger cross-commit context continuity before punctuation

@@ -554,7 +554,14 @@ EngineResponse FlowEngine::finalize_commit(
         // Train cross-commit personal bigram + dynamic auto-phrase creation (v0.4.0)
         if (!last_committed_word_.empty()) {
             double bg_freq = user_db_.record_bigram(last_committed_word_, learn_word);
-            if (bg_freq >= 2.0 && !last_committed_pinyin_.empty()) {
+            auto is_particle = [](std::string_view w) -> bool {
+                return w == "的" || w == "了" || w == "吗" || w == "呢" || w == "吧" ||
+                       w == "啊" || w == "呀" || w == "哦" || w == "嗯" || w == "个";
+            };
+            bool both_single = (count_utf8_chars(last_committed_word_) == 1 && count_utf8_chars(learn_word) == 1);
+            double min_bg_freq = both_single ? 4.0 : 2.0;
+            if (bg_freq >= min_bg_freq && !last_committed_pinyin_.empty() &&
+                !is_particle(last_committed_word_) && !is_particle(learn_word)) {
                 std::string combo_word = last_committed_word_ + learn_word;
                 uint32_t combo_chars = count_utf8_chars(combo_word);
                 bool pure_cjk = ExtensionEngine::is_cjk_codepoint(ExtensionEngine::first_utf8_codepoint(last_committed_word_)) &&
@@ -563,8 +570,7 @@ EngineResponse FlowEngine::finalize_commit(
                                 ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(learn_word));
                 if (pure_cjk && combo_chars >= 2 && combo_chars <= 8) {
                     std::string combo_py = last_committed_pinyin_ + " " + learn_pinyin;
-                    // Promote repeated consecutive pair into a first-class learned phrase
-                    user_db_.record_commit(combo_py, combo_word);
+                    // Promote repeated consecutive pair into a learned phrase (single increment, no double-counting)
                     user_db_.record_commit(combo_py, combo_word);
                     auto_phrase_created = true;
                 }

@@ -724,6 +724,56 @@ int main(int argc, char** argv) {
         std::cout << "[PASS] Test 12: Cross-Version SQLite Schema Migration & Lossless Auto-Backup Snapshot\n";
     }
 
+    // Test 13: Warm-UserDB (30-day Heavy Single-Char History) Anti-Poisoning & Log-Prob Invariant
+    {
+        fs::path tmp_warm = fs::temp_directory_path() / "flowime_test_warm_userdb";
+        fs::remove_all(tmp_warm, ec);
+        fs::create_directories(tmp_warm, ec);
+        FlowEngine warm_eng;
+        assert(warm_eng.initialize(data_dir, tmp_warm.string()));
+        auto commit_char = [&](const std::string& py, const std::string& target) {
+            warm_eng.reset();
+            auto r = type_string(warm_eng, py);
+            if (r.candidates) {
+                for (size_t i = 0; i < r.candidates->items.size(); ++i) {
+                    if (r.candidates->items[i].text == target) {
+                        warm_eng.handle_key(KeyEvent{KeyCode::Char, 0, std::to_string(i + 1)});
+                        return;
+                    }
+                }
+            }
+        };
+        // Simulate weeks of heavy single-char commits (我/的/级/个/了/是/在)
+        for (int i = 0; i < 25; ++i) {
+            commit_char("wo", "我");
+            commit_char("de", "的");
+            commit_char("le", "了");
+            commit_char("shi", "是");
+        }
+        for (int i = 0; i < 15; ++i) {
+            commit_char("ji", "级");
+            commit_char("ge", "个");
+        }
+        auto assert_top1 = [&](const std::string& py, const std::string& exp) {
+            warm_eng.reset();
+            auto r = type_string(warm_eng, py);
+            assert(r.candidates && !r.candidates->items.empty());
+            std::cout << "    [warm-db] " << py << " -> #1 " << r.candidates->items[0].text << "\n";
+            assert(r.candidates->items[0].text == exp);
+        };
+        // Exact multi-char words MUST NOT be split by high-frequency single chars!
+        assert_top1("wojuede", "我觉得");
+        assert_top1("liniaoji", "利尿剂");
+        assert_top1("duojige", "多几个");
+        assert_top1("jijiyundong", "积极运动");
+        assert_top1("momingqimiao", "莫名其妙");
+        // Standalone single-char habit memory STILL works when typing the single syllable!
+        assert_top1("ji", "级");
+        assert_top1("wo", "我");
+        fs::remove_all(tmp_warm, ec);
+        std::cout << "[PASS] Test 13: Warm-UserDB (30-day History) Anti-Poisoning & Log-Prob Invariant\n";
+    }
+
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams
     {
         const std::vector<std::string> phrases = {

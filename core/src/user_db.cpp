@@ -369,7 +369,8 @@ double UserDatabase::compute_boost(const UserWordEntry& entry, int64_t now_sec) 
     constexpr double kLambda = 0.693147 / (14.0 * 86400.0);
     double dt = static_cast<double>(std::max<int64_t>(0, now_sec - entry.last_used));
     double decayed = entry.freq * std::exp(-kLambda * dt);
-    double boost = std::log(1.0 + decayed) * 1.45;
+    // Bounded logarithmic boost (caps at +3.2) so frequent history never produces positive log-probabilities
+    double boost = std::min(std::log(1.0 + decayed) * 1.15, 3.2);
     if (entry.pinned) boost += 6.0;
     return boost;
 }
@@ -446,7 +447,9 @@ double UserDatabase::lookup_user_bigram_boost(std::string_view prev_word, std::s
     double dt = static_cast<double>(std::max<int64_t>(0, now_sec - it->second.last_used));
     double decayed = it->second.freq * std::exp(-kLambda * dt);
     double boost = std::log(1.0 + decayed) * 1.15;
-    return std::min(boost, 2.8);
+    // Cap 1-char-to-1-char user bigram boosts tightly so unrelated single-char commits never glue over real words
+    double cap = (prev_word.size() <= 4 && curr_word.size() <= 4) ? 0.25 : 2.2;
+    return std::min(boost, cap);
 }
 
 void UserDatabase::predict_next_words(

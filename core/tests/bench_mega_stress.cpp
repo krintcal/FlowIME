@@ -574,7 +574,11 @@ static bool match_any(const std::string& cand, const std::vector<std::string>& a
 
 int main(int argc, char** argv) {
     std::string data_dir = (argc > 1) ? argv[1] : "build/data";
-    fs::path tmp_user = fs::temp_directory_path() / "flowime_mega_stress_user";
+    bool warm_mode = false;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string(argv[i]) == "--warm") warm_mode = true;
+    }
+    fs::path tmp_user = fs::temp_directory_path() / (warm_mode ? "flowime_mega_stress_warm" : "flowime_mega_stress_user");
     std::error_code ec;
     fs::remove_all(tmp_user, ec);
     fs::create_directories(tmp_user, ec);
@@ -589,6 +593,33 @@ int main(int argc, char** argv) {
     fs::path drug_txt = "data/packs/临床药品与原研药词库.txt";
     if (fs::exists(med_txt)) engine.import_lexicon(med_txt.string(), "医学临床综合词库", true);
     if (fs::exists(drug_txt)) engine.import_lexicon(drug_txt.string(), "临床药品与原研药词库", true);
+
+    if (warm_mode) {
+        // Simulate 30 days of real heavy typing: commit 20 ultra-common single chars 15-30x each!
+        auto commit_char = [&](const std::string& py, const std::string& target) {
+            engine.reset();
+            EngineResponse r;
+            for (char ch : py) r = engine.handle_key(KeyEvent{KeyCode::Char, 0, std::string(1, ch)});
+            if (r.candidates) {
+                for (size_t i = 0; i < r.candidates->items.size(); ++i) {
+                    if (r.candidates->items[i].text == target) {
+                        engine.handle_key(KeyEvent{KeyCode::Char, 0, std::to_string(i + 1)});
+                        return;
+                    }
+                }
+            }
+        };
+        const std::vector<std::pair<std::string, std::string>> hot_chars = {
+            {"wo", "我"}, {"de", "的"}, {"le", "了"}, {"shi", "是"}, {"bu", "不"},
+            {"zai", "在"}, {"you", "有"}, {"ren", "人"}, {"ge", "个"}, {"ji", "级"},
+            {"zhe", "这"}, {"na", "那"}, {"hao", "好"}, {"duo", "多"}, {"da", "大"},
+            {"xiao", "小"}, {"shang", "上"}, {"xia", "下"}, {"lai", "来"}, {"qu", "去"}
+        };
+        for (int round = 0; round < 15; ++round) {
+            for (const auto& [py, ch] : hot_chars) commit_char(py, ch);
+        }
+        engine.reset();
+    }
 
     auto cfg = engine.get_config();
     cfg.next_word_prediction = false;
