@@ -230,6 +230,12 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     const bool input_is_pure_pinyin = (n >= 2) && can_segment_as_pure_pinyin(dag, 0, n);
 
     auto add_nodes_for_span = [&](const SpanKey& sk) {
+        // Critical anti-split guard: when input >= 3 chars cleanly segments as valid full pinyin
+        // (e.g. "henrichang", "zuomanren"), NEVER allow initial-letter abbrev edges to split
+        // valid -n/-g syllables into "he + n (和你)" or "ma + n (吗你)" / "re + n (惹你)"!
+        if (sk.is_initials && input_is_pure_pinyin && n >= 3) {
+            return;
+        }
         dict_buf.clear();
         user_buf.clear();
 

@@ -626,6 +626,16 @@ int main(int argc, char** argv) {
             assert(r_nh.candidates.has_value() && r_nh.candidates->items[0].text == "你好");
             engine.reset();
 
+            // Regression: -n ending full syllables must NEVER be split into vowel + n(你/那) abbrev!
+            auto r_zmr = type_string(engine, "zuomanren");
+            assert(r_zmr.candidates.has_value() && r_zmr.candidates->items[0].text == "坐满人");
+            std::cout << "    [no-n-split] zuomanren -> #1 " << r_zmr.candidates->items[0].text << "\n";
+            engine.reset();
+            auto r_hrc = type_string(engine, "henrichang");
+            assert(r_hrc.candidates.has_value() && r_hrc.candidates->items[0].text == "很日常");
+            std::cout << "    [no-n-split] henrichang -> #1 " << r_hrc.candidates->items[0].text << "\n";
+            engine.reset();
+
             // Regression: a/e/o initial abbreviations ("eq"->而且, "aq"->安全, "az"->安装)
             auto r_eq = type_string(engine, "eq");
             assert(r_eq.candidates.has_value() && r_eq.candidates->items[0].text == "而且");
