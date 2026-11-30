@@ -141,6 +141,7 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
         current_app_id_ = app_bundle_id;
         sentence_context_.clear();
         last_committed_prev2_word_.clear();
+        last_committed_prev2_pinyin_.clear();
         last_committed_word_.clear();
         last_committed_pinyin_.clear();
         if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
@@ -575,13 +576,34 @@ EngineResponse FlowEngine::finalize_commit(
                     auto_phrase_created = true;
                 }
             }
+            // 3-step sliding auto-phrase creation (e.g. typing 峰 -> 压 -> 差 separately twice automatically learns 峰压差!)
+            if (!last_committed_prev2_word_.empty() && !last_committed_prev2_pinyin_.empty() && !last_committed_pinyin_.empty() &&
+                !is_particle(last_committed_prev2_word_) && !is_particle(last_committed_word_) && !is_particle(learn_word)) {
+                std::string tri_word = last_committed_prev2_word_ + last_committed_word_ + learn_word;
+                uint32_t tri_chars = count_utf8_chars(tri_word);
+                bool tri_cjk = ExtensionEngine::is_cjk_codepoint(ExtensionEngine::first_utf8_codepoint(last_committed_prev2_word_)) &&
+                               ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(last_committed_prev2_word_)) &&
+                               ExtensionEngine::is_cjk_codepoint(ExtensionEngine::first_utf8_codepoint(last_committed_word_)) &&
+                               ExtensionEngine::is_cjk_codepoint(ExtensionEngine::last_utf8_codepoint(learn_word));
+                if (tri_cjk && tri_chars >= 3 && tri_chars <= 6) {
+                    if (trigram_phrase_counts_.size() > 256) trigram_phrase_counts_.clear();
+                    uint8_t cnt = ++trigram_phrase_counts_[tri_word];
+                    if (cnt >= 2) {
+                        std::string tri_py = last_committed_prev2_pinyin_ + " " + last_committed_pinyin_ + " " + learn_pinyin;
+                        user_db_.record_commit(tri_py, tri_word);
+                        auto_phrase_created = true;
+                    }
+                }
+            }
         }
         last_committed_prev2_word_ = last_committed_word_;
+        last_committed_prev2_pinyin_ = last_committed_pinyin_;
         last_committed_word_ = learn_word;
         last_committed_pinyin_ = learn_pinyin;
         if (decoder_) decoder_->invalidate_cache();
     } else if (!text.empty()) {
         last_committed_prev2_word_ = last_committed_word_;
+        last_committed_prev2_pinyin_ = last_committed_pinyin_;
         last_committed_word_ = text;
         last_committed_pinyin_.clear();
     }

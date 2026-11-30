@@ -112,8 +112,10 @@ private:
     std::string surrounding_before_;
     std::string sentence_context_;
     std::string last_committed_prev2_word_;
+    std::string last_committed_prev2_pinyin_;
     std::string last_committed_word_;
     std::string last_committed_pinyin_;
+    std::unordered_map<std::string, uint8_t> trigram_phrase_counts_;
     bool double_quote_open_ = false;
     bool single_quote_open_ = false;
 

@@ -360,13 +360,14 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     is_pinned = (user_pinned_map.find(de.word) != user_pinned_map.end());
                 }
             }
-            if (de.source == CandidateSource::UserPack && !sk.is_initials) {
+            if (de.source == CandidateSource::UserPack && (!sk.is_initials || has_mixed_full)) {
                 // Tiered specialty-pack domain boost ONLY for 3+ char specialty terms!
+                // Also active on mixed full+abbrev spans (e.g. chaoshengxindtu -> 超声心动图) so users don't have to type every syllable in full!
                 // 2-char pack words get a slight dampening (-1.10) so rare medical 2-char words
                 // (胆石/憩室/趾疣/跗跖/涎石/吴萸/骁悉) NEVER hijack top-500 everyday words (但是/其实/只有/复制/显示/无语/消息)!
                 if (de.word.size() >= 12) extra += 2.35;
                 else if (de.word.size() >= 9) extra += 1.05;
-                else extra -= 1.10;
+                else if (!sk.is_initials) extra -= 1.10;
             }
             if (sk.is_initials && input_is_pure_pinyin && sk.part_count >= 3) {
                 // When input cleanly segments as valid full pinyin (e.g. huxi, paomo, fashao, beijing),
@@ -450,8 +451,11 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             };
 
             auto cmp = [](const SearchFrame& a, const SearchFrame& b) {
-                if (a.has_abbrev != b.has_abbrev) return a.has_abbrev;
+                // Order by penalty FIRST so zero-penalty full syllables (0.0) always win,
+                // AND clean 1-abbrev mixed spans (e.g. chao+sheng+xin+d+tu, pen=2.8) pop BEFORE
+                // noisy 2-typo full paths (pen=4.0..4.4) instead of being starved by kMaxExpandedPathsStart0!
                 if (a.penalty != b.penalty) return a.penalty > b.penalty;
+                if (a.has_abbrev != b.has_abbrev) return a.has_abbrev;
                 return a.depth > b.depth;
             };
 
