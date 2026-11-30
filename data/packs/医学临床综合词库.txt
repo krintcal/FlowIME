@@ -19304,3 +19304,26 @@
 卵黄膜	luan huang mo	800
 复方银杏通脉口服液	fu fang yin xing tong mai kou fu ye	800
 复方樟脑乳膏	fu fang zhang nao ru gao	800
+
+经皮二尖瓣球囊成形术	jing pi er jian ban qiu nang cheng xing shu	50000
+经皮二尖瓣球囊扩张术	jing pi er jian ban qiu nang kuo zhang shu	50000
+二尖瓣球囊成形术	er jian ban qiu nang cheng xing shu	50000
+球囊成形术	qiu nang cheng xing shu	50000
+成形术	cheng xing shu	30000
+经皮主动脉瓣置换术	jing pi zhu dong mai ban zhi huan shu	50000
+经皮冠脉介入治疗	jing pi guan mai jie ru zhi liao	50000
+经皮冠状动脉成形术	jing pi guan zhuang dong mai cheng xing shu	50000
+经皮室间隔心肌消融术	jing pi shi jian ge xin ji xiao rong shu	50000
+室间隔切除术	shi jian ge qie chu shu	50000
+心包穿刺引流术	xin bao chuan ci yin liu shu	50000
+心包穿刺术	xin bao chuan ci shu	50000
+峰压差	feng ya cha	50000
+跨瓣压差	kua ban ya cha	50000
+左室流出道梗阻	zuo shi liu chu dao geng zu	50000
+左心室流出道梗阻	zuo xin shi liu chu dao geng zu	50000
+肥厚型梗阻性心肌病	fei hou xing geng zu xing xin ji bing	50000
+肥厚型非梗阻性心肌病	fei hou xing fei geng zu xing xin ji bing	50000
+心脏磁共振	xin zang ci gong zhen	50000
+心脏核磁	xin zang he ci	30000
+延迟钆增强	yan chi ga zeng qiang	50000
+心肌纤维化	xin ji xian wei hua	50000
