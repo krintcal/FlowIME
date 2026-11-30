@@ -636,6 +636,15 @@ int main(int argc, char** argv) {
             std::cout << "    [no-n-split] henrichang -> #1 " << r_hrc.candidates->items[0].text << "\n";
             engine.reset();
 
+            // Regression: 1-char context prefix ("保存"+"下", "详"+"细") must NEVER hijack "xiazai" -> 下载!
+            for (const char* ctx : {"保存", "支持", "详", "仔"}) {
+                engine.set_context("com.test.ctx", ctx);
+                auto r_xz = type_string(engine, "xiazai");
+                assert(r_xz.candidates.has_value() && r_xz.candidates->items[0].text == "下载");
+                engine.reset();
+            }
+            engine.set_context("com.test.reset", "");
+
             // Regression: a/e/o initial abbreviations ("eq"->而且, "aq"->安全, "az"->安装)
             auto r_eq = type_string(engine, "eq");
             assert(r_eq.candidates.has_value() && r_eq.candidates->items[0].text == "而且");

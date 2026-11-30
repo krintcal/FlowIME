@@ -299,7 +299,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 // heavily penalize 3-6 char initial-letter abbreviation matches so 2-syllable words never jump to 4-5 char phrases!
                 extra -= 2.8;
             }
-            if (sk.start == 0 && init_ctx != "<s>") {
+            // Context-compound boost ONLY for complete 2+ char words spanning the full input (e.g. 粉红色 + 泡沫痰 = 粉红色泡沫痰).
+            // NEVER boost 1-char partial prefixes (e.g. 保存+下=保存下, 详+细=详细) or they will hijack full words like 下载!
+            if (sk.start == 0 && sk.end == n && de.word.size() >= 6 && init_ctx != "<s>") {
                 bool from_pack = false;
                 std::string compound;
                 compound.reserve(init_ctx.size() + de.word.size());
@@ -546,10 +548,21 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 }
 
                 double pack_cont = (st.last_from_pack && node.source == CandidateSource::UserPack) ? 0.75 : 0.0;
+                // Penalize splitting a valid syllable across a medial vowel without an explicit apostrophe
+                // (e.g. splitting "xia" into "xi" + "a" -> 细啊 inside "xiazai")
+                double vowel_split_pen = 0.0;
+                if (pos > 0 && st.word_count > 0 && !node.pinyin_key.empty()) {
+                    char prev_ch = dag.normalized_input[pos - 1];
+                    char curr_ch = node.pinyin_key[0];
+                    if ((prev_ch == 'i' || prev_ch == 'u' || prev_ch == 'a' || prev_ch == 'o' || prev_ch == 'e') &&
+                        (curr_ch == 'a' || curr_ch == 'o' || curr_ch == 'e')) {
+                        vowel_split_pen = -1.8;
+                    }
+                }
 
                 BeamState next;
                 next.pos = node.end;
-                next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus + pack_cont;
+                next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus + pack_cont + vowel_split_pen;
                 next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
                 next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key
                                                         : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
