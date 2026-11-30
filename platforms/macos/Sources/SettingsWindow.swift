@@ -14,7 +14,7 @@ struct CuratedPackItem: Identifiable {
         CuratedPackItem(
             id: "medical",
             name: "医学临床综合词库",
-            subtitle: "1.93 万条 · 14 大临床学科、多音字展开与真实词频",
+            subtitle: "9.9 万条 · 全科医学、临床新药、多音字与教材高频词汇总（一套全含）",
             icon: "cross.case",
             remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_medical.txt",
             localFileName: "医学临床综合词库.txt"
@@ -22,7 +22,7 @@ struct CuratedPackItem: Identifiable {
         CuratedPackItem(
             id: "drug",
             name: "临床药品与原研药词库",
-            subtitle: "6,100 条 · 16 大药理分类、原研药与临床异读",
+            subtitle: "6,100 条 · 16 大药理分类（已并入上方综合词库，可按需单独启用）",
             icon: "pills",
             remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_medical.txt",
             localFileName: "临床药品与原研药词库.txt"
@@ -1382,6 +1382,11 @@ struct SettingsRootView: View {
                         .font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 Spacer()
+                Button("打开词库文件夹") {
+                    let packsDir = (EngineBridge.resolveUserDir() as NSString).appendingPathComponent("packs")
+                    try? FileManager.default.createDirectory(atPath: packsDir, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(URL(fileURLWithPath: packsDir, isDirectory: true))
+                }.buttonStyle(.bordered)
                 Button("导出备份") { vm.exportUserBackup() }.buttonStyle(.bordered)
             }
 
