@@ -544,7 +544,8 @@ PHRASES = [
     ("准确", "zhun que", -1.3), ("智能", "zhi neng", -1.1), ("自动", "zi dong", -1.2),
     ("手动", "shou dong", -1.4), ("默认", "mo ren", -1.3), ("推荐", "tui jian", -1.3),
     # Common colloquial/alternate pronunciations (merged only when (word, pinyin) is missing from Rime-Ice)
-    ("栓塞", "shuan sai", -4.2), ("肺栓塞", "fei shuan sai", -4.2),
+    ("受不了", "shou bu le", -2.8), ("肝肾功能", "gan shen gong neng", -3.2),
+    ("高血压病", "gao xue ya bing", -3.2), ("栓塞", "shuan sai", -4.2), ("肺栓塞", "fei shuan sai", -4.2),
     ("肺动脉栓塞", "fei dong mai shuan sai", -4.3),
     ("急性肺栓塞", "ji xing fei shuan sai", -4.3),
     ("急性肺血栓栓塞症", "ji xing fei xue shuan shuan se zheng", -4.2),
@@ -680,6 +681,8 @@ ENGLISH_WORDS = [
     ("Demo", -1.1), ("Bug", -1.0), ("PR", -1.2), ("TODO", -1.2), ("FlowIME", -0.9),
     ("Terminal", -1.2), ("Chrome", -1.1), ("Safari", -1.2), ("Notion", -1.2),
     ("Figma", -1.2), ("Slack", -1.2), ("Zoom", -1.2), ("PDF", -1.0), ("Markdown", -1.2),
+    ("CPP", -1.1), ("HTML", -1.0), ("CSS", -1.0), ("Vue", -1.1), ("VPN", -1.1),
+    ("URL", -1.1), ("USB", -1.1),
 ]
 
 def main():

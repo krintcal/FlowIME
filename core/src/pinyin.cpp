@@ -261,11 +261,37 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
     dag.length = lower.size();
     dag.edges_from.resize(dag.length + 1);
 
+    // Precompute positions strictly inside a valid multi-char syllable (e.g. 'a' inside "jiao", "xia", "xian")
+    // so we can penalize apostrophe-less medial vowel splits ("ti ji ao" vs "ti jiao") without hurting "yi hui er" ("huier" is invalid)!
+    std::vector<bool> inside_valid_syl(dag.length + 1, false);
+    for (size_t s = 0; s < dag.length; ++s) {
+        if (lower[s] == '\'') continue;
+        size_t mlen = std::min<size_t>(6, dag.length - s);
+        for (size_t l = 2; l <= mlen; ++l) {
+            std::string_view sv(lower.data() + s, l);
+            if (sv.find('\'') != std::string_view::npos) break;
+            if (is_valid_syllable(sv)) {
+                for (size_t k = s + 1; k < s + l; ++k) inside_valid_syl[k] = true;
+            }
+        }
+    }
+
     for (size_t i = 0; i < dag.length; ++i) {
         if (lower[i] == '\'') {
             // Explicit separator edge (zero cost skip)
             dag.edges_from[i].push_back(SyllableEdge{i, i + 1, "", false, 0.0});
             continue;
+        }
+
+        // Apostrophe-less medial vowel split penalty (e.g. "ji|ao" inside "tijiao", "xi|a" inside "xiazai")
+        double medial_split_pen = 0.0;
+        if (i > 0 && inside_valid_syl[i]) {
+            char prev_c = lower[i - 1];
+            char curr_c = lower[i];
+            if ((prev_c == 'i' || prev_c == 'u' || prev_c == 'a' || prev_c == 'o' || prev_c == 'e') &&
+                (curr_c == 'a' || curr_c == 'o' || curr_c == 'e')) {
+                medial_split_pen = 2.4;
+            }
         }
 
         bool found_full = false;
@@ -278,7 +304,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 found_full = true;
                 auto fuzzy_list = expand_fuzzy(sub, config.fuzzy_flags);
                 for (const auto& [fsyl, fpen] : fuzzy_list) {
-                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen});
+                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen + medial_split_pen});
                 }
 
                 // Strong whole-phrase typo tolerance for valid-syllable slips (e.g. "weixingshurifa" -> "微信输入法":
@@ -333,11 +359,30 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         {"he", "hen"}, {"ge", "gen"},
                         {"da", "dao"}, {"ha", "hao"}, {"ga", "gao"}, {"ka", "kao"},
                         {"la", "lao"}, {"ma", "mao"}, {"ba", "bao"}, {"ya", "yao"},
-                        {"sha", "shao"}, {"zha", "zhao"}, {"ji", "jia"}, {"xi", "xia"}
+                        {"sha", "shao"}, {"zha", "zhao"}, {"ji", "jia"}, {"xi", "xia"},
+                        {"sa", "sai"}
                     };
                     auto mit = kValidMissingKey.find(sub);
                     if (mit != kValidMissingKey.end()) {
                         add_typo_edge(i + len, mit->second, 1.95);
+                    }
+
+                    // C2) Valid-syllable vowel-pair transposition (ou<->uo, ie<->ei):
+                    // recovers gongzou->工作, zhunbie->准备, chabudou->差不多, zhenbucou->真不错!
+                    if (len >= 3) {
+                        std::string_view tail2 = sub.substr(len - 2);
+                        const char* rep = nullptr;
+                        if (tail2 == "ou") rep = "uo";
+                        else if (tail2 == "uo") rep = "ou";
+                        else if (tail2 == "ie") rep = "ei";
+                        else if (tail2 == "ei") rep = "ie";
+                        if (rep) {
+                            std::string cand(sub.substr(0, len - 2));
+                            cand.append(rep);
+                            if (is_valid_syllable(cand)) {
+                                add_typo_edge(i + len, cand, 1.95);
+                            }
+                        }
                     }
 
                     // D) Cross-syllable double-'n' elision (e.g. "dianao" -> "dian nao", "renai" -> "ren nai")
@@ -389,13 +434,16 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 try_replace("uei", "ui");
 
                 // 1) Adjacent letter transposition inside syllable (e.g., "jign"->"jing", "zhnog"->"zhong")
-                for (size_t sw = 0; sw + 1 < len; ++sw) {
-                    if (sub[sw] == sub[sw + 1]) continue;
-                    std::string swapped(sub);
-                    std::swap(swapped[sw], swapped[sw + 1]);
-                    if (is_valid_syllable(swapped)) {
-                        add_invalid_typo(swapped, 1.85);
-                        break;
+                // Never transpose 2-letter inputs (e.g., "ap"->安排, "az"->安装 must NOT turn into "pa"->怕 / "za"->咋!)
+                if (len >= 3 || dag.length >= 4) {
+                    for (size_t sw = 0; sw + 1 < len; ++sw) {
+                        if (sub[sw] == sub[sw + 1]) continue;
+                        std::string swapped(sub);
+                        std::swap(swapped[sw], swapped[sw + 1]);
+                        if (is_valid_syllable(swapped)) {
+                            add_invalid_typo(swapped, 1.85);
+                            break;
+                        }
                     }
                 }
 

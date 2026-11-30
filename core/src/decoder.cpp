@@ -68,6 +68,23 @@ bool is_allowed_inline_english(
     size_t start,
     size_t end
 ) {
+    auto is_short_tech_token = [](std::string_view s) -> bool {
+        return (s == "mac" || s == "app" || s == "web" || s == "git" || s == "ios" ||
+                s == "api" || s == "sdk" || s == "gpu" || s == "cpu" || s == "llm" ||
+                s == "sql" || s == "pdf" || s == "cpp" || s == "css" || s == "vue" ||
+                s == "npm" || s == "ssh" || s == "png" || s == "jpg" || s == "svg" ||
+                s == "csv" || s == "xml" || s == "url" || s == "ide" || s == "cli" ||
+                s == "ram" || s == "ssd" || s == "usb" || s == "vpn" || s == "dns" ||
+                s == "cdn" || s == "doc" || s == "ppt" || s == "xls" || s == "zip" ||
+                s == "dmg" || s == "pkg" || s == "exe" || s == "apk" || s == "ipa" ||
+                s == "ok"  || s == "ui"  || s == "ux"  || s == "pr");
+    };
+    // Mid-sentence explicit 2-3 char tech tokens (e.g. "zhegeapi" -> 这个 API, "fageipdf" -> 发给 PDF)
+    // are allowed even if technically splittable as vowel+syllable pinyin (like "a"+"pi").
+    if (!is_full_span && lower_sub.size() >= 2 && lower_sub.size() <= 3 &&
+        has_uppercase_or_tech_shape(en_entry.word) && is_short_tech_token(lower_sub)) {
+        return true;
+    }
     // If the substring is a valid zero-penalty Chinese pinyin sequence (like "ai", "he", "beijing", "xiaomi"),
     // keep it as Chinese unless the user explicitly typed an uppercase letter!
     if (!user_typed_upper && can_segment_as_pure_pinyin(dag, start, end)) {
@@ -82,12 +99,7 @@ bool is_allowed_inline_english(
     if (lower_sub.size() >= 5) return true;
     if (lower_sub.size() >= 4 && has_uppercase_or_tech_shape(en_entry.word)) return true;
     if (lower_sub.size() >= 2 && lower_sub.size() <= 3 && has_uppercase_or_tech_shape(en_entry.word)) {
-        return (lower_sub == "mac" || lower_sub == "app" || lower_sub == "web" ||
-                lower_sub == "git" || lower_sub == "ios" || lower_sub == "api" ||
-                lower_sub == "sdk" || lower_sub == "gpu" || lower_sub == "cpu" ||
-                lower_sub == "llm" || lower_sub == "sql" || lower_sub == "ok" ||
-                lower_sub == "ui" || lower_sub == "ux" || lower_sub == "pr" ||
-                user_typed_upper);
+        return (is_short_tech_token(lower_sub) || user_typed_upper);
     }
     return false;
 }
@@ -350,9 +362,8 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     std::unordered_set<uint64_t> visited_span;
     visited_span.reserve(128);
     for (size_t start = reuse_lattice_until; start < n; ++start) {
-        if (dag.edges_from[start].empty()) continue;
-
-        struct SearchFrame {
+        if (!dag.edges_from[start].empty()) {
+            struct SearchFrame {
             size_t pos;
             size_t depth;
             std::string full_key;
@@ -439,8 +450,10 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 pq.push(SearchFrame{e.end, cur.depth + 1, std::move(next_full), std::move(next_init), next_abbrev, next_pen, std::move(next_parts)});
             }
         }
+        } // end if (!dag.edges_from[start].empty())
 
         // Step 1b: Sentence-level CN-EN Mixed Decoding — inject exact English dictionary tokens as Lattice nodes!
+        // Runs even when dag.edges_from[start] is empty (crucial for English words starting with i/u/v like iOS, iPad, VSCode, VPN, UI)!
         if (config.english_mixed && config.schema == InputSchema::FullPinyin) {
             size_t max_en_len = std::min<size_t>(16, n - start);
             for (size_t elen = 2; elen <= max_en_len; ++elen) {
@@ -570,7 +583,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                               : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
                 }
 
-                double pack_cont = (st.last_from_pack && node.source == CandidateSource::UserPack) ? 0.75 : 0.0;
+                double pack_cont = (st.last_from_pack && node.source == CandidateSource::UserPack && node.word.size() >= 9) ? 0.75 : 0.0;
                 // Penalize splitting a valid syllable across a medial vowel without an explicit apostrophe
                 // (e.g. splitting "xia" into "xi" + "a" -> 细啊 inside "xiazai")
                 double vowel_split_pen = 0.0;
@@ -592,7 +605,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 next.prev2_word = st.last_word;
                 next.last_word = node.word;
                 next.word_count = st.word_count + 1;
-                next.last_from_pack = (node.source == CandidateSource::UserPack);
+                next.last_from_pack = (node.source == CandidateSource::UserPack && node.word.size() >= 9);
                 beams[node.end].push_back(std::move(next));
             }
         }
