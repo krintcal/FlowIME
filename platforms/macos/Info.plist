@@ -27,7 +27,7 @@
     <key>CFBundleShortVersionString</key>
     <string>0.7.0</string>
     <key>CFBundleVersion</key>
-    <string>76</string>
+    <string>77</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
@@ -54,7 +54,7 @@
     <dict>
         <key>tsInputModeListKey</key>
         <dict>
-            <key>com.flowime.inputmethod.zhHans</key>
+            <key>com.flowime.inputmethod.FlowIME.zhHans</key>
             <dict>
                 <key>TISIconLabels</key>
                 <dict>
@@ -87,7 +87,7 @@
         </dict>
         <key>tsVisibleInputModeOrderedArrayKey</key>
         <array>
-            <string>com.flowime.inputmethod.zhHans</string>
+            <string>com.flowime.inputmethod.FlowIME.zhHans</string>
         </array>
     </dict>
 </dict>
