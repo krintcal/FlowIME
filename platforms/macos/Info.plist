@@ -27,7 +27,7 @@
     <key>CFBundleShortVersionString</key>
     <string>0.7.0</string>
     <key>CFBundleVersion</key>
-    <string>75</string>
+    <string>76</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
@@ -40,6 +40,8 @@
     <string>13.0</string>
     <key>TISIntendedLanguage</key>
     <string>zh-Hans</string>
+    <key>TICapsLockLanguageSwitchCapable</key>
+    <true/>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hans</string>
@@ -63,6 +65,8 @@
                 <string>com.flowime.inputmethod.FlowIME.zhHans</string>
                 <key>TISIntendedLanguage</key>
                 <string>zh-Hans</string>
+                <key>TICapsLockLanguageSwitchCapable</key>
+                <true/>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
