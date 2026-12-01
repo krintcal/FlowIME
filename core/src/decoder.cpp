@@ -411,13 +411,16 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (++kept_dict >= max_keep && sk.is_initials) break;
         }
 
-        // Emit User-Only words (custom names, auto-created phrases not in SystemDict) AFTER dict_buf
+        // Emit User-Only words (custom names, auto-created phrases not in SystemDict) AFTER dict_buf.
+        // Use a conservative base unigram (-5.6 multi-char / -6.0 single-char) BELOW real dictionary words
+        // so an accidental non-dictionary commit (e.g. 利尿级 freq=2.9) NEVER outranks a real dictionary word (利尿剂 -4.72),
+        // while genuine repeated custom phrases (e.g. 峰压差 vs 风压差 -6.74) still win cleanly!
         if (has_user_hits) {
             for (const auto& uw : user_buf) {
                 if (user_db_.is_blocked(uw.pinyin, uw.word)) continue;
                 if (sk.is_initials && !matches_span_parts(uw.pinyin, sk.parts, sk.part_count)) continue;
                 if (!emitted_hashes.insert(hash_word_sv(uw.word)).second) continue;
-                double base_uni = (uw.word.size() >= 6) ? -3.2 : -4.0;
+                double base_uni = (uw.word.size() >= 6) ? -5.6 : -6.0;
                 double extra = user_boost_map[uw.word] - sk.penalty;
                 if (!is_full_exact_span && !uw.pinned && (base_uni + extra > -0.35)) {
                     extra = -0.35 - base_uni;
