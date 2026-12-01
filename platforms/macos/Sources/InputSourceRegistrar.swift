@@ -26,14 +26,7 @@ enum InputSourceRegistrar {
         let url = installedBundleURL()
         let allSources = matchingInputSources(includeDisabled: true)
         let enabledSources = matchingInputSources(includeDisabled: false)
-        // Check that BOTH the parent input method (ModeEnabled) AND the zhHans mode are enabled.
-        // macOS HIToolbox requires the parent Keyboard Input Method to be enabled in AppleEnabledInputSources
-        // for native Caps Lock <-> ABC language switching (TISRomanSwitchState) to recognize the IME!
-        let parentEnabled = enabledSources.contains { src in
-            guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceType) else { return false }
-            let typ = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
-            return typ == (kTISTypeKeyboardInputMethodModeEnabled as String)
-        }
+        // Check if mode itself is enabled
         let modeEnabled = enabledSources.contains { src in
             guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceType) else { return false }
             let typ = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
@@ -42,7 +35,7 @@ enum InputSourceRegistrar {
         return InputSourceStatus(
             installedPath: url?.path,
             registered: !allSources.isEmpty,
-            enabled: parentEnabled && modeEnabled
+            enabled: modeEnabled
         )
     }
 
