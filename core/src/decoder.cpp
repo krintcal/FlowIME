@@ -291,7 +291,11 @@ std::vector<CandidateItem> LatticeDecoder::decode(
 
         size_t dict_limit = (sk.start == 0) ? ((sk.end == n && sk.penalty == 0.0) ? 220 : 20) : 10;
         if (sk.is_initials) {
-            dict_limit = has_mixed_full ? ((sk.start == 0) ? 48 : 20) : ((sk.start == 0) ? 16 : 6);
+            if (has_mixed_full) {
+                dict_limit = (sk.start == 0 || sk.end == n) ? 128 : 48;
+            } else {
+                dict_limit = (sk.start == 0) ? 16 : 6;
+            }
         }
 
         if (!sk.is_initials) {
@@ -526,10 +530,16 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     if (!next_abbrev && next_pen > 4.4) continue;
                     if (next_abbrev && start == 0 && (next_abbrev_cnt > 5 || next_pen > 17.5)) continue;
                     // Allow pure 2-3 letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "xdt"->心动图 in "chaoshengxdt")
-                    // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, keeping P99 latency < 2ms!
+                    // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, PLUS allow clean
+                    // trailing full+abbrev words ending at e.end == n (e.g. "fei'b"->肺病 in "manxingzusexingfeib",
+                    // "xia'w"->下午 in "jintianxiaw", "xiong't"->胸痛 in "huanzhechuxianxiongt"), keeping P99 latency < 2ms!
                     if (next_abbrev && start > 0) {
-                        if (cur.depth >= 3 || next_pen > 8.6) continue;
-                        if (cur.depth >= 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
+                        bool is_trailing_mixed = (e.end == n && e.is_abbrev && !cur.has_abbrev &&
+                                                  cur.penalty == 0.0 && cur.depth >= 1 && cur.depth <= 3);
+                        if (!is_trailing_mixed) {
+                            if (cur.depth >= 3 || next_pen > 8.6) continue;
+                            if (cur.depth >= 1 && (start_has_multi_full || !cur.has_abbrev || !e.is_abbrev)) continue;
+                        }
                     }
 
                     std::string next_full;

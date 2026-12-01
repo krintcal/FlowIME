@@ -1565,6 +1565,8 @@
 慢性间质性肾炎	man xing jian zhi xing shen yan	50000
 慢性阻塞性肺疾病	man xing zu sai xing fei ji bing	50000
 慢性阻塞性肺疾病	man xing zu se xing fei ji bing	50000
+慢性阻塞性肺病	man xing zu sai xing fei bing	50000
+慢性阻塞性肺病	man xing zu se xing fei bing	50000
 慢性髓系白血病	man xing sui xi bai xue bing	50000
 慢性高原反应	man xing gao yuan fan ying	50000
 慢性高原病	man xing gao yuan bing	50000

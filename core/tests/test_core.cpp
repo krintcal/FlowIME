@@ -668,6 +668,21 @@ int main(int argc, char** argv) {
             engine.reset();
         }
 
+        // Regression: trailing full+abbrev words at start > 0 (e.g. jintianxiaw -> 今天下午, manxingzusexingfeib -> 慢性阻塞性肺病)
+        {
+            auto r_xiaw = type_string(engine, "jintianxiaw");
+            assert(r_xiaw.candidates.has_value() && !r_xiaw.candidates->items.empty());
+            std::cout << "    [trailing-abbr] jintianxiaw -> #1 " << r_xiaw.candidates->items[0].text << "\n";
+            assert(r_xiaw.candidates->items[0].text == "今天下午");
+            engine.reset();
+
+            auto r_feib = type_string(engine, "manxingzusexingfeib");
+            assert(r_feib.candidates.has_value() && !r_feib.candidates->items.empty());
+            std::cout << "    [trailing-abbr] manxingzusexingfeib -> #1 " << r_feib.candidates->items[0].text << "\n";
+            assert(r_feib.candidates->items[0].text == "慢性阻塞性肺病");
+            engine.reset();
+        }
+
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
         auto r_one = type_string(engine, "a");
         assert(r_one.composing);
