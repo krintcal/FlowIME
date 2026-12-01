@@ -71,6 +71,7 @@ final class SettingsViewModel: ObservableObject {
     // Input & Schema
     @Published var schema: UInt32 = 0
     @Published var pageSize: Int = 5
+    @Published var nativeMacSwitching: Bool = true
     @Published var shiftMode: UInt32 = 0
     @Published var autoSpace: Bool = true
     @Published var smartPunctuation: Bool = true
@@ -196,6 +197,7 @@ final class SettingsViewModel: ObservableObject {
         let cfg = EngineBridge.shared.getConfig()
         schema = cfg.schema
         pageSize = Int(cfg.page_size)
+        nativeMacSwitching = AppearanceSettings.shared.nativeMacSwitching
         shiftMode = cfg.shift_mode
         autoSpace = cfg.auto_space
         smartPunctuation = cfg.smart_punctuation
@@ -1045,20 +1047,35 @@ struct SettingsRootView: View {
 
                 rowDivider()
 
-                HStack {
-                    Text("Shift 切换中英文").font(.system(size: 13))
-                    Spacer()
-                    Picker("", selection: $vm.shiftMode) {
-                        Text("左右均可").tag(UInt32(0))
-                        Text("仅左键").tag(UInt32(1))
-                        Text("仅右键").tag(UInt32(2))
-                        Text("关闭").tag(UInt32(3))
+                switchRow(
+                    "跟随 macOS 原生中英与大小写切换",
+                    subtitle: "短按 ⇪ Caps Lock 切系统 ABC，长按大写锁定；未组词时 Shift+字母直出大写，单按 Shift 不误切",
+                    isOn: $vm.nativeMacSwitching
+                ) {
+                    AppearanceSettings.shared.nativeMacSwitching = vm.nativeMacSwitching
+                    if vm.nativeMacSwitching {
+                        EngineBridge.shared.setChineseMode(true, rememberForApp: false)
                     }
-                    .labelsHidden()
-                    .frame(width: 120)
-                    .onChange(of: vm.shiftMode) { vm.pushConfig() }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
+
+                if !vm.nativeMacSwitching {
+                    rowDivider()
+
+                    HStack {
+                        Text("Shift 切换中英文").font(.system(size: 13))
+                        Spacer()
+                        Picker("", selection: $vm.shiftMode) {
+                            Text("左右均可").tag(UInt32(0))
+                            Text("仅左键").tag(UInt32(1))
+                            Text("仅右键").tag(UInt32(2))
+                            Text("关闭").tag(UInt32(3))
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                        .onChange(of: vm.shiftMode) { vm.pushConfig() }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                }
             }
 
             settingsSection(title: "输入习惯") {

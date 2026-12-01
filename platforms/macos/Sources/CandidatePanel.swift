@@ -262,6 +262,17 @@ final class AppearanceSettings {
         }
     }
 
+    var nativeMacSwitching: Bool {
+        get {
+            if defaults.object(forKey: "FlowIME.nativeMacSwitching") == nil { return true }
+            return defaults.bool(forKey: "FlowIME.nativeMacSwitching")
+        }
+        set {
+            defaults.set(newValue, forKey: "FlowIME.nativeMacSwitching")
+            FlowNotifications.broadcastSettingsChanged()
+        }
+    }
+
     var visualStyle: FlowVisualStyle {
         get { FlowVisualStyle(rawValue: defaults.integer(forKey: "FlowIME.visualStyle")) ?? .macOSNative }
         set {

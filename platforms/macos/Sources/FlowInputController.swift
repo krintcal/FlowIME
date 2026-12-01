@@ -7,6 +7,7 @@ import InputMethodKit
 final class FlowInputController: IMKInputController {
     private var shiftDownSolo = false
     private var shiftDownKeyCode: UInt16 = 0
+    private var lastCapsLockOn = false
     private var hasActiveMarkedText = false
     private var currentClient: (any IMKTextInput)?
     private var lastValidCaretRect: NSRect = NSRect(x: 400, y: 400, width: 2, height: 18)
@@ -67,13 +68,22 @@ final class FlowInputController: IMKInputController {
         super.activateServer(sender)
         let client = sender as? any IMKTextInput
         currentClient = client
+        shiftDownSolo = false
+        lastCapsLockOn = NSEvent.modifierFlags.contains(.capsLock)
         syncClientContext(client)
+        // macOS native switching: returning from system ABC via Caps Lock / Globe / Control+Space
+        // always lands cleanly in Chinese mode without double-layer EN state conflicts.
+        if AppearanceSettings.shared.nativeMacSwitching && !EngineBridge.shared.isChineseMode() {
+            EngineBridge.shared.setChineseMode(true, rememberForApp: false)
+        }
         bindPanelCallbacks()
         let cfg = EngineBridge.shared.getConfig()
         ClipboardManager.shared.syncEnabledState(cfg.clipboard_enabled)
     }
 
     override func deactivateServer(_ sender: Any!) {
+        shiftDownSolo = false
+        hasActiveMarkedText = false
         let client = sender as? any IMKTextInput
         let resp = EngineBridge.shared.commitRaw()
         if let text = resp.commitText, !text.isEmpty {
@@ -119,10 +129,37 @@ final class FlowInputController: IMKInputController {
         currentClient = client
         bindPanelCallbacks()
 
-        // 1. Shift tap language toggle respecting shift_mode (0=Both, 1=Left, 2=Right, 3=Disabled)
+        // 1. Modifier key transitions: real-time Caps Lock handling + optional Shift tap toggle
         if event.type == .flagsChanged {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let kc = event.keyCode
+            let isCapsOn = flags.contains(.capsLock)
+
+            // Real-time Caps Lock transition (e.g., long-press Caps Lock on macOS):
+            // Immediately commit any in-progress raw pinyin and hide candidate panel when Caps Lock turns ON.
+            if kc == UInt16(kVK_CapsLock) || isCapsOn != lastCapsLockOn {
+                let turnedOn = isCapsOn && !lastCapsLockOn
+                lastCapsLockOn = isCapsOn
+                shiftDownSolo = false
+                if turnedOn {
+                    let committed = EngineBridge.shared.commitRaw()
+                    if let text = committed.commitText, !text.isEmpty {
+                        client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                    } else if hasActiveMarkedText {
+                        client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                    }
+                    hasActiveMarkedText = false
+                    CandidatePanel.shared.hidePanel()
+                }
+                return false
+            }
+
+            // In macOS native switching mode, single-tap Shift does not flip internal Chinese/English state.
+            if AppearanceSettings.shared.nativeMacSwitching {
+                shiftDownSolo = false
+                return false
+            }
+
             let isLeftShift = (kc == 56)
             let isRightShift = (kc == 60)
             let shiftMode = EngineBridge.shared.getConfig().shift_mode
@@ -153,12 +190,33 @@ final class FlowInputController: IMKInputController {
 
         // Caps Lock native uppercase passthrough: hide candidate panel and let macOS emit uppercase ASCII directly
         if event.modifierFlags.contains(.capsLock) {
+            lastCapsLockOn = true
             let committed = EngineBridge.shared.commitRaw()
             if let text = committed.commitText, !text.isEmpty {
                 client?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            } else if hasActiveMarkedText {
+                client?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
             }
+            hasActiveMarkedText = false
             CandidatePanel.shared.hidePanel()
             return false
+        }
+        lastCapsLockOn = false
+
+        // macOS native Shift + Letter: when not composing, output uppercase ASCII directly without opening Pinyin candidates
+        if AppearanceSettings.shared.nativeMacSwitching && !hasActiveMarkedText {
+            let cleanFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if cleanFlags.contains(.shift) &&
+               !cleanFlags.contains(.command) &&
+               !cleanFlags.contains(.control) &&
+               !cleanFlags.contains(.option),
+               let chars = event.characters, chars.count == 1,
+               let scalar = chars.unicodeScalars.first,
+               scalar.value >= 65 && scalar.value <= 90 {
+                _ = EngineBridge.shared.reset()
+                CandidatePanel.shared.hidePanel()
+                return false
+            }
         }
 
         syncClientContext(client)
@@ -215,14 +273,24 @@ final class FlowInputController: IMKInputController {
     override func menu() -> NSMenu! {
         let menu = NSMenu(title: "FlowIME")
 
-        let isCN = EngineBridge.shared.isChineseMode()
-        let toggleItem = NSMenuItem(
-            title: isCN ? "切换为英文模式 (Shift)" : "切换为中文模式 (Shift)",
-            action: #selector(toggleLanguageAction(_:)),
-            keyEquivalent: ""
-        )
-        toggleItem.target = self
-        menu.addItem(toggleItem)
+        if AppearanceSettings.shared.nativeMacSwitching {
+            let nativeItem = NSMenuItem(
+                title: "中英切换：跟随 macOS 原生 (短按 ⇪ / 长按大写)",
+                action: nil,
+                keyEquivalent: ""
+            )
+            nativeItem.isEnabled = false
+            menu.addItem(nativeItem)
+        } else {
+            let isCN = EngineBridge.shared.isChineseMode()
+            let toggleItem = NSMenuItem(
+                title: isCN ? "切换为英文模式 (Shift)" : "切换为中文模式 (Shift)",
+                action: #selector(toggleLanguageAction(_:)),
+                keyEquivalent: ""
+            )
+            toggleItem.target = self
+            menu.addItem(toggleItem)
+        }
 
         menu.addItem(.separator())
 
