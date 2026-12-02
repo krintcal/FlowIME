@@ -749,6 +749,23 @@
 后发性白内障	hou fa xing bai nei zhang	50000
 后囊下白内障	hou nang xia bai nei zhang	50000
 后囊膜混浊	hou nang mo hun zhuo	50000
+后囊膜	hou nang mo	50000
+前囊膜	qian nang mo	50000
+囊膜	nang mo	30000
+后囊膜切开术	hou nang mo qie kai shu	50000
+晶状体后囊膜	jing zhuang ti hou nang mo	50000
+低眼压	di yan ya	50000
+拭子	shi zi	50000
+宫颈拭子	gong jing shi zi	50000
+棉拭子	mian shi zi	50000
+鼻拭子	bi shi zi	50000
+阴道拭子	yin dao shi zi	50000
+肛拭子	gang shi zi	50000
+宫颈脱落细胞学检查	gong jing tuo luo xi bao xue jian cha	50000
+脱落细胞学检查	tuo luo xi bao xue jian cha	50000
+脱落细胞学	tuo luo xi bao xue	50000
+细胞学检查	xi bao xue jian cha	50000
+宫颈脱落细胞	gong jing tuo luo xi bao	50000
 后声影	hou sheng ying	50000
 后巩膜加固术	hou gong mo jia gu shu	50000
 后弹力层膨出	hou tan li ceng peng chu	50000
@@ -16022,7 +16039,6 @@
 耵聍栓塞	ding ning shuan sai	12000
 耵聍栓塞	ding ning shuan se	12000
 耻骨梳	chi gu shu	12000
-耿鉴庭	geng jian ting	12000
 聋哑病	long ya bing	12000
 聋哑症	long ya zheng	12000
 职业康复	zhi ye kang fu	12000

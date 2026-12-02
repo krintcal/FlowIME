@@ -354,23 +354,26 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
                 if (config.typo_correction && dag.length >= 8 && len >= 2 && len <= 5) {
                     // A) Nasal slip (-in <-> -ing, -en <-> -eng, -an <-> -ang)
+                    // Calibrated at 2.65 so 4-5 char multi-syllable typos (weixingshurifa->微信输入法) still recover,
+                    // while 2-char typo words (nang mo -> 男模) NEVER hijack clean pure-pinyin inputs (hou'nang'mo)!
                     if (len >= 3) {
                         std::string s(sub);
                         if (s.size() >= 3 && s.back() == 'g' && s[s.size() - 2] == 'n') {
                             std::string c = s.substr(0, s.size() - 1);
-                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.0);
+                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.65);
                         } else if (s.size() >= 2 && s.back() == 'n') {
                             std::string c = s + "g";
-                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.0);
+                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.65);
                         }
                     }
 
                     // B) Adjacent QWERTY vowel-key slip on final vowel (i<->u, o<->i) e.g. ri->ru, shi->shu, ji->ju
+                    // Skip "lo" -> "li": at end of input, "lo" is an unfinished prefix of "lou"/"long", not a typo for "li"!
                     char last_ch = sub.back();
                     const char* vowel_swaps = nullptr;
                     if (last_ch == 'i') vowel_swaps = "uo";
                     else if (last_ch == 'u') vowel_swaps = "i";
-                    else if (last_ch == 'o') vowel_swaps = "i";
+                    else if (last_ch == 'o' && sub != "lo") vowel_swaps = "i";
                     if (vowel_swaps && len <= 3) {
                         for (const char* p = vowel_swaps; *p; ++p) {
                             std::string cand(sub);
@@ -378,6 +381,12 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                             if (is_valid_syllable(cand)) add_typo_edge(i + len, cand, 2.1);
                         }
                     }
+                }
+
+                // Trailing unfinished "lo" prefix completion (e.g. cha'que'bu'lo -> 查缺补漏 before typing 'u')
+                if (sub == "lo" && i + len == dag.length && dag.length >= 4) {
+                    add_typo_edge(i + len, "lou", 0.8);
+                    add_typo_edge(i + len, "long", 1.2);
                 }
 
                 // C) Controlled valid-syllable missing-key recovery (O(1) table for fast-typing vowel/nasal omissions

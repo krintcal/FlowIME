@@ -316,8 +316,10 @@ int main(int argc, char** argv) {
         load_rime_yaml(rime_dir + "/cn_dicts/8105.dict.yaml", -5.2f, false);
         load_rime_yaml(rime_dir + "/cn_dicts/base.dict.yaml", -4.8f, false);
         if (!is_mobile) {
-            // Keep 100% of 8105 + base + ext (~890k rich modern words); omit 981k unranked long-tail tencent noise for 2.2x smaller footprint!
+            // Keep 100% of 8105 + base + ext + tencent (~1.87M rich modern words & 4-char idioms like 查缺补漏);
+            // tencent gets -6.65f (below base/ext so everyday ranking is untouched, while crushing char-by-char splits!).
             load_rime_yaml(rime_dir + "/cn_dicts/ext.dict.yaml", -6.15f, true);
+            load_rime_yaml(rime_dir + "/cn_dicts/tencent.dict.yaml", -6.65f, true);
         } else {
             // Mobile profile: prune base.dict to top 320k highest-frequency entries for <35MB total footprint
             if (entries.size() > 320000) {

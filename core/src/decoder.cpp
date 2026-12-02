@@ -528,7 +528,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     // Prune combinatorial multi-typo explosions on full-syllable paths (<= 4.4 allows up to 2 typos like weixingshurifa),
                     // while allowing mixed full+abbrev spans up to kMaxSpanSyllables (e.g. 7-8 char medical terms with 1-3 trailing abbrevs)!
                     if (!next_abbrev && next_pen > 4.4) continue;
-                    if (next_abbrev && start == 0 && (next_abbrev_cnt > 5 || next_pen > 17.5)) continue;
+                    if (next_abbrev && start == 0 && (next_abbrev_cnt > 6 || next_pen > 20.5)) continue;
                     // Allow pure 2-3 letter abbrev spans at start > 0 (e.g. "mk"->命苦 in "haomk", "xdt"->心动图 in "chaoshengxdt")
                     // ONLY when start doesn't already begin a 2+-char zero-penalty full syllable, PLUS allow clean
                     // trailing full+abbrev words ending at e.end == n (e.g. "fei'b"->肺病 in "manxingzusexingfeib",

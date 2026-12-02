@@ -681,6 +681,36 @@ int main(int argc, char** argv) {
             std::cout << "    [trailing-abbr] manxingzusexingfeib -> #1 " << r_feib.candidates->items[0].text << "\n";
             assert(r_feib.candidates->items[0].text == "慢性阻塞性肺病");
             engine.reset();
+
+            auto r_cqbl = type_string(engine, "chaquebulou");
+            assert(r_cqbl.candidates.has_value() && !r_cqbl.candidates->items.empty());
+            std::cout << "    [tencent-idiom] chaquebulou -> #1 " << r_cqbl.candidates->items[0].text << "\n";
+            assert(r_cqbl.candidates->items[0].text == "查缺补漏");
+            engine.reset();
+
+            auto r_cqblo = type_string(engine, "chaquebulo");
+            assert(r_cqblo.candidates.has_value() && !r_cqblo.candidates->items.empty());
+            std::cout << "    [lo-prefix] chaquebulo -> #1 " << r_cqblo.candidates->items[0].text << "\n";
+            assert(r_cqblo.candidates->items[0].text == "查缺补漏");
+            engine.reset();
+
+            auto r_hnm = type_string(engine, "hounangmo");
+            assert(r_hnm.candidates.has_value() && !r_hnm.candidates->items.empty());
+            std::cout << "    [med-stem] hounangmo -> #1 " << r_hnm.candidates->items[0].text << "\n";
+            assert(r_hnm.candidates->items[0].text == "后囊膜");
+            engine.reset();
+
+            auto r_dyy = type_string(engine, "diyanya");
+            assert(r_dyy.candidates.has_value() && !r_dyy.candidates->items.empty());
+            std::cout << "    [med-stem] diyanya -> #1 " << r_dyy.candidates->items[0].text << "\n";
+            assert(r_dyy.candidates->items[0].text == "低眼压");
+            engine.reset();
+
+            auto r_gj = type_string(engine, "gjtlxbxuejiancha");
+            assert(r_gj.candidates.has_value() && !r_gj.candidates->items.empty());
+            std::cout << "    [med-6abbr] gjtlxbxuejiancha -> #1 " << r_gj.candidates->items[0].text << "\n";
+            assert(r_gj.candidates->items[0].text == "宫颈脱落细胞学检查");
+            engine.reset();
         }
 
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
