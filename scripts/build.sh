@@ -42,6 +42,7 @@ echo "==> [3/7] Building dict_compiler CLI & FDICT003 quantized desktop/mobile p
 clang++ "${CXX_FLAGS[@]}" "$ROOT_DIR/core/tools/dict_compiler.cpp" "$BUILD_DIR/libflowime.a" -lsqlite3 -o "$BUILD_DIR/dict_compiler"
 
 RIME_DIR="$ROOT_DIR/data/external/rime-ice"
+WANXIANG_DIR="$ROOT_DIR/data/external/wanxiang"
 ARPA_FILE="$ROOT_DIR/data/external/lm/lm_sc.arpa"
 BASE_FDICT="$BUILD_DIR/data/base.fdict"
 MOBILE_FDICT="$BUILD_DIR/data/mobile.fdict"
@@ -60,12 +61,14 @@ if [ "$NEED_BUILD" = "1" ]; then
     if [ -d "$RIME_DIR/cn_dicts" ]; then
         EXTRA_ARGS=()
         if [ -f "$ARPA_FILE" ]; then EXTRA_ARGS+=(--arpa "$ARPA_FILE"); fi
+        DESKTOP_EXTRA_ARGS=("${EXTRA_ARGS[@]}")
+        if [ -d "$WANXIANG_DIR" ]; then DESKTOP_EXTRA_ARGS+=(--wanxiang-dir "$WANXIANG_DIR"); fi
         "$BUILD_DIR/dict_compiler" build-full \
             --profile desktop \
             --rime-dir "$RIME_DIR" \
             --extra-entries "$ROOT_DIR/data/base_entries.tsv" \
             --extra-english "$ROOT_DIR/data/base_english.tsv" \
-            "${EXTRA_ARGS[@]}" \
+            "${DESKTOP_EXTRA_ARGS[@]}" \
             --out "$BASE_FDICT"
 
         "$BUILD_DIR/dict_compiler" build-full \

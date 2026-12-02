@@ -75,4 +75,18 @@ else
 fi
 
 ls -lh "$RIME_DIR/cn_dicts" "$RIME_DIR/en_dicts" "$ARPA_OUT"
-echo "✅ Open-source lexicon & ARPA language model downloaded!"
+
+WANXIANG_DIR="$EXT_DIR/wanxiang"
+WANXIANG_ZIP="$EXT_DIR/wanxiang-base-dicts.zip"
+mkdir -p "$WANXIANG_DIR"
+if [ -s "$WANXIANG_DIR/zi.dict.yaml" ] && [ -s "$WANXIANG_DIR/jichu.dict.yaml" ]; then
+    echo "  [cached] Wanxiang dictionaries ($WANXIANG_DIR)"
+else
+    echo "==> [3/3] Downloading amzxyz/rime_wanxiang base-dicts.zip (51K GBK/Ext-A~G chars + 1.65M modern words)..."
+    curl -fL --retry 3 --connect-timeout 20 \
+        "https://github.com/amzxyz/rime_wanxiang/releases/download/dict-nightly/base-dicts.zip" \
+        -o "$WANXIANG_ZIP"
+    unzip -qo "$WANXIANG_ZIP" -d "$WANXIANG_DIR"
+fi
+
+echo "✅ Open-source lexicon (Rime-Ice + Wanxiang) & ARPA language model downloaded!"

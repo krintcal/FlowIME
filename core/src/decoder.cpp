@@ -289,7 +289,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             }
         }
 
-        size_t dict_limit = (sk.start == 0) ? ((sk.end == n && sk.penalty == 0.0) ? 220 : 20) : 10;
+        size_t dict_limit = (sk.start == 0)
+            ? ((sk.end == n && sk.penalty == 0.0) ? ((sk.part_count == 1) ? 512 : 220) : 20)
+            : 10;
         if (sk.is_initials) {
             if (has_mixed_full) {
                 dict_limit = (sk.start == 0 || sk.end == n) ? 128 : 48;

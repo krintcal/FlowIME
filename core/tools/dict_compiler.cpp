@@ -44,6 +44,45 @@ bool is_ascii_pinyin(std::string_view s) {
     return alpha;
 }
 
+std::string strip_tone_pinyin(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c < 0x80) {
+            if ((c >= 'a' && c <= 'z') || c == ' ') out.push_back(static_cast<char>(c));
+            else if (c >= 'A' && c <= 'Z') out.push_back(static_cast<char>(c - 'A' + 'a'));
+            ++i;
+            continue;
+        }
+        uint32_t cp = 0;
+        size_t adv = 1;
+        if ((c & 0xE0) == 0xC0 && i + 1 < raw.size()) {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(raw[i + 1]) & 0x3F);
+            adv = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < raw.size()) {
+            cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(raw[i + 1]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(raw[i + 2]) & 0x3F);
+            adv = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < raw.size()) {
+            adv = 4;
+        }
+        switch (cp) {
+            case 0x0101: case 0x00E1: case 0x01CE: case 0x00E0: out.push_back('a'); break;
+            case 0x0113: case 0x00E9: case 0x011B: case 0x00E8: case 0x00EA: out.push_back('e'); break;
+            case 0x012B: case 0x00ED: case 0x01D0: case 0x00EC: out.push_back('i'); break;
+            case 0x014D: case 0x00F3: case 0x01D2: case 0x00F2: out.push_back('o'); break;
+            case 0x016B: case 0x00FA: case 0x01D4: case 0x00F9: out.push_back('u'); break;
+            case 0x01D6: case 0x01D8: case 0x01DA: case 0x01DC: case 0x00FC: out.push_back('v'); break;
+            case 0x0144: case 0x0148: case 0x01F9: out.push_back('n'); break;
+            case 0x1E3F: out.push_back('m'); break;
+            default: break;
+        }
+        i += adv;
+    }
+    return PinyinProcessor::normalize_pinyin(out);
+}
+
 std::vector<std::string> split_utf8_chars(std::string_view text) {
     std::vector<std::string> chars;
     for (size_t i = 0; i < text.size(); ) {
@@ -162,7 +201,7 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "build-full") {
-        std::string rime_dir, extra_entries, extra_english, arpa_path, out_path;
+        std::string rime_dir, wanxiang_dir, extra_entries, extra_english, arpa_path, out_path;
         std::string profile = "desktop";
         size_t max_bigrams = 850000;
         size_t max_trigrams = 400000;
@@ -172,6 +211,7 @@ int main(int argc, char** argv) {
         for (int i = 2; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--rime-dir" && i + 1 < argc) rime_dir = argv[++i];
+            else if (arg == "--wanxiang-dir" && i + 1 < argc) wanxiang_dir = argv[++i];
             else if (arg == "--extra-entries" && i + 1 < argc) extra_entries = argv[++i];
             else if (arg == "--extra-english" && i + 1 < argc) extra_english = argv[++i];
             else if (arg == "--arpa" && i + 1 < argc) arpa_path = argv[++i];
@@ -316,10 +356,129 @@ int main(int argc, char** argv) {
         load_rime_yaml(rime_dir + "/cn_dicts/8105.dict.yaml", -5.2f, false);
         load_rime_yaml(rime_dir + "/cn_dicts/base.dict.yaml", -4.8f, false);
         if (!is_mobile) {
-            // Keep 100% of 8105 + base + ext + tencent (~1.87M rich modern words & 4-char idioms like 查缺补漏);
-            // tencent gets -6.65f (below base/ext so everyday ranking is untouched, while crushing char-by-char splits!).
             load_rime_yaml(rime_dir + "/cn_dicts/ext.dict.yaml", -6.15f, true);
-            load_rime_yaml(rime_dir + "/cn_dicts/tencent.dict.yaml", -6.65f, true);
+
+            // Track already-loaded (word, pinyin) pairs so Wanxiang + Tencent strictly fill gaps without duplicating or disturbing base weights!
+            std::unordered_set<std::string> seen_pairs;
+            seen_pairs.reserve(entries.size() * 2 + 100000);
+            for (const auto& e : entries) {
+                seen_pairs.insert(e.word + "\t" + e.pinyin);
+            }
+
+            // Layer 2 & 3: Wanxiang (amzxyz/rime_wanxiang) — 51K full GBK+Ext-A~G single chars + 1.65M frequency-calibrated modern words & place names
+            if (!wanxiang_dir.empty() && fs::exists(wanxiang_dir)) {
+                std::cout << "==> Merging Wanxiang Chinese dictionaries from " << wanxiang_dir << "...\n";
+
+                auto load_wanxiang_zi = [&](const std::string& file_path) {
+                    std::ifstream ifs(file_path);
+                    if (!ifs.is_open()) return;
+                    bool in_header = true;
+                    std::string line;
+                    std::unordered_map<std::string, double> zi_best_freq;
+                    zi_best_freq.reserve(60000);
+                    while (std::getline(ifs, line)) {
+                        std::string t = trim(line);
+                        if (t.empty() || t[0] == '#') continue;
+                        if (in_header) { if (t == "...") in_header = false; continue; }
+                        size_t t1 = t.find('\t');
+                        if (t1 == std::string::npos) continue;
+                        std::string word = trim(std::string_view(t).substr(0, t1));
+                        if (!contains_cjk(word)) continue;
+                        size_t t2 = t.find('\t', t1 + 1);
+                        std::string raw_py = trim(std::string_view(t).substr(t1 + 1, t2 == std::string::npos ? std::string::npos : t2 - t1 - 1));
+                        std::string py = strip_tone_pinyin(raw_py);
+                        if (py.empty() || py.find(' ') != std::string::npos) continue;
+                        double rf = 1.0;
+                        if (t2 != std::string::npos) {
+                            try { rf = std::stod(trim(std::string_view(t).substr(t2 + 1))); } catch (...) {}
+                        }
+                        std::string pk = word + "\t" + py;
+                        auto it = zi_best_freq.find(pk);
+                        if (it == zi_best_freq.end() || rf > it->second) zi_best_freq[pk] = rf;
+                    }
+                    size_t added = 0;
+                    for (const auto& [pk, rf] : zi_best_freq) {
+                        if (!seen_pairs.insert(pk).second) continue;
+                        size_t tab = pk.find('\t');
+                        std::string word = pk.substr(0, tab);
+                        std::string py = pk.substr(tab + 1);
+                        float w = (rf >= 10.0) ? -8.20f : -8.80f;
+                        entries.push_back(RawDictEntry{word, py, w});
+                        vocab_words.insert(word);
+                        register_g2p(word, py, w);
+                        ++added;
+                    }
+                    std::cout << "  [wanxiang] zi.dict.yaml: +" << added << " rare/GBK/Ext-A~G single chars\n";
+                };
+
+                auto load_wanxiang_words = [&](const std::string& file_path, size_t min_chars, float min_w, float max_w) {
+                    std::ifstream ifs(file_path);
+                    if (!ifs.is_open()) return;
+                    bool in_header = true;
+                    std::string line;
+                    size_t added = 0;
+                    while (std::getline(ifs, line)) {
+                        std::string t = trim(line);
+                        if (t.empty() || t[0] == '#') continue;
+                        if (in_header) { if (t == "...") in_header = false; continue; }
+                        size_t t1 = t.find('\t');
+                        if (t1 == std::string::npos) continue;
+                        std::string word = trim(std::string_view(t).substr(0, t1));
+                        if (!contains_cjk(word)) continue;
+                        size_t nchars = split_utf8_chars(word).size();
+                        if (nchars < min_chars || nchars > 12) continue;
+                        size_t t2 = t.find('\t', t1 + 1);
+                        std::string raw_py = trim(std::string_view(t).substr(t1 + 1, t2 == std::string::npos ? std::string::npos : t2 - t1 - 1));
+                        std::string py = strip_tone_pinyin(raw_py);
+                        if (py.empty()) continue;
+                        std::string pk = word + "\t" + py;
+                        if (!seen_pairs.insert(pk).second) continue;
+                        double rf = 10.0;
+                        if (t2 != std::string::npos) {
+                            try { rf = std::stod(trim(std::string_view(t).substr(t2 + 1))); } catch (...) {}
+                        }
+                        float w = freq_to_log10(std::max(1.0, rf * 25.0));
+                        if (nchars == 2 && rf < 15.0) w = std::min(w, -7.15f);
+                        w = std::max(min_w, std::min(max_w, w));
+                        entries.push_back(RawDictEntry{word, py, w});
+                        vocab_words.insert(word);
+                        ++added;
+                    }
+                    std::cout << "  [wanxiang] " << fs::path(file_path).filename().string() << ": +" << added << " unique entries\n";
+                };
+
+                load_wanxiang_zi(wanxiang_dir + "/zi.dict.yaml");
+                load_wanxiang_words(wanxiang_dir + "/jichu.dict.yaml", 2, -7.15f, -5.85f);
+                load_wanxiang_words(wanxiang_dir + "/duoyin.dict.yaml", 2, -6.50f, -5.60f);
+                load_wanxiang_words(wanxiang_dir + "/cuoyin.dict.yaml", 2, -6.60f, -5.80f);
+                load_wanxiang_words(wanxiang_dir + "/diming.dict.yaml", 3, -6.90f, -6.30f);
+            }
+
+            // Fill any remaining 3+ char idioms/phrases from Rime-Ice tencent.dict.yaml without duplicating Wanxiang!
+            {
+                std::ifstream ifs(rime_dir + "/cn_dicts/tencent.dict.yaml");
+                if (ifs.is_open()) {
+                    bool in_header = true;
+                    std::string line;
+                    size_t added = 0;
+                    while (std::getline(ifs, line)) {
+                        std::string t = trim(line);
+                        if (t.empty() || t[0] == '#') continue;
+                        if (in_header) { if (t == "...") in_header = false; continue; }
+                        size_t t1 = t.find('\t');
+                        std::string word = (t1 == std::string::npos) ? t : trim(std::string_view(t).substr(0, t1));
+                        if (!contains_cjk(word)) continue;
+                        std::string py = annotate_word(word);
+                        if (py.empty()) continue;
+                        std::string pk = word + "\t" + py;
+                        if (!seen_pairs.insert(pk).second) continue;
+                        entries.push_back(RawDictEntry{word, py, -6.85f});
+                        vocab_words.insert(word);
+                        ++added;
+                    }
+                    std::cout << "  [rime] tencent.dict.yaml: +" << added << " additional unique entries\n";
+                }
+            }
         } else {
             // Mobile profile: prune base.dict to top 320k highest-frequency entries for <35MB total footprint
             if (entries.size() > 320000) {

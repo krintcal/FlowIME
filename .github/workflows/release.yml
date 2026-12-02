@@ -89,6 +89,7 @@ jobs:
           ./build-win/Release/dict_compiler.exe build-full `
             --profile desktop `
             --rime-dir data/external/rime-ice `
+            --wanxiang-dir data/external/wanxiang `
             --extra-entries data/base_entries.tsv `
             --extra-english data/base_english.tsv `
             --arpa data/external/lm/lm_sc.arpa `

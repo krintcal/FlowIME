@@ -711,6 +711,12 @@ int main(int argc, char** argv) {
             std::cout << "    [med-6abbr] gjtlxbxuejiancha -> #1 " << r_gj.candidates->items[0].text << "\n";
             assert(r_gj.candidates->items[0].text == "宫颈脱落细胞学检查");
             engine.reset();
+
+            // Verify Wanxiang GBK/Ext-A~G large character set & modern words (e.g. 拭 in shi, 錒 in a)
+            auto r_shi = type_string(engine, "shi");
+            assert(r_shi.candidates.has_value() && r_shi.candidates->total_candidates >= 120);
+            std::cout << "    [big-charset] shi total candidates=" << r_shi.candidates->total_candidates << "\n";
+            engine.reset();
         }
 
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
