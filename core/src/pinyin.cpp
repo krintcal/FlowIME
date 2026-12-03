@@ -256,7 +256,13 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
     std::string lower;
     lower.reserve(raw_input.size());
     for (char c : raw_input) {
-        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        char ch = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // Standard Mandarin ü->v equivalence after j/q/x/y (jv/qv/xv/yv, jve/qve/xve/yve, jvan/jvn -> ju/qu/xu/yu...)
+        if (ch == 'v' && !lower.empty() &&
+            (lower.back() == 'j' || lower.back() == 'q' || lower.back() == 'x' || lower.back() == 'y')) {
+            ch = 'u';
+        }
+        lower.push_back(ch);
     }
     dag.normalized_input = lower;
     dag.length = lower.size();
@@ -360,33 +366,33 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     dag.edges_from[i].push_back(SyllableEdge{i, end_pos, cand, false, pen});
                 };
 
-                if (config.typo_correction && dag.length >= 8 && len >= 2 && len <= 5) {
+                if (config.typo_correction && dag.length >= 7 && len >= 3 && len <= 5) {
                     // A) Nasal slip (-in <-> -ing, -en <-> -eng, -an <-> -ang)
                     // Calibrated at 2.65 so 4-5 char multi-syllable typos (weixingshurifa->微信输入法) still recover,
                     // while 2-char typo words (nang mo -> 男模) NEVER hijack clean pure-pinyin inputs (hou'nang'mo)!
-                    if (len >= 3) {
-                        std::string s(sub);
-                        if (s.size() >= 3 && s.back() == 'g' && s[s.size() - 2] == 'n') {
-                            std::string c = s.substr(0, s.size() - 1);
-                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.65);
-                        } else if (s.size() >= 2 && s.back() == 'n') {
-                            std::string c = s + "g";
-                            if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.65);
-                        }
+                    std::string s(sub);
+                    if (s.size() >= 3 && s.back() == 'g' && s[s.size() - 2] == 'n') {
+                        std::string c = s.substr(0, s.size() - 1);
+                        if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.65);
+                    } else if (s.size() >= 2 && s.back() == 'n') {
+                        std::string c = s + "g";
+                        if (is_valid_syllable(c)) add_typo_edge(i + len, c, 2.65);
                     }
+                }
 
-                    // B) Adjacent QWERTY vowel-key slip on final vowel (i<->u, o<->i) e.g. ri->ru, shi->shu, ji->ju
+                if (config.typo_correction && dag.length >= 6 && len >= 2 && len <= 3) {
+                    // B) Adjacent QWERTY vowel-key slip on final vowel (i<->u, o<->i) e.g. zhidai->zhidao, ri->ru, shi->shu, ji->ju
                     // Skip "lo" -> "li": at end of input, "lo" is an unfinished prefix of "lou"/"long", not a typo for "li"!
                     char last_ch = sub.back();
                     const char* vowel_swaps = nullptr;
                     if (last_ch == 'i') vowel_swaps = "uo";
                     else if (last_ch == 'u') vowel_swaps = "i";
                     else if (last_ch == 'o' && sub != "lo") vowel_swaps = "i";
-                    if (vowel_swaps && len <= 3) {
+                    if (vowel_swaps) {
                         for (const char* p = vowel_swaps; *p; ++p) {
                             std::string cand(sub);
                             cand.back() = *p;
-                            if (is_valid_syllable(cand)) add_typo_edge(i + len, cand, 2.1);
+                            if (is_valid_syllable(cand)) add_typo_edge(i + len, cand, 2.15);
                         }
                     }
                 }
@@ -615,24 +621,31 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
             }
         }
 
-        // Cross-syllable adjacent transposition recovery (longest match first: e.g., "wexiin" -> "wei xin", "niaho" -> "ni hao")
-        if (config.typo_correction && !found_full) {
+        // Cross-syllable adjacent transposition recovery (e.g., "kasihi"->"kai shi", "xinjigensgi"->"geng si", "niaho"->"ni hao", "wexiin"->"wei xin")
+        // Trigger whenever the whole input is NOT clean pure pinyin (!whole_is_pure), NOT !found_full (which falsely skipped "ka"+sihi, "ni"+aho, "gen"+sgi)!
+        if (config.typo_correction && !whole_is_pure && dag.length >= 4 && dag.length <= 24) {
             size_t max_pair = std::min<size_t>(8, dag.length - i);
             size_t emitted_pairs = 0;
+            char fixed[10];
             for (size_t plen = max_pair; plen >= 4 && emitted_pairs < 2; --plen) {
                 std::string_view sub(lower.data() + i, plen);
                 if (sub.find('\'') != std::string_view::npos) continue;
                 bool matched_this_len = false;
                 for (size_t sw = 1; sw + 1 < plen && !matched_this_len; ++sw) {
                     if (sub[sw] == sub[sw + 1]) continue;
-                    std::string fixed(sub);
+                    std::memcpy(fixed, sub.data(), plen);
                     std::swap(fixed[sw], fixed[sw + 1]);
                     for (size_t cut = 1; cut < plen; ++cut) {
-                        std::string_view s1(fixed.data(), cut);
-                        std::string_view s2(fixed.data() + cut, plen - cut);
+                        std::string_view s1(fixed, cut);
+                        std::string_view s2(fixed + cut, plen - cut);
                         if (is_valid_syllable(s1) && is_valid_syllable(s2)) {
+                            std::string pair_syl;
+                            pair_syl.reserve(plen + 1);
+                            pair_syl.append(s1);
+                            pair_syl.push_back(' ');
+                            pair_syl.append(s2);
                             dag.edges_from[i].push_back(SyllableEdge{
-                                i, i + plen, std::string(s1) + " " + std::string(s2), false, 2.0
+                                i, i + plen, std::move(pair_syl), false, 2.0
                             });
                             matched_this_len = true;
                             ++emitted_pairs;
@@ -671,7 +684,13 @@ SyllableDAG PinyinProcessor::build_double_pinyin_dag(std::string_view raw_input,
     std::string lower;
     lower.reserve(raw_input.size());
     for (char c : raw_input) {
-        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        char ch = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // Standard Mandarin ü->v equivalence after j/q/x/y (jv/qv/xv/yv, jve/qve/xve/yve, jvan/jvn -> ju/qu/xu/yu...)
+        if (ch == 'v' && !lower.empty() &&
+            (lower.back() == 'j' || lower.back() == 'q' || lower.back() == 'x' || lower.back() == 'y')) {
+            ch = 'u';
+        }
+        lower.push_back(ch);
     }
     dag.normalized_input = lower;
     dag.length = lower.size();
