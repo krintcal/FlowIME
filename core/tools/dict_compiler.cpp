@@ -227,10 +227,10 @@ int main(int argc, char** argv) {
             if (!explicit_tg) max_trigrams = 120000;
             max_initials = 160000;
         } else {
-            // Lossless slim desktop budget: 890k core Rime-Ice words + 600k Bigrams + 280k Trigrams (~58 MB FDICT003, ~32 MB .pkg)
+            // Desktop budget: 2.6M unified Rime-Ice + Wanxiang lexicon + 600k Bigrams + 280k Trigrams + 450k Initials index
             if (!explicit_bg) max_bigrams = 600000;
             if (!explicit_tg) max_trigrams = 280000;
-            max_initials = 280000;
+            max_initials = 450000;
         }
 
         if (rime_dir.empty() || out_path.empty()) {
@@ -245,9 +245,9 @@ int main(int argc, char** argv) {
         g2p_table.reserve(150000);
 
         std::vector<RawDictEntry> entries;
-        entries.reserve(450000);
+        entries.reserve(is_mobile ? 600000 : 2700000);
         std::unordered_set<std::string> vocab_words;
-        vocab_words.reserve(450000);
+        vocab_words.reserve(is_mobile ? 600000 : 2700000);
         vocab_words.insert("<s>");
         vocab_words.insert("</s>");
 

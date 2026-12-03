@@ -155,7 +155,10 @@ final class AppearanceSettings {
         return false
     }()
 
+    private var cachedNativeMacSwitching: Bool = true
+
     private init() {
+        cachedNativeMacSwitching = (defaults.object(forKey: "FlowIME.nativeMacSwitching") as? Bool) ?? true
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil,
@@ -166,6 +169,14 @@ final class AppearanceSettings {
             } else {
                 self?.cachedSystemIsDark = false
             }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: FlowNotifications.settingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.cachedNativeMacSwitching = (self.defaults.object(forKey: "FlowIME.nativeMacSwitching") as? Bool) ?? true
         }
     }
 
@@ -263,11 +274,9 @@ final class AppearanceSettings {
     }
 
     var nativeMacSwitching: Bool {
-        get {
-            if defaults.object(forKey: "FlowIME.nativeMacSwitching") == nil { return true }
-            return defaults.bool(forKey: "FlowIME.nativeMacSwitching")
-        }
+        get { cachedNativeMacSwitching }
         set {
+            cachedNativeMacSwitching = newValue
             defaults.set(newValue, forKey: "FlowIME.nativeMacSwitching")
             FlowNotifications.broadcastSettingsChanged()
         }

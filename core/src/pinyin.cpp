@@ -512,7 +512,12 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
                 // 2b) Missing-key single letter insertion (including 'h' for zhuang/shuan/chuan, and 6-char syllables!)
                 // Skip strict prefixes of an intact valid syllable at i (e.g. "ch" inside "chao", "sh" inside "sheng", "do" inside "dong")!
-                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || (len == 2 && dag.length >= 4))) {
+                // For len == 2, NEVER insert vowels into two-consonant pairs (e.g. "zn" in rgzn, "bc" in zhenbc) since those are intentional abbreviations!
+                auto is_ascii_vowel = [](char ch) -> bool {
+                    return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'v';
+                };
+                bool allow_len2_typo = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
+                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || allow_len2_typo)) {
                     static constexpr const char kInsertChars[] = "hiuoaeng";
                     size_t added_ins = 0;
                     char probe[8];
@@ -531,11 +536,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
                 // 3) QWERTY physical neighbor single-key typo tolerance (len 3..6 including pos 0 for invalid syllables like fong->dong, zhuanf->zhuang!)
                 // For len == 2, NEVER mutate two-consonant pairs (e.g. mk in haomk, bc in zhenbc, bj/dx in bjdx) since those are intentional abbreviations!
-                auto is_ascii_vowel = [](char ch) -> bool {
-                    return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'v';
-                };
-                bool allow_len2_neighbor = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
-                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || allow_len2_neighbor)) {
+                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || allow_len2_typo)) {
                     static constexpr const char* kNeighbors[26] = {
                         "qwsz",   // a
                         "vghn",   // b
@@ -564,6 +565,26 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         "tuh",    // y
                         "asx"     // z
                     };
+                    // Detect when sub is an intact valid syllable + trailing consonant initial (e.g. "jin"+"t" in jint,
+                    // "shu"+"j" in dashuj, "zhen"+"b" in zhenbc). If it sits at end-of-input or before another bare
+                    // consonant, raise the trailing-letter neighbor penalty above the 2.8 abbrev cost so real mixed
+                    // full+abbrev words (今天/大数据/真不错/学习/知道) NEVER get hijacked by fake typos (经/大水/政策)!
+                    bool trailing_abbrev_like = false;
+                    if (len >= 3 && longest_valid_len == len - 1 && is_valid_initial(sub.substr(len - 1, 1))) {
+                        if (i + len == dag.length) {
+                            trailing_abbrev_like = true;
+                        } else {
+                            size_t nxt = i + len;
+                            bool nxt_has_full = false;
+                            size_t nml = std::min<size_t>(6, dag.length - nxt);
+                            for (size_t nl = nml; nl >= 2; --nl) {
+                                std::string_view nsv(lower.data() + nxt, nl);
+                                if (nsv.find('\'') != std::string_view::npos) continue;
+                                if (is_valid_syllable(nsv)) { nxt_has_full = true; break; }
+                            }
+                            if (!nxt_has_full) trailing_abbrev_like = true;
+                        }
+                    }
                     size_t added_typos = 0;
                     size_t start_pos = (len >= 3) ? 0 : 1;
                     char probe[8];
@@ -571,11 +592,12 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     for (size_t pos_c = start_pos; pos_c < len && added_typos < 3; ++pos_c) {
                         char orig = probe[pos_c];
                         if (orig < 'a' || orig > 'z') continue;
+                        double nb_pen = (trailing_abbrev_like && pos_c == len - 1) ? 3.6 : 2.25;
                         const char* nb = kNeighbors[orig - 'a'];
                         for (const char* np = nb; *np && added_typos < 3; ++np) {
                             probe[pos_c] = *np;
                             std::string_view cand_sv(probe, len);
-                            if (is_valid_syllable(cand_sv) && add_invalid_typo(std::string(cand_sv), 2.25)) {
+                            if (is_valid_syllable(cand_sv) && add_invalid_typo(std::string(cand_sv), nb_pen)) {
                                 ++added_typos;
                             }
                         }
