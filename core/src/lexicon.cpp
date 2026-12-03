@@ -1385,10 +1385,12 @@ void CompositeLexicon::lookup_exact(std::string_view pinyin, size_t max_results,
 
 void CompositeLexicon::lookup_initials(std::string_view initials, size_t max_results, std::vector<LexiconEntry>& out) const {
     std::shared_lock lk(mu_);
-    // Query system_dict_ FIRST for initials so everyday abbrevs (sm/bj/gz/sz/xx/ws)
-    // are NEVER crowded out by specialty pack entries before top-K truncation!
+    // Query system_dict_ FIRST for initials so 2-char everyday abbrevs (sm/bj/gz/sz/xx/ws)
+    // are NEVER crowded out by specialty pack entries; for 3+ char or mixed full+abbrev queries
+    // (initials.size() >= 5 or max_results >= 32), give UserPacks a generous 48-entry budget!
     if (system_dict_) system_dict_->lookup_initials(initials, max_results, out);
-    for (const auto& p : packs_) if (p.info.enabled && p.dict) p.dict->lookup_initials(initials, std::min<size_t>(max_results, 8), out);
+    size_t pack_cap = (initials.size() >= 5 || max_results >= 32) ? std::min<size_t>(max_results, 48) : std::min<size_t>(max_results, 8);
+    for (const auto& p : packs_) if (p.info.enabled && p.dict) p.dict->lookup_initials(initials, pack_cap, out);
 }
 
 void CompositeLexicon::lookup_english_prefix(std::string_view prefix_lower, size_t max_results, std::vector<LexiconEntry>& out) const {

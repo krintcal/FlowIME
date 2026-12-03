@@ -1494,6 +1494,8 @@
 急性白血病	ji xing bai xue bing	50000
 急性缺血性脑卒中	ji xing que xue xing nao zu zhong	50000
 急性肝衰竭	ji xing gan shuai jie	50000
+慢加急性肝衰竭	man jia ji xing gan shuai jie	50000
+慢加急性	man jia ji xing	30000
 急性肺损伤	ji xing fei sun shang	50000
 急性肺栓塞	ji xing fei shuan sai	50000
 急性肺栓塞	ji xing fei shuan se	50000

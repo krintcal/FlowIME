@@ -350,8 +350,9 @@ std::vector<CandidateItem> LatticeDecoder::decode(
         }
 
         if (sk.is_initials && dict_buf.size() > 1) {
-            std::sort(dict_buf.begin(), dict_buf.end(), [](const LexiconEntry& a, const LexiconEntry& b) {
-                if (a.source != b.source) return a.source == CandidateSource::SystemDict;
+            bool protect_2char_sys = (!has_mixed_full && sk.part_count <= 2);
+            std::sort(dict_buf.begin(), dict_buf.end(), [protect_2char_sys](const LexiconEntry& a, const LexiconEntry& b) {
+                if (protect_2char_sys && a.source != b.source) return a.source == CandidateSource::SystemDict;
                 return a.weight > b.weight;
             });
         }

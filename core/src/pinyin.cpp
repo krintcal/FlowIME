@@ -431,6 +431,18 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                         if (sub == "yu") add_typo_edge(i + len, "yun", 2.05);
                         else if (sub == "mi") add_typo_edge(i + len, "ming", 2.35);
                     }
+                    // General missing-final-'n' recovery on longer phrases (dag.length >= 8, e.g. ga->gan in
+                    // manjiajixinggashuaijie->慢加急性肝衰竭, xi->xin in xigongneng->心功能, jia->jian, xia->xian)
+                    if (dag.length >= 8 && len >= 2 && len <= 3) {
+                        char lc = sub.back();
+                        if (lc == 'a' || lc == 'e' || lc == 'i' || lc == 'u') {
+                            std::string with_n(sub);
+                            with_n.push_back('n');
+                            if (is_valid_syllable(with_n)) {
+                                add_typo_edge(i + len, with_n, 2.35);
+                            }
+                        }
+                    }
 
                     // C2) Valid-syllable vowel-pair transposition (ou<->uo, ie<->ei):
                     // recovers gongzou->工作, zhunbie->准备, chabudou->差不多, zhenbucou->真不错!

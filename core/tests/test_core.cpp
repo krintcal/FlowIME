@@ -718,17 +718,18 @@ int main(int argc, char** argv) {
             std::cout << "    [big-charset] shi total candidates=" << r_shi.candidates->total_candidates << "\n";
             engine.reset();
 
-            // Verify nue <-> nve, lue <-> lve, j/q/x/y+v & cross-syllable typo recovery
+            // Verify nue <-> nve, lue <-> lve, j/q/x/y+v & cross-syllable / missing-n typo recovery
             for (const auto& [inp, exp] : std::vector<std::pair<std::string, std::string>>{
                      {"nueji", "疟疾"}, {"nveji", "疟疾"}, {"celue", "策略"}, {"celve", "策略"}, {"hulue", "忽略"},
                      {"xvesheng", "学生"}, {"jveding", "决定"}, {"qveding", "确定"}, {"yvdao", "遇到"},
-                     {"kasihi", "开始"}, {"xinjigensgi", "心肌梗死"}, {"niaho", "你好"}, {"womne", "我们"}}) {
+                     {"kasihi", "开始"}, {"xinjigensgi", "心肌梗死"}, {"niaho", "你好"}, {"womne", "我们"},
+                     {"manjiajixinggashuaijie", "慢加急性肝衰竭"}, {"jixinggashuaijie", "急性肝衰竭"}}) {
                 auto rn = type_string(engine, inp);
                 assert(rn.candidates.has_value() && !rn.candidates->items.empty());
                 assert(rn.candidates->items[0].text == exp);
                 engine.reset();
             }
-            std::cout << "    [typo+uv] nueji->疟疾, xvesheng->学生, kasihi->开始, xinjigensgi->心肌梗死, niaho->你好, womne->我们\n";
+            std::cout << "    [typo+uv] nueji->疟疾, xvesheng->学生, kasihi->开始, xinjigensgi->心肌梗死, manjiajixinggashuaijie->慢加急性肝衰竭\n";
         }
 
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
