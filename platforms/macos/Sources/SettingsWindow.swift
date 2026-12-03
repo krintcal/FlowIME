@@ -296,6 +296,8 @@ final class SettingsViewModel: ObservableObject {
             theme = .amberGold; useCustomAccent = false; cornerRadius = 10.0; panelOpacity = 0.99; fontSize = 15.5; showPreeditInPanel = true
         case .compactGeek:
             theme = .minimalGraphite; useCustomAccent = false; cornerRadius = 6.0; panelOpacity = 0.95; fontSize = 14.5; showPreeditInPanel = false
+        case .claudeEditorial:
+            theme = .claudeCoral; useCustomAccent = false; cornerRadius = 12.0; panelOpacity = 0.99; fontSize = 15.5; showPreeditInPanel = true
         }
         pushAppearance()
     }
@@ -1870,7 +1872,7 @@ struct SettingsRootView: View {
         let st = vm.visualStyle
         let isFloatingPill = (st == .wechatFresh && vm.layout == .horizontal && !expandedGrid)
         let isKeycap = (st == .minimalFlat)
-        let isSerif = (st == .warmPaper)
+        let isSerif = (st == .warmPaper || st == .claudeEditorial)
         let cardBg: Color = {
             switch st {
             case .macOSNative:
@@ -1881,16 +1883,28 @@ struct SettingsRootView: View {
                 return isDark ? Color(red: 0.10, green: 0.105, blue: 0.12) : Color(red: 0.90, green: 0.91, blue: 0.93)
             case .warmPaper:
                 return isDark ? Color(red: 0.135, green: 0.115, blue: 0.092) : Color(red: 0.969, green: 0.945, blue: 0.890)
+            case .claudeEditorial:
+                return isDark ? Color(red: 0.094, green: 0.090, blue: 0.082) : Color(red: 0.980, green: 0.976, blue: 0.961)
             case .compactGeek:
                 return isDark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color(red: 0.965, green: 0.972, blue: 0.982)
             }
         }()
-        let textPrimary: Color = isSerif
-            ? (isDark ? Color(red: 0.94, green: 0.89, blue: 0.81) : Color(red: 0.23, green: 0.18, blue: 0.13))
-            : (isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.88))
-        let textSecondary: Color = isSerif
-            ? (isDark ? Color(red: 0.72, green: 0.65, blue: 0.56).opacity(0.78) : Color(red: 0.45, green: 0.37, blue: 0.28).opacity(0.65))
-            : (isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42))
+        let textPrimary: Color = {
+            if st == .claudeEditorial {
+                return isDark ? Color(red: 0.980, green: 0.976, blue: 0.961) : Color(red: 0.078, green: 0.078, blue: 0.075)
+            }
+            return isSerif
+                ? (isDark ? Color(red: 0.94, green: 0.89, blue: 0.81) : Color(red: 0.23, green: 0.18, blue: 0.13))
+                : (isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.88))
+        }()
+        let textSecondary: Color = {
+            if st == .claudeEditorial {
+                return isDark ? Color(red: 0.627, green: 0.616, blue: 0.588) : Color(red: 0.424, green: 0.416, blue: 0.392)
+            }
+            return isSerif
+                ? (isDark ? Color(red: 0.72, green: 0.65, blue: 0.56).opacity(0.78) : Color(red: 0.45, green: 0.37, blue: 0.28).opacity(0.65))
+                : (isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.42))
+        }()
         let effRadius: CGFloat = {
             if isFloatingPill { return 999 }
             switch st {
@@ -1913,6 +1927,7 @@ struct SettingsRootView: View {
             case .wechatFresh: return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
             case .minimalFlat: return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
             case .warmPaper: return isDark ? Color(red: 0.36, green: 0.30, blue: 0.23) : Color(red: 0.84, green: 0.78, blue: 0.68)
+            case .claudeEditorial: return isDark ? Color(red: 0.184, green: 0.176, blue: 0.161) : Color(red: 0.902, green: 0.875, blue: 0.847)
             case .compactGeek: return isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.10)
             case .macOSNative: return isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)
             }
@@ -2023,7 +2038,7 @@ struct SettingsRootView: View {
         .clipShape(RoundedRectangle(cornerRadius: effRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: effRadius, style: .continuous)
-                .stroke(borderCol, lineWidth: (st == .minimalFlat || st == .warmPaper) ? 0.9 : 0.6)
+                .stroke(borderCol, lineWidth: (st == .claudeEditorial) ? 1.0 : ((st == .minimalFlat || st == .warmPaper) ? 0.9 : 0.6))
         )
         .shadow(color: Color.black.opacity(isDark ? 0.36 : (st == .minimalFlat ? 0.08 : 0.13)), radius: st == .minimalFlat ? 8 : 14, x: 0, y: st == .minimalFlat ? 3 : 6)
     }

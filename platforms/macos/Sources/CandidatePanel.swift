@@ -7,6 +7,7 @@ enum FlowThemeStyle: Int, CaseIterable, Identifiable {
     case minimalGraphite = 2
     case sakuraPink = 3
     case amberGold = 4
+    case claudeCoral = 5
 
     var id: Int { rawValue }
 
@@ -17,6 +18,7 @@ enum FlowThemeStyle: Int, CaseIterable, Identifiable {
         case .minimalGraphite: return "素雅石墨灰"
         case .sakuraPink: return "绯樱浅粉"
         case .amberGold: return "琥珀暖金"
+        case .claudeCoral: return "陶土珊瑚橙"
         }
     }
 
@@ -27,6 +29,7 @@ enum FlowThemeStyle: Int, CaseIterable, Identifiable {
         case .minimalGraphite: return NSColor(red: 0.34, green: 0.36, blue: 0.40, alpha: 1.0)
         case .sakuraPink: return NSColor(red: 0.93, green: 0.36, blue: 0.54, alpha: 1.0)
         case .amberGold: return NSColor(red: 0.90, green: 0.56, blue: 0.12, alpha: 1.0)
+        case .claudeCoral: return NSColor(red: 0.800, green: 0.471, blue: 0.361, alpha: 1.0) // #cc785c
         }
     }
 }
@@ -60,6 +63,7 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
     case minimalFlat = 2
     case warmPaper = 3
     case compactGeek = 4
+    case claudeEditorial = 5
 
     var id: Int { rawValue }
     var title: String {
@@ -69,6 +73,7 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
         case .minimalFlat: return "机械键帽"
         case .warmPaper: return "纸感书卷"
         case .compactGeek: return "紧凑极客"
+        case .claudeEditorial: return "Claude 暖纸"
         }
     }
 
@@ -79,6 +84,7 @@ enum FlowVisualStyle: Int, CaseIterable, Identifiable {
         case .minimalFlat: return "独立 3D 键帽 · 立体触感"
         case .warmPaper: return "宣纸暖底 · 宋体书卷风"
         case .compactGeek: return "高密度单行 · 利落小圆角"
+        case .claudeEditorial: return "象牙暖底 · 陶土珊瑚 · 衬线"
         }
     }
 }
@@ -508,6 +514,13 @@ final class CandidateCanvasView: NSView {
                 : NSColor(red: 0.969, green: 0.945, blue: 0.890, alpha: 0.99)
             ).cgColor
             rimLayer.isHidden = true
+        case .claudeEditorial:
+            // Claude Editorial tokens: #faf9f5 warm ivory canvas / #181715 warm charcoal dark
+            tintLayer.backgroundColor = (dark
+                ? NSColor(red: 0.094, green: 0.090, blue: 0.082, alpha: 0.98)
+                : NSColor(red: 0.980, green: 0.976, blue: 0.961, alpha: 0.99)
+            ).cgColor
+            rimLayer.isHidden = true
         case .compactGeek:
             tintLayer.backgroundColor = (dark
                 ? NSColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.94)
@@ -573,7 +586,7 @@ final class CandidateCanvasView: NSView {
         let settings = AppearanceSettings.shared
         let style = settings.visualStyle
         let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
-        let isSerif = (style == .warmPaper)
+        let isSerif = (style == .warmPaper || style == .claudeEditorial)
         let fonts = fontSet(fontSize: settings.fontSize, isSerif: isSerif)
         let activeFont = fonts.activeFont
         let numFont = fonts.numFont
@@ -784,7 +797,7 @@ final class CandidateCanvasView: NSView {
         let style = settings.visualStyle
         let isFloatingPill = (style == .wechatFresh && settings.layout == .horizontal && !resp.expandedGrid)
         let isKeycap = (style == .minimalFlat)
-        let isSerif = (style == .warmPaper)
+        let isSerif = (style == .warmPaper || style == .claudeEditorial)
         let fonts = fontSet(fontSize: settings.fontSize, isSerif: isSerif)
         let font = fonts.font
         let activeFont = fonts.activeFont
@@ -793,12 +806,26 @@ final class CandidateCanvasView: NSView {
         let preeditFont = fonts.preeditFont
 
         let dark = isDark
-        let primaryText: NSColor = isSerif
-            ? (dark ? NSColor(red: 0.94, green: 0.89, blue: 0.81, alpha: 1.0) : NSColor(red: 0.23, green: 0.18, blue: 0.13, alpha: 1.0))
-            : (dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88))
-        let secondaryText: NSColor = isSerif
-            ? (dark ? NSColor(red: 0.72, green: 0.65, blue: 0.56, alpha: 0.78) : NSColor(red: 0.45, green: 0.37, blue: 0.28, alpha: 0.65))
-            : (dark ? NSColor.white.withAlphaComponent(0.46) : NSColor.black.withAlphaComponent(0.42))
+        let primaryText: NSColor = {
+            if style == .claudeEditorial {
+                return dark
+                    ? NSColor(red: 0.980, green: 0.976, blue: 0.961, alpha: 0.96) // #faf9f5
+                    : NSColor(red: 0.078, green: 0.078, blue: 0.075, alpha: 1.0)  // #141413
+            }
+            return isSerif
+                ? (dark ? NSColor(red: 0.94, green: 0.89, blue: 0.81, alpha: 1.0) : NSColor(red: 0.23, green: 0.18, blue: 0.13, alpha: 1.0))
+                : (dark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88))
+        }()
+        let secondaryText: NSColor = {
+            if style == .claudeEditorial {
+                return dark
+                    ? NSColor(red: 0.627, green: 0.616, blue: 0.588, alpha: 1.0)  // #a09d96
+                    : NSColor(red: 0.424, green: 0.416, blue: 0.392, alpha: 1.0)  // #6c6a64
+            }
+            return isSerif
+                ? (dark ? NSColor(red: 0.72, green: 0.65, blue: 0.56, alpha: 0.78) : NSColor(red: 0.45, green: 0.37, blue: 0.28, alpha: 0.65))
+                : (dark ? NSColor.white.withAlphaComponent(0.46) : NSColor.black.withAlphaComponent(0.42))
+        }()
         let accent = settings.effectiveAccentColor
 
         let truncStyle = NSMutableParagraphStyle()
@@ -1138,13 +1165,13 @@ final class CandidatePanel: NSPanel {
         hasShadow = true
         effectView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         effectView.material = dark ? .hudWindow : .popover
-        effectView.state = (style == .minimalFlat || style == .warmPaper) ? .inactive : .active
+        effectView.state = (style == .minimalFlat || style == .warmPaper || style == .claudeEditorial) ? .inactive : .active
         effectView.layer?.cornerRadius = cr
         if abs(lastMaskCornerRadius - cr) > 0.1 {
             effectView.maskImage = Self.makeRoundedMaskImage(cornerRadius: cr)
             lastMaskCornerRadius = cr
         }
-        effectView.layer?.borderWidth = (style == .minimalFlat || style == .warmPaper) ? 0.9 : 0.6
+        effectView.layer?.borderWidth = (style == .claudeEditorial) ? 1.0 : ((style == .minimalFlat || style == .warmPaper) ? 0.9 : 0.6)
         let borderColor: NSColor = {
             switch style {
             case .wechatFresh:
@@ -1153,6 +1180,10 @@ final class CandidatePanel: NSPanel {
                 return dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.12)
             case .warmPaper:
                 return dark ? NSColor(red: 0.36, green: 0.30, blue: 0.23, alpha: 1.0) : NSColor(red: 0.84, green: 0.78, blue: 0.68, alpha: 1.0)
+            case .claudeEditorial:
+                return dark
+                    ? NSColor(red: 0.184, green: 0.176, blue: 0.161, alpha: 1.0) // #2f2d29
+                    : NSColor(red: 0.902, green: 0.875, blue: 0.847, alpha: 1.0) // #e6dfd8 hairline
             case .compactGeek:
                 return dark ? NSColor.white.withAlphaComponent(0.15) : NSColor.black.withAlphaComponent(0.10)
             case .macOSNative:
