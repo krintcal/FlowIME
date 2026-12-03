@@ -332,14 +332,22 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
 
             if (is_valid_syllable(sub)) {
                 found_full = true;
-                if (config.fuzzy_flags == FUZZY_NONE) {
-                    dag.edges_from[i].push_back(SyllableEdge{i, i + len, std::string(sub), false, medial_split_pen});
-                } else {
-                    auto fuzzy_list = expand_fuzzy(sub, config.fuzzy_flags);
-                    for (const auto& [fsyl, fpen] : fuzzy_list) {
-                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen + medial_split_pen});
+                auto emit_valid_syl = [&](std::string_view syl_sv) {
+                    if (config.fuzzy_flags == FUZZY_NONE) {
+                        dag.edges_from[i].push_back(SyllableEdge{i, i + len, std::string(syl_sv), false, medial_split_pen});
+                    } else {
+                        auto fuzzy_list = expand_fuzzy(syl_sv, config.fuzzy_flags);
+                        for (const auto& [fsyl, fpen] : fuzzy_list) {
+                            dag.edges_from[i].push_back(SyllableEdge{i, i + len, fsyl, false, fpen + medial_split_pen});
+                        }
                     }
-                }
+                };
+                emit_valid_syl(sub);
+                // Standard Pinyin ü equivalence: nue <-> nve (疟疾/虐待) and lue <-> lve (策略/忽略/省略) at zero penalty!
+                if (sub == "nue") emit_valid_syl("nve");
+                else if (sub == "nve") emit_valid_syl("nue");
+                else if (sub == "lue") emit_valid_syl("lve");
+                else if (sub == "lve") emit_valid_syl("lue");
 
                 // Strong whole-phrase typo tolerance for valid-syllable slips (e.g. "weixingshurifa" -> "微信输入法":
                 // "xing"->"xin" nasal slip + "ri"->"ru" QWERTY i<->u vowel neighbor slip).
@@ -679,10 +687,17 @@ SyllableDAG PinyinProcessor::build_double_pinyin_dag(std::string_view raw_input,
             auto expanded = expand_double_pinyin(pair, config.schema);
             if (!expanded.empty()) {
                 for (const auto& syl : expanded) {
-                    auto fuzzy_list = expand_fuzzy(syl, config.fuzzy_flags);
-                    for (const auto& [fsyl, fpen] : fuzzy_list) {
-                        dag.edges_from[i].push_back(SyllableEdge{i, i + 2, fsyl, false, fpen});
-                    }
+                    auto emit_dp = [&](const std::string& s_in) {
+                        auto fuzzy_list = expand_fuzzy(s_in, config.fuzzy_flags);
+                        for (const auto& [fsyl, fpen] : fuzzy_list) {
+                            dag.edges_from[i].push_back(SyllableEdge{i, i + 2, fsyl, false, fpen});
+                        }
+                    };
+                    emit_dp(syl);
+                    if (syl == "nue") emit_dp("nve");
+                    else if (syl == "nve") emit_dp("nue");
+                    else if (syl == "lue") emit_dp("lve");
+                    else if (syl == "lve") emit_dp("lue");
                 }
             } else if (config.typo_correction && std::isalpha(static_cast<unsigned char>(pair[0])) &&
                        std::isalpha(static_cast<unsigned char>(pair[1]))) {

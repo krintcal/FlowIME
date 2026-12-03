@@ -717,6 +717,16 @@ int main(int argc, char** argv) {
             assert(r_shi.candidates.has_value() && r_shi.candidates->total_candidates >= 120);
             std::cout << "    [big-charset] shi total candidates=" << r_shi.candidates->total_candidates << "\n";
             engine.reset();
+
+            // Verify nue <-> nve & lue <-> lve zero-penalty equivalence (疟疾/策略/忽略)
+            for (const auto& [inp, exp] : std::vector<std::pair<std::string, std::string>>{
+                     {"nueji", "疟疾"}, {"nveji", "疟疾"}, {"celue", "策略"}, {"celve", "策略"}, {"hulue", "忽略"}}) {
+                auto rn = type_string(engine, inp);
+                assert(rn.candidates.has_value() && !rn.candidates->items.empty());
+                assert(rn.candidates->items[0].text == exp);
+                engine.reset();
+            }
+            std::cout << "    [u-v-alias] nueji/nveji->疟疾, celue/celve->策略, hulue->忽略\n";
         }
 
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
