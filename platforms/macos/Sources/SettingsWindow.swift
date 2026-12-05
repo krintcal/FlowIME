@@ -548,7 +548,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("FlowIME/0.8.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("FlowIME/0.9.0", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -562,11 +562,11 @@ final class SettingsViewModel: ObservableObject {
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = obj["tag_name"] as? String else {
-                    self.updateStatusText = "当前已是最新本地构建（v0.8.0）"
+                    self.updateStatusText = "当前已是最新本地构建（v0.9.0）"
                     return
                 }
                 let html = obj["html_url"] as? String
-                if tag == "v0.8.0" || tag == "0.8.0" {
+                if tag == "v0.9.0" || tag == "0.9.0" {
                     self.updateStatusText = "当前已是最新版本（\(tag)）"
                 } else {
                     self.updateStatusText = "发现新版本：\(tag)"
@@ -680,7 +680,7 @@ struct SettingsRootView: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
-                        Text("v0.8.0").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
+                        Text("v0.9.0").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -1762,7 +1762,7 @@ struct SettingsRootView: View {
             settingsSection(title: "软件更新与诊断", footer: "诊断包仅包含系统版本、配置与崩溃堆栈日志，绝不包含个人词库或任何输入文本。") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 v0.8.0").font(.system(size: 13))
+                        Text("当前版本 v0.9.0").font(.system(size: 13))
                         if !vm.updateStatusText.isEmpty {
                             Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }
