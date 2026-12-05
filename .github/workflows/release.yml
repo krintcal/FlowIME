@@ -103,9 +103,11 @@ jobs:
           $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
           iscc platforms/windows/installer/FlowIME.iss
           $portable = "build-win/portable"
-          New-Item -ItemType Directory -Force -Path "$portable/data" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$portable/data/packs" | Out-Null
           Copy-Item build-win/Release/flowime.dll, build-win/Release/FlowIMETSF.dll, build-win/Release/FlowIMESettings.exe, build-win/Release/dict_compiler.exe $portable
           Copy-Item build-win/data/base.fdict "$portable/data/"
+          Copy-Item data/packs/*.txt "$portable/data/packs/"
+          Set-Content -Path "$portable/portable.txt" -Value "FlowIME Portable Mode: user data is stored in ./user_data" -Encoding UTF8
           Compress-Archive -Path "$portable/*" -DestinationPath dist/FlowIME-Windows-x64-Portable.zip -Force
 
       - name: Optional Windows Authenticode Code Signing

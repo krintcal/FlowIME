@@ -79,8 +79,13 @@ bool FlowEngine::initialize(const std::string& data_dir, const std::string& user
     user_db_.open(user_dir_ + "/user.db");
 
     for (const auto& pack : user_db_.load_saved_packs()) {
-        if (fs::exists(utf8_to_fs_path(pack.path), ec)) {
-            lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
+        fs::path p = utf8_to_fs_path(pack.path);
+        if (!fs::exists(p, ec)) {
+            fs::path fallback = utf8_to_fs_path(packs_dir_) / p.filename();
+            if (fs::exists(fallback, ec)) p = fallback;
+        }
+        if (fs::exists(p, ec)) {
+            lexicon_.load_pack(pack.id, pack.name, fs_path_to_utf8(p), pack.enabled);
         }
     }
 
@@ -1410,7 +1415,12 @@ void FlowEngine::reload_from_disk() {
         if (!p.is_system) lexicon_.remove_pack(p.id);
     }
     for (const auto& pack : user_db_.load_saved_packs()) {
-        if (fs::exists(utf8_to_fs_path(pack.path), ec)) lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
+        fs::path p = utf8_to_fs_path(pack.path);
+        if (!fs::exists(p, ec)) {
+            fs::path fallback = utf8_to_fs_path(packs_dir_) / p.filename();
+            if (fs::exists(fallback, ec)) p = fallback;
+        }
+        if (fs::exists(p, ec)) lexicon_.load_pack(pack.id, pack.name, fs_path_to_utf8(p), pack.enabled);
     }
     if (decoder_) decoder_->invalidate_cache();
 }

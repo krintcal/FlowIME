@@ -1,232 +1,986 @@
-// FlowIME Windows Visual Settings & Live Typing Playground (Native Win32 App)
-// Shares the exact same cross-platform C++20 Core (flowime.dll) & CRDT sync format as macOS!
+// FlowIME Windows Modern Settings & Live Typing Playground (Win32 + Embedded Edge WebView2)
+// Shares the exact same cross-platform C++20 Core (flowime.dll), skin JSON format, and CRDT sync format as macOS.
 
 #define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
+#include <WebView2.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
+
 #include "flowime_c.h"
+#include "../common/WinShared.hpp"
+#include "settings_ui_embed.hpp"
 
 namespace {
 
-enum ControlIds {
-    ID_PINYIN_INPUT = 101,
-    ID_CAND_DISPLAY = 102,
-    ID_COMMIT_BTN   = 103,
-    ID_OUTPUT_BOX   = 104,
-    ID_SCHEMA_COMBO = 105,
-    ID_AUTOSPACE    = 106,
-    ID_EN_MIXED     = 107,
-    ID_IMPORT_BTN   = 108,
-    ID_SYNC_BTN     = 109,
-    ID_STATUS_BAR   = 110,
-    ID_COMMA_PAGING = 111,
-    ID_CN_PUNCT     = 112,
-    ID_TRADITIONAL  = 113,
-    ID_PRUNE_BTN    = 114,
+using flowwin::WinAppearance;
+using flowwin::utf8_to_fs_path;
+using flowwin::utf8_to_wide;
+using flowwin::wide_to_utf8;
+
+// ---------- Minimal self-contained UTF-8 JSON parser ----------
+struct JsonVal {
+    enum class Type { Null, Bool, Num, Str, Arr, Obj };
+    Type type = Type::Null;
+    bool b = false;
+    double n = 0.0;
+    std::string s;
+    std::vector<JsonVal> arr;
+    std::map<std::string, JsonVal> obj;
+
+    const JsonVal* get(const std::string& k) const {
+        if (type != Type::Obj) return nullptr;
+        auto it = obj.find(k);
+        return it == obj.end() ? nullptr : &it->second;
+    }
+    std::string str(const std::string& k, const std::string& def = "") const {
+        auto* v = get(k);
+        return (v && v->type == Type::Str) ? v->s : def;
+    }
+    double num(const std::string& k, double def = 0.0) const {
+        auto* v = get(k);
+        return (v && v->type == Type::Num) ? v->n : def;
+    }
+    int integer(const std::string& k, int def = 0) const {
+        return static_cast<int>(std::llround(num(k, static_cast<double>(def))));
+    }
+    uint32_t u32(const std::string& k, uint32_t def = 0) const {
+        double v = num(k, static_cast<double>(def));
+        return v < 0.0 ? 0u : static_cast<uint32_t>(std::llround(v));
+    }
+    bool boolean(const std::string& k, bool def = false) const {
+        auto* v = get(k);
+        return (v && v->type == Type::Bool) ? v->b : def;
+    }
 };
 
-FlowEngineHandle* g_engine = nullptr;
-HWND g_hPinyin = nullptr, g_hCand = nullptr, g_hOut = nullptr;
-HWND g_hSchema = nullptr, g_hAutoSpace = nullptr, g_hEnMixed = nullptr, g_hStatus = nullptr;
-HWND g_hCommaPaging = nullptr, g_hCnPunct = nullptr, g_hTraditional = nullptr;
-
-std::wstring utf8_to_wide(const char* s) {
-    if (!s || !*s) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
-    if (n <= 1) return L"";
-    std::wstring out(static_cast<size_t>(n - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), n);
-    return out;
-}
-
-std::string wide_to_utf8(const std::wstring& w) {
-    if (w.empty()) return "";
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 1) return "";
-    std::string out(static_cast<size_t>(n - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-std::string get_exe_dir() {
-    wchar_t buf[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    std::wstring ws(buf);
-    auto p = ws.find_last_of(L"\\/");
-    if (p != std::wstring::npos) ws.resize(p);
-    return wide_to_utf8(ws);
-}
-
-std::string get_user_dir() {
-    PWSTR appData = nullptr;
-    std::string dir;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData))) {
-        dir = wide_to_utf8(appData) + "\\FlowIME";
-        CoTaskMemFree(appData);
-    } else {
-        dir = get_exe_dir() + "\\user_data";
+class JsonParser {
+public:
+    explicit JsonParser(std::string_view src) : src_(src) {}
+    bool parse(JsonVal& out) {
+        skip_ws();
+        if (!parse_val(out)) return false;
+        skip_ws();
+        return pos_ == src_.size();
     }
-    CreateDirectoryA(dir.c_str(), nullptr);
-    return dir;
+
+private:
+    std::string_view src_;
+    size_t pos_ = 0;
+
+    void skip_ws() {
+        while (pos_ < src_.size() && (src_[pos_] == ' ' || src_[pos_] == '\t' || src_[pos_] == '\r' || src_[pos_] == '\n')) {
+            ++pos_;
+        }
+    }
+
+    static void append_utf8(std::string& out, uint32_t cp) {
+        if (cp <= 0x7F) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FF) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+
+    bool parse_hex4(uint32_t& out) {
+        if (pos_ + 4 > src_.size()) return false;
+        out = 0;
+        for (int i = 0; i < 4; ++i) {
+            char c = src_[pos_++];
+            out <<= 4;
+            if (c >= '0' && c <= '9') out |= static_cast<uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') out |= static_cast<uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') out |= static_cast<uint32_t>(c - 'A' + 10);
+            else return false;
+        }
+        return true;
+    }
+
+    bool parse_str(std::string& out) {
+        if (pos_ >= src_.size() || src_[pos_] != '"') return false;
+        ++pos_;
+        out.clear();
+        while (pos_ < src_.size()) {
+            char c = src_[pos_++];
+            if (c == '"') return true;
+            if (c == '\\') {
+                if (pos_ >= src_.size()) return false;
+                char e = src_[pos_++];
+                switch (e) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'u': {
+                        uint32_t cp = 0;
+                        if (!parse_hex4(cp)) return false;
+                        if (cp >= 0xD800 && cp <= 0xDBFF && pos_ + 2 <= src_.size() && src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
+                            pos_ += 2;
+                            uint32_t lo = 0;
+                            if (!parse_hex4(lo)) return false;
+                            cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                        }
+                        append_utf8(out, cp);
+                        break;
+                    }
+                    default: out.push_back(e); break;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+
+    bool parse_val(JsonVal& out) {
+        skip_ws();
+        if (pos_ >= src_.size()) return false;
+        char c = src_[pos_];
+        if (c == '"') {
+            out.type = JsonVal::Type::Str;
+            return parse_str(out.s);
+        }
+        if (c == '{') {
+            out.type = JsonVal::Type::Obj;
+            ++pos_;
+            skip_ws();
+            if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
+            while (pos_ < src_.size()) {
+                skip_ws();
+                std::string k;
+                if (!parse_str(k)) return false;
+                skip_ws();
+                if (pos_ >= src_.size() || src_[pos_] != ':') return false;
+                ++pos_;
+                JsonVal v;
+                if (!parse_val(v)) return false;
+                out.obj[std::move(k)] = std::move(v);
+                skip_ws();
+                if (pos_ < src_.size() && src_[pos_] == ',') { ++pos_; continue; }
+                if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (c == '[') {
+            out.type = JsonVal::Type::Arr;
+            ++pos_;
+            skip_ws();
+            if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
+            while (pos_ < src_.size()) {
+                JsonVal v;
+                if (!parse_val(v)) return false;
+                out.arr.push_back(std::move(v));
+                skip_ws();
+                if (pos_ < src_.size() && src_[pos_] == ',') { ++pos_; continue; }
+                if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (src_.substr(pos_, 4) == "true") { out.type = JsonVal::Type::Bool; out.b = true; pos_ += 4; return true; }
+        if (src_.substr(pos_, 5) == "false") { out.type = JsonVal::Type::Bool; out.b = false; pos_ += 5; return true; }
+        if (src_.substr(pos_, 4) == "null") { out.type = JsonVal::Type::Null; pos_ += 4; return true; }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            size_t start = pos_;
+            if (src_[pos_] == '-') ++pos_;
+            while (pos_ < src_.size() && ((src_[pos_] >= '0' && src_[pos_] <= '9') ||
+                   src_[pos_] == '.' || src_[pos_] == 'e' || src_[pos_] == 'E' ||
+                   src_[pos_] == '+' || src_[pos_] == '-')) {
+                ++pos_;
+            }
+            std::string tok(src_.substr(start, pos_ - start));
+            try {
+                out.type = JsonVal::Type::Num;
+                out.n = std::stod(tok);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+        return false;
+    }
+};
+
+std::string json_escape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
 }
 
-void refresh_playground() {
+// ---------- App State ----------
+HWND g_hwnd = nullptr;
+FlowEngineHandle* g_engine = nullptr;
+ICoreWebView2Controller* g_webviewController = nullptr;
+ICoreWebView2* g_webview = nullptr;
+std::string g_installDir;
+std::string g_dataDir;
+std::string g_userDir;
+std::string g_syncDir;
+WinAppearance g_appearance{};
+
+void post_json(const std::string& utf8_json) {
+    if (!g_webview) return;
+    std::wstring w = utf8_to_wide(utf8_json);
+    g_webview->PostWebMessageAsJson(w.c_str());
+}
+
+void send_toast(const std::string& msg, bool is_error = false) {
+    std::ostringstream oss;
+    oss << "{\"type\":\"toast\",\"message\":\"" << json_escape(msg)
+        << "\",\"isError\":" << (is_error ? "true" : "false") << "}";
+    post_json(oss.str());
+}
+
+std::string take_c_json(char* p, const char* fallback = "[]") {
+    if (!p) return fallback;
+    std::string s(p);
+    flow_string_free(p);
+    return s.empty() ? std::string(fallback) : s;
+}
+
+std::string config_to_json(const FlowConfigC& c) {
+    std::ostringstream oss;
+    oss << "{\"schema\":" << c.schema
+        << ",\"fuzzyFlags\":" << c.fuzzy_flags
+        << ",\"pageSize\":" << c.page_size
+        << ",\"chineseMode\":" << (c.chinese_mode ? "true" : "false")
+        << ",\"autoSpace\":" << (c.auto_space ? "true" : "false")
+        << ",\"smartPunctuation\":" << (c.smart_punctuation ? "true" : "false")
+        << ",\"autoPairQuotes\":" << (c.auto_pair_quotes ? "true" : "false")
+        << ",\"englishMixed\":" << (c.english_mixed ? "true" : "false")
+        << ",\"emojiSuggestions\":" << (c.emoji_suggestions ? "true" : "false")
+        << ",\"typoCorrection\":" << (c.typo_correction ? "true" : "false")
+        << ",\"bracketSelect\":" << (c.bracket_select ? "true" : "false")
+        << ",\"shiftMode\":" << c.shift_mode
+        << ",\"clipboardEnabled\":" << (c.clipboard_enabled ? "true" : "false")
+        << ",\"rerankerEnabled\":" << (c.reranker_enabled ? "true" : "false")
+        << ",\"nextWordPrediction\":" << (c.next_word_prediction ? "true" : "false")
+        << ",\"escAutoEnglish\":" << (c.esc_auto_english ? "true" : "false")
+        << ",\"auxCodeEnabled\":" << (c.aux_code_enabled ? "true" : "false")
+        << ",\"commaPeriodPaging\":" << (c.comma_period_paging ? "true" : "false")
+        << ",\"chinesePunctuation\":" << (c.chinese_punctuation ? "true" : "false")
+        << ",\"traditionalChinese\":" << (c.traditional_chinese ? "true" : "false")
+        << "}";
+    return oss.str();
+}
+
+std::string storage_mode_label() {
+    if (!flowwin::get_custom_data_dir_reg().empty()) return "自定义数据目录";
+    if (flowwin::is_portable_mode(nullptr)) return "便携模式（随程序目录）";
+    return "默认 AppData 目录";
+}
+
+void push_full_state(const std::string& user_word_query = "") {
     if (!g_engine) return;
-    wchar_t buf[256] = {};
-    GetWindowTextW(g_hPinyin, buf, 255);
-    std::string raw = wide_to_utf8(buf);
+    FlowConfigC cfg = flow_engine_get_config(g_engine);
+    std::string stats = take_c_json(flow_engine_get_stats_json(g_engine), "{}");
+    std::string typing = take_c_json(flow_engine_get_typing_stats_json(g_engine), "{}");
+    std::string packs = take_c_json(flow_engine_list_packs_json(g_engine), "[]");
+    std::string userWords = take_c_json(flow_engine_search_user_words_json(g_engine, user_word_query.c_str(), 200), "[]");
+    std::string blocked = take_c_json(flow_engine_list_blocked_words_json(g_engine), "[]");
+    std::string snippets = take_c_json(flow_engine_list_snippets_json(g_engine), "[]");
+    std::string appRules = take_c_json(flow_engine_list_app_modes_json(g_engine), "[]");
 
-    FlowResponseC* r0 = flow_engine_reset(g_engine);
-    flow_response_free(r0);
-    flow_engine_set_chinese_mode(g_engine, true, false);
+    std::ostringstream oss;
+    oss << "{\"type\":\"fullState\""
+        << ",\"config\":" << config_to_json(cfg)
+        << ",\"appearance\":" << flowwin::appearance_to_json(g_appearance)
+        << ",\"paths\":{\"installDir\":\"" << json_escape(g_installDir)
+        << "\",\"userDir\":\"" << json_escape(g_userDir)
+        << "\",\"syncDir\":\"" << json_escape(g_syncDir)
+        << "\",\"mode\":\"" << json_escape(storage_mode_label()) << "\"}"
+        << ",\"stats\":" << stats
+        << ",\"typingStats\":" << typing
+        << ",\"packs\":" << packs
+        << ",\"userWords\":" << userWords
+        << ",\"blockedWords\":" << blocked
+        << ",\"snippets\":" << snippets
+        << ",\"appRules\":" << appRules
+        << "}";
+    post_json(oss.str());
+}
 
-    if (raw.empty()) {
-        SetWindowTextW(g_hCand, L"候选预览：输入拼音（例如 woyongmacoskaifapython / weixinshurufa / v12*34）");
+void reinit_engine_for_current_dir() {
+    if (g_engine) {
+        flow_engine_flush(g_engine);
+        flow_engine_destroy(g_engine);
+        g_engine = nullptr;
+    }
+    g_userDir = flowwin::get_user_data_dir(nullptr);
+    g_syncDir = g_userDir + "\\sync";
+    g_engine = flow_engine_create(g_dataDir.c_str(), g_userDir.c_str());
+    g_appearance = flowwin::load_appearance(g_userDir);
+}
+
+bool pick_folder_dialog(HWND owner, const wchar_t* title, std::string& out_utf8) {
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) {
+        return false;
+    }
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    if (title) dlg->SetTitle(title);
+
+    bool ok = false;
+    if (SUCCEEDED(dlg->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            PWSTR pszPath = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)) && pszPath) {
+                out_utf8 = wide_to_utf8(pszPath);
+                CoTaskMemFree(pszPath);
+                ok = !out_utf8.empty();
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return ok;
+}
+
+bool open_file_dialog(HWND owner, const wchar_t* filter, const wchar_t* title, std::string& out_utf8) {
+    wchar_t buf[1024] = {};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrTitle = title;
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = 1024;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return false;
+    out_utf8 = wide_to_utf8(buf);
+    return !out_utf8.empty();
+}
+
+bool save_file_dialog(HWND owner, const wchar_t* filter, const wchar_t* default_name, const wchar_t* def_ext, std::string& out_utf8) {
+    wchar_t buf[1024] = {};
+    if (default_name) wcsncpy_s(buf, default_name, _TRUNCATE);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = 1024;
+    ofn.lpstrDefExt = def_ext;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn)) return false;
+    out_utf8 = wide_to_utf8(buf);
+    return !out_utf8.empty();
+}
+
+void send_playground_response(const FlowResponseC* resp, const std::string& committed = "") {
+    std::ostringstream oss;
+    oss << "{\"type\":\"playground\",\"commit\":\"" << json_escape(committed)
+        << "\",\"preedit\":\"" << json_escape((resp && resp->preedit_display) ? resp->preedit_display : "")
+        << "\",\"candidates\":[";
+    if (resp && resp->candidates) {
+        for (size_t i = 0; i < resp->candidate_count; ++i) {
+            if (i > 0) oss << ",";
+            oss << "\"" << json_escape(resp->candidates[i].text ? resp->candidates[i].text : "") << "\"";
+        }
+    }
+    oss << "]}";
+    post_json(oss.str());
+}
+
+void apply_appearance_from_json(const JsonVal& obj) {
+    g_appearance.visual_style = std::clamp(obj.integer("visualStyle", g_appearance.visual_style), 0, 5);
+    g_appearance.theme = std::clamp(obj.integer("theme", g_appearance.theme), 0, 5);
+    g_appearance.use_custom_accent = obj.boolean("useCustomAccent", g_appearance.use_custom_accent);
+    g_appearance.custom_r = std::clamp(obj.num("customR", g_appearance.custom_r), 0.0, 1.0);
+    g_appearance.custom_g = std::clamp(obj.num("customG", g_appearance.custom_g), 0.0, 1.0);
+    g_appearance.custom_b = std::clamp(obj.num("customB", g_appearance.custom_b), 0.0, 1.0);
+    g_appearance.appearance_mode = std::clamp(obj.integer("appearanceMode", g_appearance.appearance_mode), 0, 2);
+    g_appearance.layout = std::clamp(obj.integer("layout", g_appearance.layout), 0, 1);
+    g_appearance.number_style = std::clamp(obj.integer("numberStyle", g_appearance.number_style), 0, 3);
+    g_appearance.font_size = std::clamp(obj.num("fontSize", g_appearance.font_size), 12.0, 24.0);
+    g_appearance.corner_radius = std::clamp(obj.num("cornerRadius", g_appearance.corner_radius), 4.0, 20.0);
+    g_appearance.panel_opacity = std::clamp(obj.num("panelOpacity", g_appearance.panel_opacity), 0.65, 1.0);
+    g_appearance.show_preedit_in_panel = obj.boolean("showPreeditInPanel", g_appearance.show_preedit_in_panel);
+    flowwin::save_appearance(g_userDir, g_appearance);
+}
+
+void handle_web_message(const std::string& raw_json) {
+    JsonVal root;
+    JsonParser parser(raw_json);
+    if (!parser.parse(root) || root.type != JsonVal::Type::Obj) return;
+
+    std::string action = root.str("action");
+    if (action == "init") {
+        if (g_engine) flow_engine_reload_from_disk(g_engine);
+        g_appearance = flowwin::load_appearance(g_userDir);
+        push_full_state();
         return;
     }
 
-    FlowResponseC* last = nullptr;
-    for (char c : raw) {
-        if (last) flow_response_free(last);
-        char s[2] = {c, 0};
-        last = flow_engine_handle_key(g_engine, FLOW_KEY_CHAR, 0, s);
+    if (action == "setConfig") {
+        if (!g_engine) return;
+        const JsonVal* cj = root.get("config");
+        if (!cj || cj->type != JsonVal::Type::Obj) return;
+        FlowConfigC cfg = flow_engine_get_config(g_engine);
+        cfg.schema = cj->u32("schema", cfg.schema);
+        cfg.fuzzy_flags = cj->u32("fuzzyFlags", cfg.fuzzy_flags);
+        cfg.page_size = std::clamp(cj->u32("pageSize", cfg.page_size), 3u, 9u);
+        cfg.auto_space = cj->boolean("autoSpace", cfg.auto_space);
+        cfg.smart_punctuation = cj->boolean("smartPunctuation", cfg.smart_punctuation);
+        cfg.auto_pair_quotes = cj->boolean("autoPairQuotes", cfg.auto_pair_quotes);
+        cfg.english_mixed = cj->boolean("englishMixed", cfg.english_mixed);
+        cfg.emoji_suggestions = cj->boolean("emojiSuggestions", cfg.emoji_suggestions);
+        cfg.typo_correction = cj->boolean("typoCorrection", cfg.typo_correction);
+        cfg.bracket_select = cj->boolean("bracketSelect", cfg.bracket_select);
+        cfg.shift_mode = cj->u32("shiftMode", cfg.shift_mode);
+        cfg.reranker_enabled = cj->boolean("rerankerEnabled", cfg.reranker_enabled);
+        cfg.next_word_prediction = cj->boolean("nextWordPrediction", cfg.next_word_prediction);
+        cfg.esc_auto_english = cj->boolean("escAutoEnglish", cfg.esc_auto_english);
+        cfg.aux_code_enabled = cj->boolean("auxCodeEnabled", cfg.aux_code_enabled);
+        cfg.comma_period_paging = cj->boolean("commaPeriodPaging", cfg.comma_period_paging);
+        cfg.chinese_punctuation = cj->boolean("chinesePunctuation", cfg.chinese_punctuation);
+        cfg.traditional_chinese = cj->boolean("traditionalChinese", cfg.traditional_chinese);
+        flow_engine_set_config(g_engine, cfg);
+        flow_engine_flush(g_engine);
+        return;
     }
 
-    std::wstring line;
-    if (last && last->preedit_display) {
-        line += L"[" + utf8_to_wide(last->preedit_display) + L"]   ";
-    }
-    if (last) {
-        for (size_t i = 0; i < last->candidate_count; ++i) {
-            line += std::to_wstring(i + 1) + L". " + utf8_to_wide(last->candidates[i].text) + L"   ";
+    if (action == "setAppearance") {
+        const JsonVal* aj = root.get("appearance");
+        if (aj && aj->type == JsonVal::Type::Obj) {
+            apply_appearance_from_json(*aj);
         }
-        flow_response_free(last);
+        return;
     }
-    SetWindowTextW(g_hCand, line.c_str());
+
+    if (action == "exportSkin") {
+        std::string outPath;
+        if (save_file_dialog(g_hwnd, L"FlowIME Skin (*.json)\0*.json\0All Files (*.*)\0*.*\0", L"flowime_skin.json", L"json", outPath)) {
+            std::ofstream ofs(utf8_to_fs_path(outPath), std::ios::binary | std::ios::trunc);
+            if (ofs.is_open()) {
+                ofs << flowwin::appearance_to_json(g_appearance);
+                send_toast("已导出皮肤配置：" + outPath);
+            } else {
+                send_toast("导出皮肤失败，请检查目录写权限", true);
+            }
+        }
+        return;
+    }
+
+    if (action == "importSkin") {
+        std::string inPath;
+        if (open_file_dialog(g_hwnd, L"FlowIME Skin (*.json)\0*.json\0All Files (*.*)\0*.*\0", L"导入皮肤配置 (.json)", inPath)) {
+            std::ifstream ifs(utf8_to_fs_path(inPath), std::ios::binary);
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            JsonVal skin;
+            JsonParser sp(ss.str());
+            if (sp.parse(skin) && skin.type == JsonVal::Type::Obj) {
+                apply_appearance_from_json(skin);
+                push_full_state();
+                send_toast("已导入并应用皮肤配置");
+            } else {
+                send_toast("皮肤 JSON 格式无效", true);
+            }
+        }
+        return;
+    }
+
+    if (action == "playgroundType") {
+        if (!g_engine) return;
+        std::string raw = root.str("text");
+        FlowResponseC* r0 = flow_engine_reset(g_engine);
+        flow_response_free(r0);
+        flow_engine_set_chinese_mode(g_engine, true, false);
+        if (raw.empty()) {
+            send_playground_response(nullptr);
+            return;
+        }
+        FlowResponseC* last = nullptr;
+        for (char c : raw) {
+            if (last) flow_response_free(last);
+            char s[2] = {c, 0};
+            last = flow_engine_handle_key(g_engine, FLOW_KEY_CHAR, 0, s);
+        }
+        send_playground_response(last);
+        if (last) flow_response_free(last);
+        return;
+    }
+
+    if (action == "playgroundSelect") {
+        if (!g_engine) return;
+        size_t idx = static_cast<size_t>(std::max(0, root.integer("index", 0)));
+        FlowResponseC* r = flow_engine_select_candidate(g_engine, idx);
+        std::string committed = (r && r->commit_text) ? r->commit_text : "";
+        send_playground_response(r, committed);
+        if (r) flow_response_free(r);
+        return;
+    }
+
+    if (action == "installBuiltinPack") {
+        if (!g_engine) return;
+        std::string file = root.str("file");
+        std::string name = root.str("name");
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path p1 = utf8_to_fs_path(g_dataDir + "\\packs\\" + file);
+        fs::path p2 = utf8_to_fs_path(g_installDir + "\\..\\..\\data\\packs\\" + file);
+        fs::path target = fs::exists(p1, ec) ? p1 : p2;
+        if (!fs::exists(target, ec)) {
+            send_toast("未找到内置词包文件：" + file, true);
+            return;
+        }
+        // Remove previous pack with the same display name before reinstalling
+        std::string packsJson = take_c_json(flow_engine_list_packs_json(g_engine), "[]");
+        JsonVal arr;
+        JsonParser pp(packsJson);
+        if (pp.parse(arr) && arr.type == JsonVal::Type::Arr) {
+            for (const auto& item : arr.arr) {
+                if (!item.boolean("isSystem", false) && item.str("name") == name) {
+                    flow_engine_remove_pack(g_engine, item.str("id").c_str());
+                }
+            }
+        }
+        FlowImportResultC* rep = flow_engine_import_lexicon(g_engine, flowwin::fs_path_to_utf8(target).c_str(), name.c_str(), true);
+        if (rep) {
+            if (rep->success) {
+                flow_engine_flush(g_engine);
+                push_full_state();
+                send_toast("已安装「" + name + "」：" + std::to_string(rep->imported_count) + " 条词条");
+            } else {
+                send_toast(std::string("安装失败：") + (rep->error_message ? rep->error_message : "未知错误"), true);
+            }
+            flow_import_result_free(rep);
+        }
+        return;
+    }
+
+    if (action == "importPackDialog") {
+        if (!g_engine) return;
+        std::string p;
+        if (open_file_dialog(g_hwnd, L"词库文件 (*.scel;*.yaml;*.txt;*.tsv)\0*.scel;*.yaml;*.txt;*.tsv\0All Files (*.*)\0*.*\0", L"导入词库文件", p)) {
+            std::string stem = flowwin::fs_path_to_utf8(utf8_to_fs_path(p).stem());
+            FlowImportResultC* rep = flow_engine_import_lexicon(g_engine, p.c_str(), stem.c_str(), true);
+            if (rep) {
+                if (rep->success) {
+                    flow_engine_flush(g_engine);
+                    push_full_state();
+                    send_toast("导入成功：" + std::to_string(rep->imported_count) + " 条（自动注音 " + std::to_string(rep->auto_annotated_count) + " 条）");
+                } else {
+                    send_toast(std::string("导入失败：") + (rep->error_message ? rep->error_message : "未知错误"), true);
+                }
+                flow_import_result_free(rep);
+            }
+        }
+        return;
+    }
+
+    if (action == "togglePack") {
+        if (!g_engine) return;
+        flow_engine_set_pack_enabled(g_engine, root.str("id").c_str(), root.boolean("enabled", true));
+        flow_engine_flush(g_engine);
+        push_full_state();
+        return;
+    }
+
+    if (action == "removePack") {
+        if (!g_engine) return;
+        flow_engine_remove_pack(g_engine, root.str("id").c_str());
+        flow_engine_flush(g_engine);
+        push_full_state();
+        send_toast("已删除词库包");
+        return;
+    }
+
+    if (action == "searchUserWords") {
+        if (!g_engine) return;
+        std::string items = take_c_json(flow_engine_search_user_words_json(g_engine, root.str("query").c_str(), 200), "[]");
+        post_json("{\"type\":\"userWords\",\"items\":" + items + "}");
+        return;
+    }
+
+    if (action == "addUserWord") {
+        if (!g_engine) return;
+        bool ok = flow_engine_add_user_word(g_engine, root.str("word").c_str(), root.str("pinyin").c_str());
+        if (ok) {
+            flow_engine_flush(g_engine);
+            push_full_state(root.str("query"));
+            send_toast("已添加个人词：" + root.str("word"));
+        } else {
+            send_toast("添加失败：请填写有效的汉字或拼音", true);
+        }
+        return;
+    }
+
+    if (action == "pinUserWord") {
+        if (!g_engine) return;
+        flow_engine_set_user_word_pinned(g_engine, root.str("pinyin").c_str(), root.str("word").c_str(), root.boolean("pinned", true));
+        flow_engine_flush(g_engine);
+        push_full_state(root.str("query"));
+        return;
+    }
+
+    if (action == "deleteUserWord") {
+        if (!g_engine) return;
+        flow_engine_delete_user_word(g_engine, root.str("pinyin").c_str(), root.str("word").c_str());
+        flow_engine_flush(g_engine);
+        push_full_state(root.str("query"));
+        return;
+    }
+
+    if (action == "unblockWord") {
+        if (!g_engine) return;
+        flow_engine_unblock_word(g_engine, root.str("pinyin").c_str(), root.str("word").c_str());
+        flow_engine_flush(g_engine);
+        push_full_state();
+        send_toast("已恢复词条：" + root.str("word"));
+        return;
+    }
+
+    if (action == "pruneUserWords") {
+        if (!g_engine) return;
+        uint64_t n = flow_engine_prune_stale_user_words(g_engine, root.integer("days", 30));
+        flow_engine_flush(g_engine);
+        push_full_state();
+        send_toast(n > 0 ? ("已清理 " + std::to_string(n) + " 条 30 天未用低频词") : "暂无需要清理的低频词");
+        return;
+    }
+
+    if (action == "exportBackup") {
+        if (!g_engine) return;
+        std::string outPath;
+        if (save_file_dialog(g_hwnd, L"JSON Backup (*.json)\0*.json\0All Files (*.*)\0*.*\0", L"flowime_user_backup.json", L"json", outPath)) {
+            std::string json = take_c_json(flow_engine_export_backup_json(g_engine), "{}");
+            std::ofstream ofs(utf8_to_fs_path(outPath), std::ios::binary | std::ios::trunc);
+            if (ofs.is_open()) {
+                ofs << json;
+                send_toast("个人词库备份已导出至：" + outPath);
+            } else {
+                send_toast("导出失败，请检查目录写权限", true);
+            }
+        }
+        return;
+    }
+
+    if (action == "upsertSnippet") {
+        if (!g_engine) return;
+        flow_engine_upsert_snippet(g_engine, root.str("code").c_str(), root.str("expansion").c_str(), root.boolean("isDynamic", false));
+        flow_engine_flush(g_engine);
+        push_full_state();
+        send_toast("已保存短语：" + root.str("code"));
+        return;
+    }
+
+    if (action == "deleteSnippet") {
+        if (!g_engine) return;
+        flow_engine_delete_snippet(g_engine, root.str("code").c_str(), root.str("expansion").c_str());
+        flow_engine_flush(g_engine);
+        push_full_state();
+        return;
+    }
+
+    if (action == "setAppRule") {
+        if (!g_engine) return;
+        flow_engine_set_app_mode_rule(g_engine, root.str("bundleId").c_str(), root.boolean("chineseMode", false));
+        flow_engine_flush(g_engine);
+        push_full_state();
+        send_toast("已保存应用规则：" + root.str("bundleId"));
+        return;
+    }
+
+    if (action == "deleteAppRule") {
+        if (!g_engine) return;
+        flow_engine_delete_app_mode_rule(g_engine, root.str("bundleId").c_str());
+        flow_engine_flush(g_engine);
+        push_full_state();
+        return;
+    }
+
+    if (action == "openFolder") {
+        std::string target = root.str("target");
+        std::string path = g_userDir;
+        if (target == "install") path = g_installDir;
+        else if (target == "packs") path = g_userDir + "\\packs";
+        std::error_code ec;
+        std::filesystem::create_directories(utf8_to_fs_path(path), ec);
+        ShellExecuteW(g_hwnd, L"open", utf8_to_wide(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+
+    if (action == "openUrl") {
+        std::string url = root.str("url");
+        if (url.rfind("https://", 0) == 0) {
+            ShellExecuteW(g_hwnd, L"open", utf8_to_wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return;
+    }
+
+    if (action == "changeDataDir") {
+        std::string newDir;
+        if (!pick_folder_dialog(g_hwnd, L"选择新的 FlowIME 用户数据目录（推荐 D 盘或 E 盘）", newDir)) return;
+        std::string oldDir = g_userDir;
+        if (g_engine) {
+            flow_engine_flush(g_engine);
+            flow_engine_destroy(g_engine);
+            g_engine = nullptr;
+        }
+        std::string err;
+        if (!flowwin::migrate_user_data_dir(oldDir, newDir, err)) {
+            reinit_engine_for_current_dir();
+            send_toast("迁移失败：" + err, true);
+            return;
+        }
+        flowwin::set_custom_data_dir_reg(newDir);
+        reinit_engine_for_current_dir();
+        push_full_state();
+        send_toast("数据目录已迁移并切换至：" + newDir);
+        return;
+    }
+
+    if (action == "resetDataDir") {
+        std::string oldDir = g_userDir;
+        if (g_engine) {
+            flow_engine_flush(g_engine);
+            flow_engine_destroy(g_engine);
+            g_engine = nullptr;
+        }
+        flowwin::set_custom_data_dir_reg("");
+        std::string defDir = flowwin::get_user_data_dir(nullptr);
+        std::string err;
+        flowwin::migrate_user_data_dir(oldDir, defDir, err);
+        reinit_engine_for_current_dir();
+        push_full_state();
+        send_toast("已恢复默认数据目录：" + g_userDir);
+        return;
+    }
+
+    if (action == "pickSyncDir") {
+        std::string picked;
+        if (pick_folder_dialog(g_hwnd, L"选择 CRDT 多端同步目录（如 OneDrive / 坚果云目录）", picked)) {
+            g_syncDir = picked;
+            post_json("{\"type\":\"syncDirPicked\",\"syncDir\":\"" + json_escape(g_syncDir) + "\"}");
+        }
+        return;
+    }
+
+    if (action == "runSync") {
+        if (!g_engine) return;
+        std::string dir = root.str("syncDir", g_syncDir);
+        if (dir.empty()) dir = g_userDir + "\\sync";
+        g_syncDir = dir;
+        std::string repJson = take_c_json(flow_engine_sync_directory_json(g_engine, dir.c_str()), "{}");
+        JsonVal rep;
+        JsonParser rp(repJson);
+        if (rp.parse(rep) && rep.boolean("success", false)) {
+            push_full_state();
+            send_toast("同步完成：导出 " + std::to_string(rep.integer("exportedOps")) +
+                       " 条，合并 " + std::to_string(rep.integer("importedOps")) + " 条");
+        } else {
+            send_toast("同步失败：" + rep.str("message", "请检查目录权限"), true);
+        }
+        return;
+    }
+
+    if (action == "resetTypingStats") {
+        if (!g_engine) return;
+        flow_engine_reset_typing_stats(g_engine);
+        flow_engine_flush(g_engine);
+        push_full_state();
+        send_toast("打字统计已清零");
+        return;
+    }
 }
 
-void push_config_from_ui() {
-    if (!g_engine) return;
-    FlowConfigC cfg = flow_engine_get_config(g_engine);
-    LRESULT idx = SendMessageW(g_hSchema, CB_GETCURSEL, 0, 0);
-    if (idx >= 0) cfg.schema = static_cast<uint32_t>(idx);
-    cfg.auto_space = (SendMessageW(g_hAutoSpace, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    cfg.english_mixed = (SendMessageW(g_hEnMixed, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    cfg.comma_period_paging = (SendMessageW(g_hCommaPaging, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    cfg.chinese_punctuation = (SendMessageW(g_hCnPunct, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    cfg.traditional_chinese = (SendMessageW(g_hTraditional, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    flow_engine_set_config(g_engine, cfg);
-    flow_engine_flush(g_engine);
-    refresh_playground();
-}
+// ---------- Minimal COM Handlers for Edge WebView2 (zero WRL dependency) ----------
+class WebMessageHandler final : public ICoreWebView2WebMessageReceivedEventHandler {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2WebMessageReceivedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2WebMessageReceivedEventHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(--ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
+        LPWSTR raw = nullptr;
+        if (args && SUCCEEDED(args->get_WebMessageAsJson(&raw)) && raw) {
+            std::string utf8 = wide_to_utf8(raw);
+            CoTaskMemFree(raw);
+            handle_web_message(utf8);
+        }
+        return S_OK;
+    }
+private:
+    std::atomic<long> ref_{1};
+};
+
+class CtrlCompletedHandler final : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(--ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller* controller) override {
+        if (FAILED(hr) || !controller) {
+            MessageBoxW(g_hwnd, L"无法初始化 Edge WebView2 控制器，请确认系统已安装 Microsoft Edge WebView2 Runtime。", L"FlowIME", MB_ICONERROR);
+            return S_OK;
+        }
+        g_webviewController = controller;
+        g_webviewController->AddRef();
+        g_webviewController->get_CoreWebView2(&g_webview);
+
+        RECT bounds{};
+        GetClientRect(g_hwnd, &bounds);
+        g_webviewController->put_Bounds(bounds);
+
+        if (g_webview) {
+            ICoreWebView2Settings* settings = nullptr;
+            if (SUCCEEDED(g_webview->get_Settings(&settings)) && settings) {
+                settings->put_AreDefaultContextMenusEnabled(FALSE);
+                settings->put_AreDevToolsEnabled(FALSE);
+                settings->put_IsStatusBarEnabled(FALSE);
+                settings->put_IsZoomControlEnabled(FALSE);
+                settings->Release();
+            }
+            EventRegistrationToken tok{};
+            auto* msgHandler = new WebMessageHandler();
+            g_webview->add_WebMessageReceived(msgHandler, &tok);
+            msgHandler->Release();
+
+            std::wstring html = utf8_to_wide(flowwin::get_embedded_settings_html());
+            g_webview->NavigateToString(html.c_str());
+        }
+        return S_OK;
+    }
+private:
+    std::atomic<long> ref_{1};
+};
+
+class EnvCompletedHandler final : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(--ref_);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Environment* env) override {
+        if (FAILED(hr) || !env) {
+            MessageBoxW(
+                g_hwnd,
+                L"未检测到 Microsoft Edge WebView2 Runtime。\n\n请先安装 WebView2 Runtime（Windows 11 默认自带），然后再打开 FlowIME 设置。",
+                L"FlowIME · 缺少 WebView2 Runtime",
+                MB_ICONWARNING
+            );
+            return S_OK;
+        }
+        auto* ctrlHandler = new CtrlCompletedHandler();
+        env->CreateCoreWebView2Controller(g_hwnd, ctrlHandler);
+        ctrlHandler->Release();
+        return S_OK;
+    }
+private:
+    std::atomic<long> ref_{1};
+};
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-        case WM_CREATE: {
-            HFONT uiFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-            auto make_ctrl = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int x, int y, int w, int h, int id) {
-                HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style, x, y, w, h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
-                SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
-                return c;
-            };
-
-            make_ctrl(L"STATIC", L"FlowIME v0.9.0 · Windows 偏好设置与实时演练场", 0, 20, 16, 640, 24, 0);
-            make_ctrl(L"STATIC", L"拼音方案：", 0, 20, 56, 80, 24, 0);
-            g_hSchema = make_ctrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 52, 180, 140, ID_SCHEMA_COMBO);
-            SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"全拼"));
-            SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"小鹤双拼"));
-            SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自然码双拼"));
-            SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"微软双拼"));
-            SendMessageW(g_hSchema, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"搜狗双拼"));
-
-            g_hAutoSpace   = make_ctrl(L"BUTTON", L"中英自动空格", BS_AUTOCHECKBOX, 300, 54, 140, 24, ID_AUTOSPACE);
-            g_hEnMixed     = make_ctrl(L"BUTTON", L"中英混输", BS_AUTOCHECKBOX, 450, 54, 110, 24, ID_EN_MIXED);
-            g_hCommaPaging = make_ctrl(L"BUTTON", L"逗号句号翻页 (, / .)", BS_AUTOCHECKBOX, 20, 88, 175, 24, ID_COMMA_PAGING);
-            g_hCnPunct     = make_ctrl(L"BUTTON", L"中文标点 (Ctrl+.)", BS_AUTOCHECKBOX, 210, 88, 165, 24, ID_CN_PUNCT);
-            g_hTraditional = make_ctrl(L"BUTTON", L"繁体中文输出", BS_AUTOCHECKBOX, 390, 88, 140, 24, ID_TRADITIONAL);
-
-            make_ctrl(L"STATIC", L"实时演练输入：", 0, 20, 126, 110, 24, 0);
-            g_hPinyin = make_ctrl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 130, 122, 420, 28, ID_PINYIN_INPUT);
-            make_ctrl(L"BUTTON", L"上屏首选", BS_PUSHBUTTON, 560, 122, 100, 28, ID_COMMIT_BTN);
-
-            g_hCand = make_ctrl(L"STATIC", L"候选预览：在此输入拼音体验 187 万词库 + 3-gram 解码", 0, 20, 162, 640, 28, ID_CAND_DISPLAY);
-            g_hOut  = make_ctrl(L"EDIT", L"", WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, 20, 198, 640, 110, ID_OUTPUT_BOX);
-
-            make_ctrl(L"BUTTON", L"导入词库 (.scel / .yaml / .txt)...", BS_PUSHBUTTON, 20, 322, 230, 32, ID_IMPORT_BTN);
-            make_ctrl(L"BUTTON", L"清理低频词", BS_PUSHBUTTON, 264, 322, 120, 32, ID_PRUNE_BTN);
-            make_ctrl(L"BUTTON", L"CRDT 多端目录同步", BS_PUSHBUTTON, 398, 322, 180, 32, ID_SYNC_BTN);
-
-            g_hStatus = make_ctrl(L"STATIC", L"就绪：C++20 FDICT003 跨平台引擎已加载", 0, 20, 368, 640, 24, ID_STATUS_BAR);
-
-            FlowConfigC cfg = flow_engine_get_config(g_engine);
-            SendMessageW(g_hSchema, CB_SETCURSEL, cfg.schema, 0);
-            SendMessageW(g_hAutoSpace, BM_SETCHECK, cfg.auto_space ? BST_CHECKED : BST_UNCHECKED, 0);
-            SendMessageW(g_hEnMixed, BM_SETCHECK, cfg.english_mixed ? BST_CHECKED : BST_UNCHECKED, 0);
-            SendMessageW(g_hCommaPaging, BM_SETCHECK, cfg.comma_period_paging ? BST_CHECKED : BST_UNCHECKED, 0);
-            SendMessageW(g_hCnPunct, BM_SETCHECK, cfg.chinese_punctuation ? BST_CHECKED : BST_UNCHECKED, 0);
-            SendMessageW(g_hTraditional, BM_SETCHECK, cfg.traditional_chinese ? BST_CHECKED : BST_UNCHECKED, 0);
-            return 0;
-        }
-        case WM_COMMAND: {
-            int id = LOWORD(wp);
-            int code = HIWORD(wp);
-            if (id == ID_PINYIN_INPUT && code == EN_CHANGE) {
-                refresh_playground();
-            } else if (id == ID_SCHEMA_COMBO && code == CBN_SELCHANGE) {
-                push_config_from_ui();
-            } else if (id == ID_AUTOSPACE || id == ID_EN_MIXED ||
-                       id == ID_COMMA_PAGING || id == ID_CN_PUNCT || id == ID_TRADITIONAL) {
-                push_config_from_ui();
-            } else if (id == ID_PRUNE_BTN) {
-                uint64_t n = flow_engine_prune_stale_user_words(g_engine, 30);
-                std::wstring msg = n > 0 ? (L"已清理 " + std::to_wstring(n) + L" 条 30 天未用低频词") : L"暂无需要清理的低频词";
-                SetWindowTextW(g_hStatus, msg.c_str());
-            } else if (id == ID_COMMIT_BTN) {
-                FlowResponseC* r = flow_engine_select_candidate(g_engine, 0);
-                if (r && r->commit_text) {
-                    wchar_t cur[4096] = {};
-                    GetWindowTextW(g_hOut, cur, 4095);
-                    std::wstring next = std::wstring(cur) + utf8_to_wide(r->commit_text);
-                    SetWindowTextW(g_hOut, next.c_str());
-                    SetWindowTextW(g_hPinyin, L"");
-                }
-                flow_response_free(r);
-            } else if (id == ID_IMPORT_BTN) {
-                wchar_t fileBuf[MAX_PATH] = {};
-                OPENFILENAMEW ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = hwnd;
-                ofn.lpstrFilter = L"Lexicon Files (*.scel;*.yaml;*.txt;*.tsv)\0*.scel;*.yaml;*.txt;*.tsv\0All Files (*.*)\0*.*\0";
-                ofn.lpstrFile = fileBuf;
-                ofn.nMaxFile = MAX_PATH;
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                if (GetOpenFileNameW(&ofn)) {
-                    std::string p = wide_to_utf8(fileBuf);
-                    FlowImportResultC* rep = flow_engine_import_lexicon(g_engine, p.c_str(), "导入词库包", true);
-                    if (rep) {
-                        std::wstring msg = rep->success
-                            ? (L"导入成功：" + std::to_wstring(rep->imported_count) + L" 条词条（自动注音 " + std::to_wstring(rep->auto_annotated_count) + L" 条）")
-                            : (L"导入失败：" + utf8_to_wide(rep->error_message));
-                        SetWindowTextW(g_hStatus, msg.c_str());
-                        flow_import_result_free(rep);
-                    }
-                }
-            } else if (id == ID_SYNC_BTN) {
-                std::string syncDir = get_user_dir() + "\\sync";
-                char* js = flow_engine_sync_directory_json(g_engine, syncDir.c_str());
-                if (js) {
-                    SetWindowTextW(g_hStatus, (L"同步完成：" + utf8_to_wide(syncDir.c_str())).c_str());
-                    flow_string_free(js);
-                }
+        case WM_SIZE:
+            if (g_webviewController) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                g_webviewController->put_Bounds(rc);
             }
+            return 0;
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+            mmi->ptMinTrackSize.x = 860;
+            mmi->ptMinTrackSize.y = 580;
             return 0;
         }
         case WM_DESTROY:
+            if (g_webview) { g_webview->Release(); g_webview = nullptr; }
+            if (g_webviewController) { g_webviewController->Close(); g_webviewController->Release(); g_webviewController = nullptr; }
             PostQuitMessage(0);
             return 0;
     }
@@ -237,29 +991,46 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    std::string dataDir = get_exe_dir() + "\\data";
-    std::string userDir = get_user_dir();
-    g_engine = flow_engine_create(dataDir.c_str(), userDir.c_str());
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+    g_installDir = flowwin::get_module_dir(nullptr);
+    g_dataDir = g_installDir + "\\data";
+    reinit_engine_for_current_dir();
+
+    const bool dark = flowwin::is_windows_dark_theme();
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.hbrBackground = CreateSolidBrush(dark ? RGB(24, 25, 28) : RGB(245, 246, 248));
     wc.lpszClassName = L"FlowIMESettingsMainWnd";
     RegisterClassExW(&wc);
 
-    HWND hwnd = CreateWindowExW(
-        0, L"FlowIMESettingsMainWnd", L"FlowIME",
-        WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 700, 440,
+    g_hwnd = CreateWindowExW(
+        0,
+        L"FlowIMESettingsMainWnd",
+        L"FlowIME · 流光拼音设置",
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1060, 740,
         nullptr, nullptr, hInst, nullptr
     );
+
+    BOOL useDark = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(g_hwnd, 20, &useDark, sizeof(useDark));
     DWORD corner = 2;
-    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
-    ShowWindow(hwnd, nCmdShow);
-    UpdateWindow(hwnd);
+    DwmSetWindowAttribute(g_hwnd, 33, &corner, sizeof(corner));
+
+    ShowWindow(g_hwnd, nCmdShow);
+    UpdateWindow(g_hwnd);
+
+    std::wstring wvCacheDir = utf8_to_wide(g_userDir + "\\webview2_cache");
+    auto* envHandler = new EnvCompletedHandler();
+    HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, wvCacheDir.c_str(), nullptr, envHandler);
+    envHandler->Release();
+    if (FAILED(hr)) {
+        MessageBoxW(g_hwnd, L"初始化 WebView2 环境失败，请确认系统已安装 Microsoft Edge WebView2 Runtime。", L"FlowIME", MB_ICONERROR);
+    }
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0)) {
@@ -267,6 +1038,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         DispatchMessageW(&msg);
     }
 
-    if (g_engine) flow_engine_destroy(g_engine);
+    if (g_engine) {
+        flow_engine_flush(g_engine);
+        flow_engine_destroy(g_engine);
+        g_engine = nullptr;
+    }
+    CoUninitialize();
     return 0;
 }

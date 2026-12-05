@@ -1,5 +1,6 @@
 // FlowIME Windows Text Services Framework (TSF) COM Input Method DLL
-// Bridges Windows TSF key events & composition directly to the cross-platform C++20 FlowIME Core (flowime.dll).
+// Bridges Windows TSF key events & composition directly to the cross-platform C++20 FlowIME Core (flowime.dll),
+// with full 6-style GDI+ candidate rendering, custom data directory support, and automatic config/theme hot-reload.
 
 #define NOMINMAX
 #include <windows.h>
@@ -10,9 +11,11 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <string>
 #include <vector>
 #include "flowime_c.h"
+#include "../common/WinShared.hpp"
 
 // {B8E5F412-9C7A-4D81-A342-61E9F4D8C101}
 static const CLSID CLSID_FlowIMETextService = {
@@ -29,63 +32,11 @@ static std::atomic<long> g_dllRefCount{0};
 
 namespace {
 
-std::wstring utf8_to_wide(const char* s) {
-    if (!s || !*s) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
-    if (n <= 1) return L"";
-    std::wstring out(static_cast<size_t>(n - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), n);
-    return out;
-}
+using flowwin::Rgb8;
+using flowwin::WinAppearance;
+using flowwin::utf8_to_wide;
 
-std::string wide_to_utf8(const std::wstring& w) {
-    if (w.empty()) return "";
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 1) return "";
-    std::string out(static_cast<size_t>(n - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out.data(), n, nullptr, nullptr);
-    return out;
-}
-
-std::string get_module_dir() {
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(g_hInst, path, MAX_PATH);
-    std::wstring ws(path);
-    auto slash = ws.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) ws.resize(slash);
-    return wide_to_utf8(ws);
-}
-
-std::string get_user_data_dir() {
-    PWSTR appData = nullptr;
-    std::string dir;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData))) {
-        dir = wide_to_utf8(appData) + "\\FlowIME";
-        CoTaskMemFree(appData);
-    } else {
-        dir = get_module_dir() + "\\user_data";
-    }
-    CreateDirectoryA(dir.c_str(), nullptr);
-    return dir;
-}
-
-bool is_windows_dark_theme() {
-    DWORD val = 1;
-    DWORD sz = sizeof(val);
-    if (RegGetValueW(
-            HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-            L"AppsUseLightTheme",
-            RRF_RT_REG_DWORD,
-            nullptr,
-            &val,
-            &sz) == ERROR_SUCCESS) {
-        return val == 0;
-    }
-    return false;
-}
-
-// Modern Windows 11 Acrylic + DWM Rounded Corners + GDI+ Anti-Aliased Candidate Window
+// Modern Windows 11 Acrylic + DWM Rounded Corners + GDI+ Anti-Aliased Candidate Window (6 visual styles + H/V layout)
 class WinCandidateWindow {
 public:
     WinCandidateWindow() {
@@ -100,6 +51,10 @@ public:
         }
     }
 
+    void set_appearance(const WinAppearance& a) {
+        appearance_ = a;
+    }
+
     void ensure_created() {
         if (hwnd_) return;
         WNDCLASSEXW wc{};
@@ -111,7 +66,7 @@ public:
         RegisterClassExW(&wc);
 
         hwnd_ = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             L"FlowIMECandidateWindow",
             L"",
             WS_POPUP,
@@ -123,15 +78,14 @@ public:
 
     void apply_win11_material() {
         if (!hwnd_) return;
-        BOOL dark = is_windows_dark_theme() ? TRUE : FALSE;
-        // DWMWA_USE_IMMERSIVE_DARK_MODE (20)
+        BOOL dark = flowwin::resolve_is_dark(appearance_) ? TRUE : FALSE;
         DwmSetWindowAttribute(hwnd_, 20, &dark, sizeof(dark));
-        // DWMWA_WINDOW_CORNER_PREFERENCE (33) = DWMWCP_ROUND (2)
-        DWORD corner = 2;
+        DWORD corner = (appearance_.visual_style == 4) ? 3u : 2u; // 3=RoundSmall, 2=Round
         DwmSetWindowAttribute(hwnd_, 33, &corner, sizeof(corner));
-        // DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_TRANSIENTWINDOW / Acrylic (3)
-        DWORD backdrop = 3;
+        DWORD backdrop = (appearance_.visual_style == 0) ? 3u : 1u; // Acrylic for Native, None for opaque paper/editorial
         DwmSetWindowAttribute(hwnd_, 38, &backdrop, sizeof(backdrop));
+        BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(appearance_.panel_opacity * 255.0), 185L, 255L));
+        SetLayeredWindowAttributes(hwnd_, 0, alpha, LWA_ALPHA);
     }
 
     void show(const FlowResponseC* resp, int x, int y) {
@@ -149,34 +103,67 @@ public:
         has_prev_ = resp->has_prev_page;
         has_next_ = resp->has_next_page;
 
-        // Dynamically measure exact width from candidates & preedit
+        const bool show_pre = appearance_.show_preedit_in_panel && !preedit_.empty();
+        const bool is_inline_pill = (appearance_.visual_style == 1 && appearance_.layout == 0);
+        const bool is_vertical = (appearance_.layout == 1);
+        const int font_px = std::clamp(static_cast<int>(std::lround(appearance_.font_size * 1.15)), 14, 28);
+        const int pre_px = std::max(12, font_px - 3);
+        const wchar_t* face = (appearance_.visual_style == 3 || appearance_.visual_style == 5)
+                                  ? L"NSimSun"
+                                  : L"Microsoft YaHei UI";
+
         HDC hdc = GetDC(hwnd_);
-        HFONT font = CreateFontW(-17, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+        HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+        HFONT preFont = CreateFontW(-pre_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
         HGDIOBJ old = SelectObject(hdc, font);
 
-        int row_w = 14;
-        for (size_t i = 0; i < items_.size(); ++i) {
-            std::wstring label = std::to_wstring(i + 1) + L" " + items_[i];
-            SIZE sz{};
-            GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()), &sz);
-            row_w += std::min<int>(sz.cx, 240) + 24;
-        }
-        if (has_prev_ || has_next_) row_w += 42;
-
         SIZE pre_sz{};
-        if (!preedit_.empty()) {
+        if (show_pre) {
+            SelectObject(hdc, preFont);
             GetTextExtentPoint32W(hdc, preedit_.c_str(), static_cast<int>(preedit_.size()), &pre_sz);
+            SelectObject(hdc, font);
         }
-        int width = std::max<int>({row_w + 10, pre_sz.cx + 36, 180});
-        width = std::min<int>(width, 760);
-        int height = preedit_.empty() ? 46 : 78;
+
+        int width = 180;
+        int height = 46;
+        const int pad_x = (appearance_.visual_style == 4) ? 8 : 12;
+        const int item_h = font_px + (appearance_.visual_style == 4 ? 10 : 14);
+
+        if (is_vertical) {
+            int max_w = std::max<int>(pre_sz.cx + 32, 160);
+            for (size_t i = 0; i < items_.size(); ++i) {
+                std::wstring num = flowwin::format_cand_index(appearance_.number_style, i);
+                std::wstring label = num.empty() ? items_[i] : (num + L"  " + items_[i]);
+                SIZE sz{};
+                GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()), &sz);
+                max_w = std::max<int>(max_w, std::min<int>(sz.cx, 320) + 44);
+            }
+            width = std::clamp(max_w, 170, 420);
+            height = (show_pre ? (pre_px + 20) : 10) + static_cast<int>(items_.size()) * (item_h + 4) + ((has_prev_ || has_next_) ? 22 : 8);
+        } else {
+            int row_w = pad_x * 2;
+            if (is_inline_pill && show_pre) {
+                row_w += pre_sz.cx + 26;
+            }
+            for (size_t i = 0; i < items_.size(); ++i) {
+                std::wstring num = flowwin::format_cand_index(appearance_.number_style, i);
+                std::wstring label = num.empty() ? items_[i] : (num + L" " + items_[i]);
+                SIZE sz{};
+                GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()), &sz);
+                row_w += std::min<int>(sz.cx, 240) + (appearance_.visual_style == 4 ? 18 : 26);
+            }
+            if (has_prev_ || has_next_) row_w += 40;
+            width = std::clamp(std::max<int>({row_w + 8, show_pre && !is_inline_pill ? pre_sz.cx + 40 : 0, 180}), 180, 860);
+            height = (show_pre && !is_inline_pill) ? (pre_px + 22 + item_h + 14) : (item_h + 16);
+        }
 
         SelectObject(hdc, old);
         DeleteObject(font);
+        DeleteObject(preFont);
         ReleaseDC(hwnd_, hdc);
 
-        // Keep panel inside monitor work area
         MONITORINFO mi{sizeof(mi)};
         POINT anchor{x, y};
         HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
@@ -203,6 +190,7 @@ public:
 private:
     ULONG_PTR gdip_token_ = 0;
     HWND hwnd_ = nullptr;
+    WinAppearance appearance_{};
     std::wstring preedit_;
     std::wstring aux_hint_;
     std::vector<std::wstring> items_;
@@ -211,7 +199,12 @@ private:
     bool has_next_ = false;
 
     static void add_rounded_rect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
-        float d = r * 2.0f;
+        float rr = std::min(r, std::min(w, h) * 0.5f);
+        if (rr < 1.0f) {
+            path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+            return;
+        }
+        float d = rr * 2.0f;
         path.AddArc(x, y, d, d, 180, 90);
         path.AddArc(x + w - d, y, d, d, 270, 90);
         path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
@@ -235,92 +228,184 @@ private:
             int w = rc.right - rc.left;
             int h = rc.bottom - rc.top;
 
-            // Double-buffered crisp rendering
             HDC memDC = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
             HGDIOBJ oldBmp = SelectObject(memDC, bmp);
 
-            bool dark = is_windows_dark_theme();
-            HBRUSH bg = CreateSolidBrush(dark ? RGB(30, 32, 36) : RGB(251, 252, 254));
+            const auto& app = self->appearance_;
+            const bool dark = flowwin::resolve_is_dark(app);
+            const Rgb8 acc = flowwin::resolve_accent_rgb(app);
+            const bool is_inline_pill = (app.visual_style == 1 && app.layout == 0);
+            const bool is_keycap = (app.visual_style == 2);
+            const bool is_paper = (app.visual_style == 3);
+            const bool is_geek = (app.visual_style == 4);
+            const bool is_claude = (app.visual_style == 5);
+            const bool is_vertical = (app.layout == 1);
+            const bool show_pre = app.show_preedit_in_panel && !self->preedit_.empty();
+
+            COLORREF bgCol = dark ? RGB(30, 32, 36) : RGB(251, 252, 254);
+            COLORREF borderCol = dark ? RGB(66, 70, 78) : RGB(224, 228, 234);
+            COLORREF textCol = dark ? RGB(240, 242, 246) : RGB(28, 30, 34);
+            COLORREF subTextCol = dark ? RGB(175, 180, 190) : RGB(96, 102, 112);
+
+            if (is_paper) {
+                bgCol = dark ? RGB(43, 38, 33) : RGB(248, 243, 232);
+                borderCol = dark ? RGB(92, 77, 59) : RGB(214, 199, 173);
+                textCol = dark ? RGB(241, 233, 218) : RGB(45, 36, 28);
+                subTextCol = dark ? RGB(180, 165, 144) : RGB(122, 106, 86);
+            } else if (is_claude) {
+                bgCol = dark ? RGB(30, 29, 27) : RGB(250, 249, 245);
+                borderCol = dark ? RGB(54, 51, 47) : RGB(230, 223, 216);
+                textCol = dark ? RGB(240, 238, 232) : RGB(20, 20, 19);
+                subTextCol = dark ? RGB(166, 160, 150) : RGB(118, 112, 104);
+            } else if (is_keycap) {
+                bgCol = dark ? RGB(28, 29, 33) : RGB(236, 238, 242);
+                borderCol = dark ? RGB(62, 65, 74) : RGB(208, 212, 220);
+            }
+
+            HBRUSH bg = CreateSolidBrush(bgCol);
             FillRect(memDC, &rc, bg);
             DeleteObject(bg);
 
             Gdiplus::Graphics g(memDC);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-            // Subtle 1px outer frame hairline
-            Gdiplus::Pen borderPen(dark ? Gdiplus::Color(42, 255, 255, 255) : Gdiplus::Color(24, 0, 0, 0), 1.0f);
+            Gdiplus::Pen borderPen(Gdiplus::Color(255, GetRValue(borderCol), GetGValue(borderCol), GetBValue(borderCol)), 1.0f);
             g.DrawRectangle(&borderPen, 0.5f, 0.5f, static_cast<float>(w - 1), static_cast<float>(h - 1));
 
             SetBkMode(memDC, TRANSPARENT);
-            HFONT preFont = CreateFontW(-14, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            const int font_px = std::clamp(static_cast<int>(std::lround(app.font_size * 1.15)), 14, 28);
+            const int pre_px = std::max(12, font_px - 3);
+            const int num_px = std::max(11, font_px - 4);
+            const wchar_t* face = (is_paper || is_claude) ? L"NSimSun" : L"Microsoft YaHei UI";
+
+            HFONT preFont = CreateFontW(-pre_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-            HFONT candFont = CreateFontW(-17, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-            HFONT activeFont = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-            HFONT numFont = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            HFONT candFont = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+            HFONT activeFont = CreateFontW(-font_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+            HFONT numFont = CreateFontW(-num_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Consolas");
 
-            int rowY = 10;
-            if (!self->preedit_.empty()) {
+            const int pad_x = is_geek ? 8 : 12;
+            const int item_h = font_px + (is_geek ? 10 : 14);
+            const float item_r = is_geek ? 4.0f : (is_inline_pill ? item_h * 0.5f : std::min<float>(static_cast<float>(app.corner_radius * 0.65), 10.0f));
+
+            int rowY = 8;
+            if (show_pre && !is_inline_pill) {
                 HGDIOBJ oldF = SelectObject(memDC, preFont);
-                SetTextColor(memDC, dark ? RGB(205, 210, 218) : RGB(75, 82, 92));
-                TextOutW(memDC, 14, 8, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()));
+                SetTextColor(memDC, subTextCol);
+                TextOutW(memDC, pad_x + 2, 7, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()));
                 SelectObject(memDC, oldF);
 
-                Gdiplus::Pen sepPen(dark ? Gdiplus::Color(26, 255, 255, 255) : Gdiplus::Color(18, 0, 0, 0), 1.0f);
-                g.DrawLine(&sepPen, 12.0f, 32.5f, static_cast<float>(w - 12), 32.5f);
-                rowY = 42;
+                Gdiplus::Pen sepPen(dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(20, 0, 0, 0), 1.0f);
+                g.DrawLine(&sepPen, static_cast<float>(pad_x), static_cast<float>(pre_px + 14),
+                           static_cast<float>(w - pad_x), static_cast<float>(pre_px + 14));
+                rowY = pre_px + 20;
             }
 
-            int curX = 12;
-            for (size_t i = 0; i < self->items_.size(); ++i) {
+            auto draw_item = [&](size_t i, int x0, int y0, int itemW, int itemH) {
                 bool sel = (i == self->highlighted_);
-                std::wstring numStr = std::to_wstring(i + 1);
+                std::wstring numStr = flowwin::format_cand_index(app.number_style, i);
                 const std::wstring& word = self->items_[i];
 
-                SelectObject(memDC, numFont);
-                SIZE nsz{};
-                GetTextExtentPoint32W(memDC, numStr.c_str(), static_cast<int>(numStr.size()), &nsz);
+                if (is_keycap) {
+                    Gdiplus::GraphicsPath shadow;
+                    add_rounded_rect(shadow, static_cast<float>(x0), static_cast<float>(y0 + 2),
+                                     static_cast<float>(itemW), static_cast<float>(itemH), 6.0f);
+                    Gdiplus::SolidBrush shBrush(dark ? Gdiplus::Color(120, 0, 0, 0) : Gdiplus::Color(55, 0, 0, 0));
+                    g.FillPath(&shBrush, &shadow);
 
-                SelectObject(memDC, sel ? activeFont : candFont);
-                SIZE wsz{};
-                GetTextExtentPoint32W(memDC, word.c_str(), static_cast<int>(word.size()), &wsz);
-                int clampedW = std::min<int>(wsz.cx, 240);
-                int itemW = 10 + nsz.cx + 6 + clampedW + 10;
-                int itemH = 28;
-
-                if (sel) {
+                    Gdiplus::GraphicsPath cap;
+                    add_rounded_rect(cap, static_cast<float>(x0), static_cast<float>(y0),
+                                     static_cast<float>(itemW), static_cast<float>(itemH - 1), 6.0f);
+                    Gdiplus::SolidBrush capBrush(sel ? Gdiplus::Color(255, acc.r, acc.g, acc.b)
+                                                     : (dark ? Gdiplus::Color(255, 48, 50, 56) : Gdiplus::Color(255, 255, 255, 255)));
+                    g.FillPath(&capBrush, &cap);
+                } else if (sel) {
                     Gdiplus::GraphicsPath pill;
-                    add_rounded_rect(pill, static_cast<float>(curX), static_cast<float>(rowY - 3),
-                                     static_cast<float>(itemW), static_cast<float>(itemH), 7.0f);
-                    Gdiplus::SolidBrush accBrush(Gdiplus::Color(255, 7, 193, 96));
+                    add_rounded_rect(pill, static_cast<float>(x0), static_cast<float>(y0),
+                                     static_cast<float>(itemW), static_cast<float>(itemH), item_r);
+                    Gdiplus::SolidBrush accBrush(Gdiplus::Color(255, acc.r, acc.g, acc.b));
                     g.FillPath(&accBrush, &pill);
                 }
 
-                SelectObject(memDC, numFont);
-                SetTextColor(memDC, sel ? RGB(230, 255, 240) : (dark ? RGB(130, 136, 146) : RGB(145, 150, 158)));
-                TextOutW(memDC, curX + 9, rowY + 3, numStr.c_str(), static_cast<int>(numStr.size()));
+                int tx = x0 + 9;
+                if (!numStr.empty()) {
+                    SelectObject(memDC, numFont);
+                    SIZE nsz{};
+                    GetTextExtentPoint32W(memDC, numStr.c_str(), static_cast<int>(numStr.size()), &nsz);
+                    SetTextColor(memDC, sel ? RGB(240, 248, 255) : subTextCol);
+                    TextOutW(memDC, tx, y0 + (itemH - num_px) / 2, numStr.c_str(), static_cast<int>(numStr.size()));
+                    tx += nsz.cx + 6;
+                }
 
                 SelectObject(memDC, sel ? activeFont : candFont);
-                SetTextColor(memDC, sel ? RGB(255, 255, 255) : (dark ? RGB(240, 242, 246) : RGB(28, 30, 34)));
-                RECT textRc{curX + 9 + nsz.cx + 6, rowY, curX + 9 + nsz.cx + 6 + clampedW + 2, rowY + 24};
+                SetTextColor(memDC, sel ? RGB(255, 255, 255) : textCol);
+                RECT textRc{tx, y0 + (itemH - font_px) / 2 - 1, x0 + itemW - 8, y0 + itemH};
                 DrawTextW(memDC, word.c_str(), static_cast<int>(word.size()), &textRc,
                           DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            };
 
-                curX += itemW + 4;
-            }
+            if (is_vertical) {
+                int cy = rowY;
+                for (size_t i = 0; i < self->items_.size(); ++i) {
+                    draw_item(i, pad_x, cy, w - pad_x * 2, item_h);
+                    cy += item_h + 4;
+                }
+                if (self->has_prev_ || self->has_next_) {
+                    SelectObject(memDC, preFont);
+                    SetTextColor(memDC, subTextCol);
+                    std::wstring pg = std::wstring(self->has_prev_ ? L"‹ 上页  " : L"") +
+                                      std::wstring(self->has_next_ ? L"下页 ›" : L"");
+                    TextOutW(memDC, pad_x + 4, cy, pg.c_str(), static_cast<int>(pg.size()));
+                }
+            } else {
+                int curX = pad_x;
+                if (is_inline_pill && show_pre) {
+                    SelectObject(memDC, preFont);
+                    SIZE psz{};
+                    GetTextExtentPoint32W(memDC, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()), &psz);
+                    int badgeW = psz.cx + 16;
+                    Gdiplus::GraphicsPath bp;
+                    add_rounded_rect(bp, static_cast<float>(curX), static_cast<float>(rowY + 2),
+                                     static_cast<float>(badgeW), static_cast<float>(item_h - 4), (item_h - 4) * 0.5f);
+                    Gdiplus::SolidBrush bb(Gdiplus::Color(38, acc.r, acc.g, acc.b));
+                    g.FillPath(&bb, &bp);
+                    SetTextColor(memDC, RGB(acc.r, acc.g, acc.b));
+                    TextOutW(memDC, curX + 8, rowY + (item_h - pre_px) / 2, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()));
+                    curX += badgeW + 8;
+                }
 
-            if (self->has_prev_ || self->has_next_) {
-                Gdiplus::Pen divPen(dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(20, 0, 0, 0), 1.0f);
-                g.DrawLine(&divPen, static_cast<float>(curX + 2), static_cast<float>(rowY + 2),
-                           static_cast<float>(curX + 2), static_cast<float>(rowY + 19));
-                SelectObject(memDC, candFont);
-                SetTextColor(memDC, self->has_prev_ ? (dark ? RGB(210, 214, 220) : RGB(70, 74, 82)) : RGB(170, 175, 182));
-                TextOutW(memDC, curX + 10, rowY, L"‹", 1);
-                SetTextColor(memDC, self->has_next_ ? (dark ? RGB(210, 214, 220) : RGB(70, 74, 82)) : RGB(170, 175, 182));
-                TextOutW(memDC, curX + 24, rowY, L"›", 1);
+                for (size_t i = 0; i < self->items_.size(); ++i) {
+                    bool sel = (i == self->highlighted_);
+                    std::wstring numStr = flowwin::format_cand_index(app.number_style, i);
+                    const std::wstring& word = self->items_[i];
+                    SIZE nsz{};
+                    if (!numStr.empty()) {
+                        SelectObject(memDC, numFont);
+                        GetTextExtentPoint32W(memDC, numStr.c_str(), static_cast<int>(numStr.size()), &nsz);
+                    }
+                    SelectObject(memDC, sel ? activeFont : candFont);
+                    SIZE wsz{};
+                    GetTextExtentPoint32W(memDC, word.c_str(), static_cast<int>(word.size()), &wsz);
+                    int clampedW = std::min<int>(wsz.cx, 240);
+                    int itemW = 10 + (numStr.empty() ? 0 : (nsz.cx + 6)) + clampedW + 10;
+                    draw_item(i, curX, rowY, itemW, item_h);
+                    curX += itemW + (is_geek ? 3 : 5);
+                }
+
+                if (self->has_prev_ || self->has_next_) {
+                    Gdiplus::Pen divPen(dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(20, 0, 0, 0), 1.0f);
+                    g.DrawLine(&divPen, static_cast<float>(curX + 2), static_cast<float>(rowY + 4),
+                               static_cast<float>(curX + 2), static_cast<float>(rowY + item_h - 4));
+                    SelectObject(memDC, candFont);
+                    SetTextColor(memDC, self->has_prev_ ? textCol : subTextCol);
+                    TextOutW(memDC, curX + 10, rowY + (item_h - font_px) / 2 - 1, L"‹", 1);
+                    SetTextColor(memDC, self->has_next_ ? textCol : subTextCol);
+                    TextOutW(memDC, curX + 24, rowY + (item_h - font_px) / 2 - 1, L"›", 1);
+                }
             }
 
             BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
@@ -418,9 +503,7 @@ public:
         if (thread_mgr_) thread_mgr_->AddRef();
         client_id_ = tid;
 
-        std::string data_dir = get_module_dir() + "\\data";
-        std::string user_dir = get_user_data_dir();
-        engine_ = flow_engine_create(data_dir.c_str(), user_dir.c_str());
+        init_engine();
 
         ITfKeystrokeMgr* km = nullptr;
         if (thread_mgr_ && SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&km))) && km) {
@@ -442,7 +525,10 @@ public:
         return S_OK;
     }
 
-    STDMETHODIMP OnSetFocus(BOOL) override { return S_OK; }
+    STDMETHODIMP OnSetFocus(BOOL fForeground) override {
+        if (fForeground) maybe_hot_reload();
+        return S_OK;
+    }
 
     STDMETHODIMP OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
         *pfEaten = should_handle_vk(wParam) ? TRUE : FALSE;
@@ -456,6 +542,7 @@ public:
 
     STDMETHODIMP OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
         *pfEaten = FALSE;
+        maybe_hot_reload();
         if (!engine_) return S_OK;
 
         // Caps Lock native uppercase passthrough
@@ -473,11 +560,18 @@ public:
         char ch_buf[2] = {0, 0};
         const char* txt = nullptr;
 
-        // Ctrl+. toggles CN/EN punctuation; Ctrl+Shift+F toggles Simplified/Traditional
         if ((mods & (1u << 1)) != 0 && wParam == VK_OEM_PERIOD) {
             kc = FLOW_KEY_TOGGLE_PUNCTUATION;
         } else if ((mods & (1u << 1)) != 0 && (mods & (1u << 0)) != 0 && wParam == 'F') {
             kc = FLOW_KEY_TOGGLE_TRADITIONAL;
+        } else if ((mods & (1u << 1)) != 0 && wParam == 'Z') {
+            kc = FLOW_KEY_UNDO_COMMIT;
+        } else if ((mods & (1u << 0)) != 0 && wParam == VK_LEFT) {
+            kc = FLOW_KEY_SEGMENT_LEFT;
+        } else if ((mods & (1u << 0)) != 0 && wParam == VK_RIGHT) {
+            kc = FLOW_KEY_SEGMENT_RIGHT;
+        } else if ((mods & (1u << 2)) != 0 && wParam == VK_DOWN) {
+            kc = FLOW_KEY_TOGGLE_EXPAND_GRID;
         } else if (kc == FLOW_KEY_CHAR) {
             BYTE ks[256] = {};
             GetKeyboardState(ks);
@@ -520,6 +614,47 @@ private:
     TfClientId client_id_ = TF_CLIENTID_NULL;
     FlowEngineHandle* engine_ = nullptr;
     WinCandidateWindow cand_win_;
+    std::string user_dir_;
+    uint64_t last_reload_check_ms_ = 0;
+    uint64_t last_config_mtime_ = 0;
+    uint64_t last_appearance_mtime_ = 0;
+    uint64_t last_db_mtime_ = 0;
+
+    void init_engine() {
+        if (engine_) { flow_engine_destroy(engine_); engine_ = nullptr; }
+        std::string data_dir = flowwin::get_module_dir(g_hInst) + "\\data";
+        user_dir_ = flowwin::get_user_data_dir(g_hInst);
+        engine_ = flow_engine_create(data_dir.c_str(), user_dir_.c_str());
+        cand_win_.set_appearance(flowwin::load_appearance(user_dir_));
+        last_config_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
+        last_appearance_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
+        last_db_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\user.db");
+        last_reload_check_ms_ = GetTickCount64();
+    }
+
+    void maybe_hot_reload() {
+        uint64_t now = GetTickCount64();
+        if (now - last_reload_check_ms_ < 600) return;
+        last_reload_check_ms_ = now;
+
+        std::string cur_dir = flowwin::get_user_data_dir(g_hInst);
+        if (cur_dir != user_dir_) {
+            init_engine();
+            return;
+        }
+        uint64_t cm = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
+        uint64_t am = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
+        uint64_t dm = flowwin::get_file_mtime_u64(user_dir_ + "\\user.db");
+        if (am != last_appearance_mtime_) {
+            last_appearance_mtime_ = am;
+            cand_win_.set_appearance(flowwin::load_appearance(user_dir_));
+        }
+        if (cm != last_config_mtime_ || dm != last_db_mtime_) {
+            last_config_mtime_ = cm;
+            last_db_mtime_ = dm;
+            if (engine_) flow_engine_reload_from_disk(engine_);
+        }
+    }
 
     static FlowKeyCode map_vk(WPARAM vk) {
         switch (vk) {
@@ -611,7 +746,7 @@ STDAPI DllRegisterServer(void) {
     std::wstring keyPath = std::wstring(L"CLSID\\") + clsidStr;
     HKEY hKey = nullptr;
     if (RegCreateKeyExW(HKEY_CLASSES_ROOT, keyPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-        const wchar_t* desc = L"FlowIME 清流输入法";
+        const wchar_t* desc = L"FlowIME 流光拼音";
         RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(desc), static_cast<DWORD>((wcslen(desc) + 1) * sizeof(wchar_t)));
         HKEY hInproc = nullptr;
         if (RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hInproc, nullptr) == ERROR_SUCCESS) {
@@ -626,7 +761,7 @@ STDAPI DllRegisterServer(void) {
     CoInitialize(nullptr);
     ITfInputProcessorProfileMgr* profMgr = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profMgr))) && profMgr) {
-        const wchar_t* name = L"清流输入法 FlowIME";
+        const wchar_t* name = L"FlowIME 流光拼音";
         profMgr->RegisterProfile(
             CLSID_FlowIMETextService,
             MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED),
