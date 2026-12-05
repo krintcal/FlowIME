@@ -899,6 +899,15 @@ public:
         g_webviewController->AddRef();
         g_webviewController->get_CoreWebView2(&g_webview);
 
+        // Match initial WebView2 background to Windows dark/light theme to prevent white flash
+        ICoreWebView2Controller2* ctrl2 = nullptr;
+        if (SUCCEEDED(g_webviewController->QueryInterface(__uuidof(ICoreWebView2Controller2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+            bool dark = flowwin::is_windows_dark_theme();
+            COREWEBVIEW2_COLOR bg = dark ? COREWEBVIEW2_COLOR{255, 22, 23, 26} : COREWEBVIEW2_COLOR{255, 244, 245, 247};
+            ctrl2->put_DefaultBackgroundColor(bg);
+            ctrl2->Release();
+        }
+
         RECT bounds{};
         GetClientRect(g_hwnd, &bounds);
         g_webviewController->put_Bounds(bounds);
@@ -997,24 +1006,30 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g_dataDir = g_installDir + "\\data";
     reinit_engine_for_current_dir();
 
+    HICON hIconBig = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR));
+    HICON hIconSm = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
     const bool dark = flowwin::is_windows_dark_theme();
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInst;
+    wc.hIcon = hIconBig ? hIconBig : LoadIconW(hInst, MAKEINTRESOURCEW(101));
+    wc.hIconSm = hIconSm ? hIconSm : wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(dark ? RGB(24, 25, 28) : RGB(245, 246, 248));
+    wc.hbrBackground = CreateSolidBrush(dark ? RGB(22, 23, 26) : RGB(244, 245, 247));
     wc.lpszClassName = L"FlowIMESettingsMainWnd";
     RegisterClassExW(&wc);
 
     g_hwnd = CreateWindowExW(
         0,
         L"FlowIMESettingsMainWnd",
-        L"FlowIME · 流光拼音设置",
+        L"FlowIME",
         WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1060, 740,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1020, 720,
         nullptr, nullptr, hInst, nullptr
     );
+    if (wc.hIcon) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
+    if (wc.hIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
 
     BOOL useDark = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(g_hwnd, 20, &useDark, sizeof(useDark));

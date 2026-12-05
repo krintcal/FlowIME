@@ -36,7 +36,7 @@ using flowwin::Rgb8;
 using flowwin::WinAppearance;
 using flowwin::utf8_to_wide;
 
-// Modern Windows 11 Acrylic + DWM Rounded Corners + GDI+ Anti-Aliased Candidate Window (6 visual styles + H/V layout)
+// Modern Windows 11 DWM Rounded + DPI-Aware GDI+ Vector Candidate Window (6 visual styles + H/V layout)
 class WinCandidateWindow {
 public:
     WinCandidateWindow() {
@@ -70,21 +70,300 @@ public:
             L"FlowIMECandidateWindow",
             L"",
             WS_POPUP,
-            100, 100, 360, 72,
+            100, 100, 320, 70,
             nullptr, nullptr, g_hInst, this
         );
         apply_win11_material();
     }
 
+    struct Palette {
+        Gdiplus::Color bg;
+        COLORREF border_ref;
+        Gdiplus::Color text;
+        Gdiplus::Color sub;
+        Gdiplus::Color pre_text;
+        Gdiplus::Color sep;
+        Gdiplus::Color keycap_bg;
+        Gdiplus::Color keycap_border;
+        Gdiplus::Color keycap_lip;
+        Gdiplus::Color accent;
+    };
+
+    static Palette resolve_palette(const WinAppearance& app) {
+        const bool dark = flowwin::resolve_is_dark(app);
+        const Rgb8 acc = flowwin::resolve_accent_rgb(app);
+        Palette p{};
+        p.accent = Gdiplus::Color(255, acc.r, acc.g, acc.b);
+        p.keycap_bg = dark ? Gdiplus::Color(255, 46, 48, 56) : Gdiplus::Color(255, 254, 254, 254);
+        p.keycap_border = dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(22, 0, 0, 0);
+        p.keycap_lip = dark ? Gdiplus::Color(210, 0, 0, 0) : Gdiplus::Color(255, 189, 194, 204);
+
+        switch (app.visual_style) {
+            case 1: // wechatFresh / Super-Pill
+                p.bg = dark ? Gdiplus::Color(255, 26, 28, 33) : Gdiplus::Color(255, 255, 255, 255);
+                p.border_ref = dark ? RGB(58, 62, 70) : RGB(226, 229, 234);
+                p.text = dark ? Gdiplus::Color(242, 255, 255, 255) : Gdiplus::Color(230, 20, 22, 26);
+                p.sub = dark ? Gdiplus::Color(135, 255, 255, 255) : Gdiplus::Color(125, 0, 0, 0);
+                p.pre_text = dark ? Gdiplus::Color(210, 255, 255, 255) : Gdiplus::Color(185, 0, 0, 0);
+                p.sep = dark ? Gdiplus::Color(26, 255, 255, 255) : Gdiplus::Color(18, 0, 0, 0);
+                break;
+            case 2: // minimalFlat / 3D Keycaps
+                p.bg = dark ? Gdiplus::Color(255, 26, 27, 31) : Gdiplus::Color(255, 229, 232, 237);
+                p.border_ref = dark ? RGB(60, 63, 72) : RGB(204, 208, 216);
+                p.text = dark ? Gdiplus::Color(240, 255, 255, 255) : Gdiplus::Color(232, 24, 26, 30);
+                p.sub = dark ? Gdiplus::Color(135, 255, 255, 255) : Gdiplus::Color(120, 0, 0, 0);
+                p.pre_text = dark ? Gdiplus::Color(200, 255, 255, 255) : Gdiplus::Color(175, 0, 0, 0);
+                p.sep = dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(22, 0, 0, 0);
+                break;
+            case 3: // warmPaper
+                p.bg = dark ? Gdiplus::Color(255, 34, 29, 23) : Gdiplus::Color(255, 247, 241, 227);
+                p.border_ref = dark ? RGB(92, 77, 59) : RGB(214, 199, 173);
+                p.text = dark ? Gdiplus::Color(255, 240, 227, 207) : Gdiplus::Color(255, 59, 46, 33);
+                p.sub = dark ? Gdiplus::Color(200, 184, 166, 143) : Gdiplus::Color(175, 115, 94, 71);
+                p.pre_text = dark ? Gdiplus::Color(255, 223, 208, 186) : Gdiplus::Color(255, 91, 72, 52);
+                p.sep = dark ? Gdiplus::Color(40, 214, 199, 173) : Gdiplus::Color(48, 140, 118, 86);
+                break;
+            case 4: // compactGeek
+                p.bg = dark ? Gdiplus::Color(255, 23, 26, 31) : Gdiplus::Color(255, 246, 248, 250);
+                p.border_ref = dark ? RGB(56, 62, 72) : RGB(212, 218, 226);
+                p.text = dark ? Gdiplus::Color(240, 255, 255, 255) : Gdiplus::Color(232, 20, 24, 30);
+                p.sub = dark ? Gdiplus::Color(135, 255, 255, 255) : Gdiplus::Color(120, 0, 0, 0);
+                p.pre_text = dark ? Gdiplus::Color(200, 255, 255, 255) : Gdiplus::Color(175, 0, 0, 0);
+                p.sep = dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(20, 0, 0, 0);
+                break;
+            case 5: // claudeEditorial
+                p.bg = dark ? Gdiplus::Color(255, 24, 23, 21) : Gdiplus::Color(255, 250, 249, 245);
+                p.border_ref = dark ? RGB(47, 45, 41) : RGB(230, 223, 216);
+                p.text = dark ? Gdiplus::Color(255, 250, 249, 245) : Gdiplus::Color(255, 20, 20, 19);
+                p.sub = dark ? Gdiplus::Color(255, 160, 157, 150) : Gdiplus::Color(255, 108, 106, 100);
+                p.pre_text = dark ? Gdiplus::Color(255, 216, 212, 204) : Gdiplus::Color(255, 74, 72, 66);
+                p.sep = dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(24, 20, 20, 19);
+                break;
+            case 0:
+            default: // macOSNative
+                p.bg = dark ? Gdiplus::Color(255, 34, 36, 41) : Gdiplus::Color(255, 252, 253, 255);
+                p.border_ref = dark ? RGB(64, 68, 76) : RGB(224, 228, 235);
+                p.text = dark ? Gdiplus::Color(242, 255, 255, 255) : Gdiplus::Color(228, 20, 22, 26);
+                p.sub = dark ? Gdiplus::Color(135, 255, 255, 255) : Gdiplus::Color(115, 0, 0, 0);
+                p.pre_text = dark ? Gdiplus::Color(208, 255, 255, 255) : Gdiplus::Color(180, 0, 0, 0);
+                p.sep = dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(18, 0, 0, 0);
+                break;
+        }
+        return p;
+    }
+
+    static float get_dpi_scale(HWND hwnd) {
+        using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+        static auto fn = reinterpret_cast<GetDpiForWindowFn>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+        UINT dpi = (fn && hwnd) ? fn(hwnd) : 96u;
+        return std::clamp(static_cast<float>(dpi) / 96.0f, 1.0f, 2.5f);
+    }
+
+    static const wchar_t* pick_font_name(bool serif, bool ui_only) {
+        static std::wstring s_serif_cached;
+        static std::wstring s_sans_cached;
+        static std::wstring s_ui_cached;
+        static bool s_probed = false;
+        if (!s_probed) {
+            s_probed = true;
+            auto has_font = [](const wchar_t* name) -> bool {
+                Gdiplus::FontFamily ff(name);
+                return ff.IsAvailable() != FALSE;
+            };
+            const wchar_t* serif_list[] = {L"Noto Serif SC", L"Source Han Serif SC", L"STSong", L"STZhongsong", L"FangSong", L"Microsoft YaHei UI"};
+            for (auto* n : serif_list) { if (has_font(n)) { s_serif_cached = n; break; } }
+            if (s_serif_cached.empty()) s_serif_cached = L"Microsoft YaHei UI";
+
+            const wchar_t* sans_list[] = {L"Microsoft YaHei UI", L"Noto Sans SC", L"Segoe UI"};
+            for (auto* n : sans_list) { if (has_font(n)) { s_sans_cached = n; break; } }
+            if (s_sans_cached.empty()) s_sans_cached = L"Segoe UI";
+
+            const wchar_t* ui_list[] = {L"Segoe UI Variable Text", L"Segoe UI", L"Microsoft YaHei UI"};
+            for (auto* n : ui_list) { if (has_font(n)) { s_ui_cached = n; break; } }
+            if (s_ui_cached.empty()) s_ui_cached = L"Segoe UI";
+        }
+        if (ui_only) return s_ui_cached.c_str();
+        return serif ? s_serif_cached.c_str() : s_sans_cached.c_str();
+    }
+
+    struct ItemRect {
+        Gdiplus::RectF box;
+        Gdiplus::RectF num_rect;
+        Gdiplus::RectF text_rect;
+        std::wstring num;
+        std::wstring text;
+    };
+
+    struct Layout {
+        int width = 180;
+        int height = 46;
+        float scale = 1.0f;
+        float pad_x = 10.0f;
+        float pad_y = 8.0f;
+        float pill_radius = 8.0f;
+        float item_h = 30.0f;
+        bool show_pre = false;
+        bool is_inline_pill = false;
+        bool is_vertical = false;
+        Gdiplus::RectF pre_rect{};
+        float sep_y = 0.0f;
+        std::vector<ItemRect> items;
+        bool show_pager = false;
+        float pager_x = 0.0f;
+        float pager_y = 0.0f;
+        float pager_h = 0.0f;
+    };
+
+    static float measure_width(Gdiplus::Graphics& g, const std::wstring& text, const Gdiplus::Font& font) {
+        if (text.empty()) return 0.0f;
+        Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+        fmt.SetFormatFlags(fmt.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces | Gdiplus::StringFormatFlagsNoWrap);
+        Gdiplus::RectF bounds{};
+        g.MeasureString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(0, 0), &fmt, &bounds);
+        return bounds.Width;
+    }
+
+    Layout compute_layout(Gdiplus::Graphics& g, float scale) const {
+        const auto& app = appearance_;
+        const bool is_geek = (app.visual_style == 4);
+        const bool is_keycap = (app.visual_style == 2);
+        const bool is_serif = (app.visual_style == 3 || app.visual_style == 5);
+        const bool is_vertical = (app.layout == 1);
+        const bool is_inline_pill = (app.visual_style == 1 && !is_vertical);
+        const bool show_pre = app.show_preedit_in_panel && !preedit_.empty();
+
+        const float font_px = static_cast<float>(std::clamp(app.font_size, 13.0, 22.0)) * scale;
+        const float pre_px = std::max(11.5f * scale, font_px - 2.4f * scale);
+        const float num_px = std::max(10.5f * scale, font_px - 3.0f * scale);
+
+        Gdiplus::FontFamily uiFam(pick_font_name(false, true));
+        Gdiplus::FontFamily candFam(pick_font_name(is_serif, false));
+        Gdiplus::Font preFont(&uiFam, pre_px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font numFont(&uiFam, num_px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font candFont(&candFam, font_px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font activeFont(&candFam, font_px, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+
+        Layout lo{};
+        lo.scale = scale;
+        lo.show_pre = show_pre;
+        lo.is_inline_pill = is_inline_pill;
+        lo.is_vertical = is_vertical;
+        lo.pad_x = (is_geek ? 7.0f : (is_inline_pill ? 10.0f : 10.0f)) * scale;
+        lo.pad_y = (is_geek ? 6.0f : 8.0f) * scale;
+        lo.item_h = font_px + (is_geek ? 10.0f : 13.0f) * scale;
+        lo.pill_radius = is_inline_pill
+                             ? (lo.item_h * 0.5f)
+                             : (is_geek ? 4.5f * scale : (is_keycap ? 6.0f * scale : std::max(6.0f, static_cast<float>(app.corner_radius) - 4.0f) * scale));
+
+        const float item_pad_x = (is_geek ? 7.5f : (is_inline_pill ? 11.0f : 10.0f)) * scale;
+        const float num_gap = (is_geek ? 4.5f : 5.5f) * scale;
+        const float item_gap = (is_geek ? 3.5f : (is_keycap ? 6.0f : 5.0f)) * scale;
+        const float max_word_w = (is_vertical ? 300.0f : 220.0f) * scale;
+
+        float pre_w = show_pre ? measure_width(g, preedit_, preFont) : 0.0f;
+        float pre_h = pre_px + 4.0f * scale;
+        float row_y = lo.pad_y;
+
+        if (show_pre && !is_inline_pill) {
+            lo.pre_rect = Gdiplus::RectF(lo.pad_x + 4.0f * scale, lo.pad_y, pre_w + 8.0f * scale, pre_h);
+            lo.sep_y = lo.pad_y + pre_h + 5.0f * scale;
+            row_y = lo.sep_y + 6.5f * scale;
+        }
+
+        lo.show_pager = (has_prev_ || has_next_);
+        const float pager_w = 34.0f * scale;
+
+        if (is_vertical) {
+            float max_item_w = std::max(pre_w + 20.0f * scale, 168.0f * scale);
+            std::vector<float> num_ws(items_.size(), 0.0f);
+            for (size_t i = 0; i < items_.size(); ++i) {
+                std::wstring num = flowwin::format_cand_index(app.number_style, i);
+                float nw = measure_width(g, num, numFont);
+                num_ws[i] = nw;
+                float ww = std::min(measure_width(g, items_[i], i == highlighted_ ? activeFont : candFont), max_word_w);
+                float iw = item_pad_x * 2.0f + (nw > 0 ? (nw + num_gap) : 0.0f) + ww + 8.0f * scale;
+                max_item_w = std::max(max_item_w, iw);
+            }
+            float content_w = std::min(max_item_w, 380.0f * scale);
+            float cy = row_y;
+            for (size_t i = 0; i < items_.size(); ++i) {
+                std::wstring num = flowwin::format_cand_index(app.number_style, i);
+                float nw = num_ws[i];
+                ItemRect ir{};
+                ir.num = num;
+                ir.text = items_[i];
+                ir.box = Gdiplus::RectF(lo.pad_x, cy, content_w, lo.item_h);
+                float tx = lo.pad_x + item_pad_x;
+                if (!num.empty()) {
+                    ir.num_rect = Gdiplus::RectF(tx, cy, nw + 2.0f * scale, lo.item_h);
+                    tx += nw + num_gap;
+                }
+                ir.text_rect = Gdiplus::RectF(tx, cy, std::max(10.0f, lo.pad_x + content_w - item_pad_x - tx), lo.item_h);
+                lo.items.push_back(std::move(ir));
+                cy += lo.item_h + 3.0f * scale;
+            }
+            if (lo.show_pager) {
+                lo.pager_x = lo.pad_x + content_w - pager_w;
+                lo.pager_y = cy + 2.0f * scale;
+                lo.pager_h = 18.0f * scale;
+                cy += 20.0f * scale;
+            }
+            lo.width = static_cast<int>(std::ceil(content_w + lo.pad_x * 2.0f));
+            lo.height = static_cast<int>(std::ceil(cy - 3.0f * scale + lo.pad_y + (is_keycap ? 2.0f * scale : 0.0f)));
+        } else {
+            float cx = lo.pad_x;
+            if (is_inline_pill && show_pre) {
+                float bw = pre_w + 18.0f * scale;
+                lo.pre_rect = Gdiplus::RectF(cx, row_y + 2.0f * scale, bw, lo.item_h - 4.0f * scale);
+                cx += bw + 7.0f * scale;
+            }
+            for (size_t i = 0; i < items_.size(); ++i) {
+                std::wstring num = flowwin::format_cand_index(app.number_style, i);
+                float nw = measure_width(g, num, numFont);
+                float ww = std::min(measure_width(g, items_[i], i == highlighted_ ? activeFont : candFont), max_word_w);
+                float item_w = item_pad_x * 2.0f + (nw > 0 ? (nw + num_gap) : 0.0f) + ww + 2.0f * scale;
+
+                ItemRect ir{};
+                ir.num = num;
+                ir.text = items_[i];
+                ir.box = Gdiplus::RectF(cx, row_y, item_w, lo.item_h);
+                float tx = cx + item_pad_x;
+                if (!num.empty()) {
+                    ir.num_rect = Gdiplus::RectF(tx, row_y, nw + 2.0f * scale, lo.item_h);
+                    tx += nw + num_gap;
+                }
+                ir.text_rect = Gdiplus::RectF(tx, row_y, ww + 4.0f * scale, lo.item_h);
+                lo.items.push_back(std::move(ir));
+                cx += item_w + item_gap;
+            }
+            if (!items_.empty()) cx -= item_gap;
+            if (lo.show_pager) {
+                lo.pager_x = cx + 6.0f * scale;
+                lo.pager_y = row_y;
+                lo.pager_h = lo.item_h;
+                cx = lo.pager_x + pager_w;
+            }
+            float min_pre_w = (show_pre && !is_inline_pill) ? (pre_w + lo.pad_x * 2.0f + 16.0f * scale) : 0.0f;
+            lo.width = std::clamp(static_cast<int>(std::ceil(std::max(cx + lo.pad_x, min_pre_w))), 120, static_cast<int>(860 * scale));
+            lo.height = static_cast<int>(std::ceil(row_y + lo.item_h + lo.pad_y + (is_keycap ? 2.5f * scale : 0.0f)));
+        }
+        return lo;
+    }
+
     void apply_win11_material() {
         if (!hwnd_) return;
+        const auto pal = resolve_palette(appearance_);
         BOOL dark = flowwin::resolve_is_dark(appearance_) ? TRUE : FALSE;
         DwmSetWindowAttribute(hwnd_, 20, &dark, sizeof(dark));
         DWORD corner = (appearance_.visual_style == 4) ? 3u : 2u; // 3=RoundSmall, 2=Round
         DwmSetWindowAttribute(hwnd_, 33, &corner, sizeof(corner));
-        DWORD backdrop = (appearance_.visual_style == 0) ? 3u : 1u; // Acrylic for Native, None for opaque paper/editorial
+        // Native Win11 DWM rounded border color (DWMWA_BORDER_COLOR = 34) — crisp curved edge!
+        COLORREF borderColor = pal.border_ref;
+        DwmSetWindowAttribute(hwnd_, 34, &borderColor, sizeof(borderColor));
+        DWORD backdrop = (appearance_.visual_style == 0) ? 3u : 1u;
         DwmSetWindowAttribute(hwnd_, 38, &backdrop, sizeof(backdrop));
-        BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(appearance_.panel_opacity * 255.0), 185L, 255L));
+        BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(appearance_.panel_opacity * 255.0), 195L, 255L));
         SetLayeredWindowAttributes(hwnd_, 0, alpha, LWA_ALPHA);
     }
 
@@ -103,79 +382,25 @@ public:
         has_prev_ = resp->has_prev_page;
         has_next_ = resp->has_next_page;
 
-        const bool show_pre = appearance_.show_preedit_in_panel && !preedit_.empty();
-        const bool is_inline_pill = (appearance_.visual_style == 1 && appearance_.layout == 0);
-        const bool is_vertical = (appearance_.layout == 1);
-        const int font_px = std::clamp(static_cast<int>(std::lround(appearance_.font_size * 1.15)), 14, 28);
-        const int pre_px = std::max(12, font_px - 3);
-        const wchar_t* face = (appearance_.visual_style == 3 || appearance_.visual_style == 5)
-                                  ? L"NSimSun"
-                                  : L"Microsoft YaHei UI";
-
         HDC hdc = GetDC(hwnd_);
-        HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-        HFONT preFont = CreateFontW(-pre_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        HGDIOBJ old = SelectObject(hdc, font);
-
-        SIZE pre_sz{};
-        if (show_pre) {
-            SelectObject(hdc, preFont);
-            GetTextExtentPoint32W(hdc, preedit_.c_str(), static_cast<int>(preedit_.size()), &pre_sz);
-            SelectObject(hdc, font);
-        }
-
-        int width = 180;
-        int height = 46;
-        const int pad_x = (appearance_.visual_style == 4) ? 8 : 12;
-        const int item_h = font_px + (appearance_.visual_style == 4 ? 10 : 14);
-
-        if (is_vertical) {
-            int max_w = std::max<int>(pre_sz.cx + 32, 160);
-            for (size_t i = 0; i < items_.size(); ++i) {
-                std::wstring num = flowwin::format_cand_index(appearance_.number_style, i);
-                std::wstring label = num.empty() ? items_[i] : (num + L"  " + items_[i]);
-                SIZE sz{};
-                GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()), &sz);
-                max_w = std::max<int>(max_w, std::min<int>(sz.cx, 320) + 44);
-            }
-            width = std::clamp(max_w, 170, 420);
-            height = (show_pre ? (pre_px + 20) : 10) + static_cast<int>(items_.size()) * (item_h + 4) + ((has_prev_ || has_next_) ? 22 : 8);
-        } else {
-            int row_w = pad_x * 2;
-            if (is_inline_pill && show_pre) {
-                row_w += pre_sz.cx + 26;
-            }
-            for (size_t i = 0; i < items_.size(); ++i) {
-                std::wstring num = flowwin::format_cand_index(appearance_.number_style, i);
-                std::wstring label = num.empty() ? items_[i] : (num + L" " + items_[i]);
-                SIZE sz{};
-                GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()), &sz);
-                row_w += std::min<int>(sz.cx, 240) + (appearance_.visual_style == 4 ? 18 : 26);
-            }
-            if (has_prev_ || has_next_) row_w += 40;
-            width = std::clamp(std::max<int>({row_w + 8, show_pre && !is_inline_pill ? pre_sz.cx + 40 : 0, 180}), 180, 860);
-            height = (show_pre && !is_inline_pill) ? (pre_px + 22 + item_h + 14) : (item_h + 16);
-        }
-
-        SelectObject(hdc, old);
-        DeleteObject(font);
-        DeleteObject(preFont);
+        Gdiplus::Graphics g(hdc);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+        float scale = get_dpi_scale(hwnd_);
+        layout_ = compute_layout(g, scale);
         ReleaseDC(hwnd_, hdc);
 
         MONITORINFO mi{sizeof(mi)};
         POINT anchor{x, y};
         HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
         int px = x;
-        int py = y + 24;
+        int py = y + static_cast<int>(22 * scale);
         if (GetMonitorInfoW(mon, &mi)) {
-            if (px + width > mi.rcWork.right - 8) px = mi.rcWork.right - width - 8;
+            if (px + layout_.width > mi.rcWork.right - 8) px = mi.rcWork.right - layout_.width - 8;
             if (px < mi.rcWork.left + 8) px = mi.rcWork.left + 8;
-            if (py + height > mi.rcWork.bottom - 8) py = y - height - 8;
+            if (py + layout_.height > mi.rcWork.bottom - 8) py = y - layout_.height - 8;
         }
 
-        SetWindowPos(hwnd_, HWND_TOPMOST, px, py, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd_, HWND_TOPMOST, px, py, layout_.width, layout_.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
@@ -191,6 +416,7 @@ private:
     ULONG_PTR gdip_token_ = 0;
     HWND hwnd_ = nullptr;
     WinAppearance appearance_{};
+    Layout layout_{};
     std::wstring preedit_;
     std::wstring aux_hint_;
     std::vector<std::wstring> items_;
@@ -210,6 +436,20 @@ private:
         path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
         path.AddArc(x, y + h - d, d, d, 90, 90);
         path.CloseFigure();
+    }
+
+    static void draw_chevron(Gdiplus::Graphics& g, float cx, float cy, float size, bool right, Gdiplus::Color col, float stroke) {
+        Gdiplus::Pen pen(col, stroke);
+        pen.SetStartCap(Gdiplus::LineCapRound);
+        pen.SetEndCap(Gdiplus::LineCapRound);
+        pen.SetLineJoin(Gdiplus::LineJoinRound);
+        float dx = right ? size * 0.45f : -size * 0.45f;
+        Gdiplus::PointF pts[3] = {
+            {cx - dx, cy - size * 0.72f},
+            {cx + dx, cy},
+            {cx - dx, cy + size * 0.72f},
+        };
+        g.DrawLines(&pen, pts, 3);
     }
 
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -233,187 +473,111 @@ private:
             HGDIOBJ oldBmp = SelectObject(memDC, bmp);
 
             const auto& app = self->appearance_;
-            const bool dark = flowwin::resolve_is_dark(app);
-            const Rgb8 acc = flowwin::resolve_accent_rgb(app);
-            const bool is_inline_pill = (app.visual_style == 1 && app.layout == 0);
+            const auto pal = resolve_palette(app);
+            const auto& lo = self->layout_;
+            const float sc = lo.scale;
             const bool is_keycap = (app.visual_style == 2);
-            const bool is_paper = (app.visual_style == 3);
-            const bool is_geek = (app.visual_style == 4);
-            const bool is_claude = (app.visual_style == 5);
-            const bool is_vertical = (app.layout == 1);
-            const bool show_pre = app.show_preedit_in_panel && !self->preedit_.empty();
-
-            COLORREF bgCol = dark ? RGB(30, 32, 36) : RGB(251, 252, 254);
-            COLORREF borderCol = dark ? RGB(66, 70, 78) : RGB(224, 228, 234);
-            COLORREF textCol = dark ? RGB(240, 242, 246) : RGB(28, 30, 34);
-            COLORREF subTextCol = dark ? RGB(175, 180, 190) : RGB(96, 102, 112);
-
-            if (is_paper) {
-                bgCol = dark ? RGB(43, 38, 33) : RGB(248, 243, 232);
-                borderCol = dark ? RGB(92, 77, 59) : RGB(214, 199, 173);
-                textCol = dark ? RGB(241, 233, 218) : RGB(45, 36, 28);
-                subTextCol = dark ? RGB(180, 165, 144) : RGB(122, 106, 86);
-            } else if (is_claude) {
-                bgCol = dark ? RGB(30, 29, 27) : RGB(250, 249, 245);
-                borderCol = dark ? RGB(54, 51, 47) : RGB(230, 223, 216);
-                textCol = dark ? RGB(240, 238, 232) : RGB(20, 20, 19);
-                subTextCol = dark ? RGB(166, 160, 150) : RGB(118, 112, 104);
-            } else if (is_keycap) {
-                bgCol = dark ? RGB(28, 29, 33) : RGB(236, 238, 242);
-                borderCol = dark ? RGB(62, 65, 74) : RGB(208, 212, 220);
-            }
-
-            HBRUSH bg = CreateSolidBrush(bgCol);
-            FillRect(memDC, &rc, bg);
-            DeleteObject(bg);
+            const bool is_serif = (app.visual_style == 3 || app.visual_style == 5);
 
             Gdiplus::Graphics g(memDC);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
 
-            Gdiplus::Pen borderPen(Gdiplus::Color(255, GetRValue(borderCol), GetGValue(borderCol), GetBValue(borderCol)), 1.0f);
-            g.DrawRectangle(&borderPen, 0.5f, 0.5f, static_cast<float>(w - 1), static_cast<float>(h - 1));
+            g.Clear(pal.bg);
 
-            SetBkMode(memDC, TRANSPARENT);
-            const int font_px = std::clamp(static_cast<int>(std::lround(app.font_size * 1.15)), 14, 28);
-            const int pre_px = std::max(12, font_px - 3);
-            const int num_px = std::max(11, font_px - 4);
-            const wchar_t* face = (is_paper || is_claude) ? L"NSimSun" : L"Microsoft YaHei UI";
+            const float font_px = static_cast<float>(std::clamp(app.font_size, 13.0, 22.0)) * sc;
+            const float pre_px = std::max(11.5f * sc, font_px - 2.4f * sc);
+            const float num_px = std::max(10.5f * sc, font_px - 3.0f * sc);
 
-            HFONT preFont = CreateFontW(-pre_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-            HFONT candFont = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-            HFONT activeFont = CreateFontW(-font_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-            HFONT numFont = CreateFontW(-num_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Consolas");
+            Gdiplus::FontFamily uiFam(pick_font_name(false, true));
+            Gdiplus::FontFamily candFam(pick_font_name(is_serif, false));
+            Gdiplus::Font preFont(&uiFam, pre_px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font numFont(&uiFam, num_px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font candFont(&candFam, font_px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font activeFont(&candFam, font_px, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
 
-            const int pad_x = is_geek ? 8 : 12;
-            const int item_h = font_px + (is_geek ? 10 : 14);
-            const float item_r = is_geek ? 4.0f : (is_inline_pill ? item_h * 0.5f : std::min<float>(static_cast<float>(app.corner_radius * 0.65), 10.0f));
+            Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+            fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+            fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+            fmt.SetFormatFlags(fmt.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap);
 
-            int rowY = 8;
-            if (show_pre && !is_inline_pill) {
-                HGDIOBJ oldF = SelectObject(memDC, preFont);
-                SetTextColor(memDC, subTextCol);
-                TextOutW(memDC, pad_x + 2, 7, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()));
-                SelectObject(memDC, oldF);
+            Gdiplus::StringFormat centerFmt(Gdiplus::StringFormat::GenericTypographic());
+            centerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+            centerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            centerFmt.SetFormatFlags(centerFmt.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap);
 
-                Gdiplus::Pen sepPen(dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(20, 0, 0, 0), 1.0f);
-                g.DrawLine(&sepPen, static_cast<float>(pad_x), static_cast<float>(pre_px + 14),
-                           static_cast<float>(w - pad_x), static_cast<float>(pre_px + 14));
-                rowY = pre_px + 20;
+            // 1. Preedit header or inline super-pill badge
+            if (lo.show_pre) {
+                if (lo.is_inline_pill) {
+                    Gdiplus::GraphicsPath bp;
+                    add_rounded_rect(bp, lo.pre_rect.X, lo.pre_rect.Y, lo.pre_rect.Width, lo.pre_rect.Height, lo.pre_rect.Height * 0.5f);
+                    Gdiplus::SolidBrush bb(Gdiplus::Color(40, pal.accent.GetR(), pal.accent.GetG(), pal.accent.GetB()));
+                    g.FillPath(&bb, &bp);
+                    Gdiplus::SolidBrush tb(pal.accent);
+                    g.DrawString(self->preedit_.c_str(), static_cast<INT>(self->preedit_.size()), &preFont, lo.pre_rect, &centerFmt, &tb);
+                } else {
+                    Gdiplus::SolidBrush pb(pal.pre_text);
+                    g.DrawString(self->preedit_.c_str(), static_cast<INT>(self->preedit_.size()), &preFont, lo.pre_rect, &fmt, &pb);
+                    Gdiplus::Pen sepPen(pal.sep, 1.0f);
+                    g.DrawLine(&sepPen, lo.pad_x, lo.sep_y, static_cast<float>(w) - lo.pad_x, lo.sep_y);
+                }
             }
 
-            auto draw_item = [&](size_t i, int x0, int y0, int itemW, int itemH) {
-                bool sel = (i == self->highlighted_);
-                std::wstring numStr = flowwin::format_cand_index(app.number_style, i);
-                const std::wstring& word = self->items_[i];
+            // 2. Candidates
+            Gdiplus::SolidBrush accBrush(pal.accent);
+            Gdiplus::SolidBrush whiteBrush(Gdiplus::Color(255, 255, 255, 255));
+            Gdiplus::SolidBrush whiteNumBrush(Gdiplus::Color(225, 255, 255, 255));
+            Gdiplus::SolidBrush txtBrush(pal.text);
+            Gdiplus::SolidBrush subBrush(pal.sub);
+            Gdiplus::SolidBrush kcBrush(pal.keycap_bg);
+            Gdiplus::SolidBrush lipBrush(pal.keycap_lip);
+            Gdiplus::Pen kcBorderPen(pal.keycap_border, 1.0f);
+
+            for (size_t i = 0; i < lo.items.size(); ++i) {
+                const auto& ir = lo.items[i];
+                const bool sel = (i == self->highlighted_);
 
                 if (is_keycap) {
-                    Gdiplus::GraphicsPath shadow;
-                    add_rounded_rect(shadow, static_cast<float>(x0), static_cast<float>(y0 + 2),
-                                     static_cast<float>(itemW), static_cast<float>(itemH), 6.0f);
-                    Gdiplus::SolidBrush shBrush(dark ? Gdiplus::Color(120, 0, 0, 0) : Gdiplus::Color(55, 0, 0, 0));
-                    g.FillPath(&shBrush, &shadow);
-
+                    if (!sel) {
+                        Gdiplus::GraphicsPath lip;
+                        add_rounded_rect(lip, ir.box.X, ir.box.Y + 2.2f * sc, ir.box.Width, ir.box.Height, lo.pill_radius);
+                        g.FillPath(&lipBrush, &lip);
+                    }
                     Gdiplus::GraphicsPath cap;
-                    add_rounded_rect(cap, static_cast<float>(x0), static_cast<float>(y0),
-                                     static_cast<float>(itemW), static_cast<float>(itemH - 1), 6.0f);
-                    Gdiplus::SolidBrush capBrush(sel ? Gdiplus::Color(255, acc.r, acc.g, acc.b)
-                                                     : (dark ? Gdiplus::Color(255, 48, 50, 56) : Gdiplus::Color(255, 255, 255, 255)));
-                    g.FillPath(&capBrush, &cap);
+                    add_rounded_rect(cap, ir.box.X, ir.box.Y, ir.box.Width, ir.box.Height, lo.pill_radius);
+                    g.FillPath(sel ? &accBrush : &kcBrush, &cap);
+                    if (!sel) g.DrawPath(&kcBorderPen, &cap);
                 } else if (sel) {
                     Gdiplus::GraphicsPath pill;
-                    add_rounded_rect(pill, static_cast<float>(x0), static_cast<float>(y0),
-                                     static_cast<float>(itemW), static_cast<float>(itemH), item_r);
-                    Gdiplus::SolidBrush accBrush(Gdiplus::Color(255, acc.r, acc.g, acc.b));
+                    add_rounded_rect(pill, ir.box.X, ir.box.Y, ir.box.Width, ir.box.Height, lo.pill_radius);
                     g.FillPath(&accBrush, &pill);
                 }
 
-                int tx = x0 + 9;
-                if (!numStr.empty()) {
-                    SelectObject(memDC, numFont);
-                    SIZE nsz{};
-                    GetTextExtentPoint32W(memDC, numStr.c_str(), static_cast<int>(numStr.size()), &nsz);
-                    SetTextColor(memDC, sel ? RGB(240, 248, 255) : subTextCol);
-                    TextOutW(memDC, tx, y0 + (itemH - num_px) / 2, numStr.c_str(), static_cast<int>(numStr.size()));
-                    tx += nsz.cx + 6;
+                if (!ir.num.empty()) {
+                    // Slight +0.5px vertical optical alignment so digits sit dead-center with CJK glyphs
+                    Gdiplus::RectF nr = ir.num_rect;
+                    nr.Y += 0.6f * sc;
+                    g.DrawString(ir.num.c_str(), static_cast<INT>(ir.num.size()), &numFont, nr, &fmt, sel ? &whiteNumBrush : &subBrush);
                 }
+                g.DrawString(ir.text.c_str(), static_cast<INT>(ir.text.size()), sel ? &activeFont : &candFont, ir.text_rect, &fmt, sel ? &whiteBrush : &txtBrush);
+            }
 
-                SelectObject(memDC, sel ? activeFont : candFont);
-                SetTextColor(memDC, sel ? RGB(255, 255, 255) : textCol);
-                RECT textRc{tx, y0 + (itemH - font_px) / 2 - 1, x0 + itemW - 8, y0 + itemH};
-                DrawTextW(memDC, word.c_str(), static_cast<int>(word.size()), &textRc,
-                          DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            };
-
-            if (is_vertical) {
-                int cy = rowY;
-                for (size_t i = 0; i < self->items_.size(); ++i) {
-                    draw_item(i, pad_x, cy, w - pad_x * 2, item_h);
-                    cy += item_h + 4;
+            // 3. Vector crisp pager chevrons
+            if (lo.show_pager) {
+                float cy = lo.pager_y + lo.pager_h * 0.5f;
+                if (!lo.is_vertical) {
+                    Gdiplus::Pen divPen(pal.sep, 1.0f);
+                    g.DrawLine(&divPen, lo.pager_x, lo.pager_y + 5.0f * sc, lo.pager_x, lo.pager_y + lo.pager_h - 5.0f * sc);
                 }
-                if (self->has_prev_ || self->has_next_) {
-                    SelectObject(memDC, preFont);
-                    SetTextColor(memDC, subTextCol);
-                    std::wstring pg = std::wstring(self->has_prev_ ? L"‹ 上页  " : L"") +
-                                      std::wstring(self->has_next_ ? L"下页 ›" : L"");
-                    TextOutW(memDC, pad_x + 4, cy, pg.c_str(), static_cast<int>(pg.size()));
-                }
-            } else {
-                int curX = pad_x;
-                if (is_inline_pill && show_pre) {
-                    SelectObject(memDC, preFont);
-                    SIZE psz{};
-                    GetTextExtentPoint32W(memDC, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()), &psz);
-                    int badgeW = psz.cx + 16;
-                    Gdiplus::GraphicsPath bp;
-                    add_rounded_rect(bp, static_cast<float>(curX), static_cast<float>(rowY + 2),
-                                     static_cast<float>(badgeW), static_cast<float>(item_h - 4), (item_h - 4) * 0.5f);
-                    Gdiplus::SolidBrush bb(Gdiplus::Color(38, acc.r, acc.g, acc.b));
-                    g.FillPath(&bb, &bp);
-                    SetTextColor(memDC, RGB(acc.r, acc.g, acc.b));
-                    TextOutW(memDC, curX + 8, rowY + (item_h - pre_px) / 2, self->preedit_.c_str(), static_cast<int>(self->preedit_.size()));
-                    curX += badgeW + 8;
-                }
-
-                for (size_t i = 0; i < self->items_.size(); ++i) {
-                    bool sel = (i == self->highlighted_);
-                    std::wstring numStr = flowwin::format_cand_index(app.number_style, i);
-                    const std::wstring& word = self->items_[i];
-                    SIZE nsz{};
-                    if (!numStr.empty()) {
-                        SelectObject(memDC, numFont);
-                        GetTextExtentPoint32W(memDC, numStr.c_str(), static_cast<int>(numStr.size()), &nsz);
-                    }
-                    SelectObject(memDC, sel ? activeFont : candFont);
-                    SIZE wsz{};
-                    GetTextExtentPoint32W(memDC, word.c_str(), static_cast<int>(word.size()), &wsz);
-                    int clampedW = std::min<int>(wsz.cx, 240);
-                    int itemW = 10 + (numStr.empty() ? 0 : (nsz.cx + 6)) + clampedW + 10;
-                    draw_item(i, curX, rowY, itemW, item_h);
-                    curX += itemW + (is_geek ? 3 : 5);
-                }
-
-                if (self->has_prev_ || self->has_next_) {
-                    Gdiplus::Pen divPen(dark ? Gdiplus::Color(28, 255, 255, 255) : Gdiplus::Color(20, 0, 0, 0), 1.0f);
-                    g.DrawLine(&divPen, static_cast<float>(curX + 2), static_cast<float>(rowY + 4),
-                               static_cast<float>(curX + 2), static_cast<float>(rowY + item_h - 4));
-                    SelectObject(memDC, candFont);
-                    SetTextColor(memDC, self->has_prev_ ? textCol : subTextCol);
-                    TextOutW(memDC, curX + 10, rowY + (item_h - font_px) / 2 - 1, L"‹", 1);
-                    SetTextColor(memDC, self->has_next_ ? textCol : subTextCol);
-                    TextOutW(memDC, curX + 24, rowY + (item_h - font_px) / 2 - 1, L"›", 1);
-                }
+                Gdiplus::Color onCol(205, pal.text.GetR(), pal.text.GetG(), pal.text.GetB());
+                Gdiplus::Color offCol(65, pal.sub.GetR(), pal.sub.GetG(), pal.sub.GetB());
+                draw_chevron(g, lo.pager_x + 12.0f * sc, cy, 4.5f * sc, false, self->has_prev_ ? onCol : offCol, 1.5f * sc);
+                draw_chevron(g, lo.pager_x + 25.0f * sc, cy, 4.5f * sc, true, self->has_next_ ? onCol : offCol, 1.5f * sc);
             }
 
             BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-
-            DeleteObject(preFont);
-            DeleteObject(candFont);
-            DeleteObject(activeFont);
-            DeleteObject(numFont);
             SelectObject(memDC, oldBmp);
             DeleteObject(bmp);
             DeleteDC(memDC);

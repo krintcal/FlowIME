@@ -3,49 +3,56 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>FlowIME · 流光拼音设置</title>
+<title>FlowIME · 流光拼音</title>
 <style>
   :root {
-    --bg: #f5f6f8;
-    --sidebar: rgba(244, 245, 248, 0.92);
+    --bg: #f4f5f7;
+    --sidebar: #eceef2;
     --card: #ffffff;
-    --card-border: rgba(0, 0, 0, 0.075);
-    --divider: rgba(0, 0, 0, 0.06);
-    --text: #181a1f;
-    --text-2: #5c6270;
+    --card-elev: #f5f6f8;
+    --card-border: rgba(0, 0, 0, 0.08);
+    --divider: rgba(0, 0, 0, 0.065);
+    --text: #141518;
+    --text-2: #5c6370;
     --text-3: #8c93a3;
     --accent: #07c160;
-    --accent-soft: rgba(7, 193, 96, 0.12);
+    --accent-soft: rgba(7, 193, 96, 0.13);
     --danger: #e5484d;
     --hover: rgba(0, 0, 0, 0.045);
-    --input-bg: #f7f8fa;
+    --input-bg: #f6f7f9;
     --input-border: rgba(0, 0, 0, 0.12);
+    --seg-bg: rgba(0, 0, 0, 0.055);
+    --seg-active: #ffffff;
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
-    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.10);
-    --radius-card: 12px;
+    --shadow-panel: 0 14px 36px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
     --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
     --font-mono: "Cascadia Code", "Consolas", monospace;
+    --font-serif: "Noto Serif SC", "Source Han Serif SC", "STSong", "STZhongsong", Georgia, serif;
   }
 
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #18191c;
-      --sidebar: #1e2024;
-      --card: #24262b;
-      --card-border: rgba(255, 255, 255, 0.075);
-      --divider: rgba(255, 255, 255, 0.065);
-      --text: #f0f2f5;
-      --text-2: #a5acb8;
-      --text-3: #707785;
-      --hover: rgba(255, 255, 255, 0.06);
-      --input-bg: #1a1c20;
-      --input-border: rgba(255, 255, 255, 0.12);
+      --bg: #16171a;
+      --sidebar: #1c1d21;
+      --card: #222429;
+      --card-elev: #2a2d34;
+      --card-border: rgba(255, 255, 255, 0.085);
+      --divider: rgba(255, 255, 255, 0.07);
+      --text: #f2f4f8;
+      --text-2: #a3abb8;
+      --text-3: #717886;
+      --hover: rgba(255, 255, 255, 0.065);
+      --input-bg: #181a1e;
+      --input-border: rgba(255, 255, 255, 0.13);
+      --seg-bg: rgba(255, 255, 255, 0.065);
+      --seg-active: #343740;
       --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
-      --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+      --shadow-panel: 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.32);
     }
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  button, input, select { font-family: inherit; color: inherit; }
   html, body {
     height: 100%;
     font-family: var(--font-sans);
@@ -58,15 +65,11 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  .app {
-    display: flex;
-    height: 100vh;
-    width: 100vw;
-  }
+  .app { display: flex; height: 100vh; width: 100vw; }
 
   /* Sidebar */
   .sidebar {
-    width: 224px;
+    width: 216px;
     flex-shrink: 0;
     background: var(--sidebar);
     border-right: 1px solid var(--card-border);
@@ -79,23 +82,16 @@
     display: flex;
     align-items: center;
     gap: 11px;
-    padding: 6px 8px 16px;
+    padding: 4px 8px 18px;
   }
-  .brand-icon {
+  .brand-img {
     width: 36px;
     height: 36px;
-    border-radius: 10px;
-    background: linear-gradient(135deg, #07c160 0%, #0ea5e9 100%);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    font-weight: 700;
-    font-size: 17px;
-    box-shadow: 0 4px 12px rgba(7, 193, 96, 0.28);
+    border-radius: 9px;
     flex-shrink: 0;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
   }
-  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; color: var(--text); }
   .brand-sub { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); margin-top: 1px; }
 
   .nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }
@@ -103,8 +99,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 9px 11px;
-    border-radius: 9px;
+    padding: 8.5px 11px;
+    border-radius: 8.5px;
     cursor: pointer;
     color: var(--text-2);
     font-weight: 500;
@@ -114,22 +110,22 @@
     background: transparent;
     width: 100%;
     text-align: left;
-    font-family: inherit;
   }
   .nav-item:hover { background: var(--hover); color: var(--text); }
   .nav-item.active {
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--accent);
+    color: #ffffff;
     font-weight: 600;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
   }
-  .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.9; }
+  .nav-item svg { width: 16.5px; height: 16.5px; flex-shrink: 0; opacity: 0.92; }
 
   .sidebar-footer {
     margin-top: auto;
-    padding: 10px 10px 4px;
+    padding: 12px 10px 2px;
     border-top: 1px solid var(--divider);
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--text-2);
   }
   .status-dot {
     display: inline-block;
@@ -139,16 +135,17 @@
     background: #10b981;
     margin-right: 6px;
     vertical-align: middle;
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
   }
 
   /* Main content */
   .main {
     flex: 1;
     overflow-y: auto;
-    padding: 24px 30px 40px;
+    padding: 24px 32px 44px;
   }
   .main::-webkit-scrollbar { width: 8px; }
-  .main::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.25); border-radius: 4px; }
+  .main::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.24); border-radius: 4px; }
   .main::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.42); }
 
   .page { display: none; max-width: 760px; margin: 0 auto; animation: fadeIn 0.15s ease; }
@@ -156,7 +153,7 @@
   @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
   .page-header { margin-bottom: 18px; }
-  .page-title { font-size: 21px; font-weight: 700; letter-spacing: -0.3px; }
+  .page-title { font-size: 21px; font-weight: 700; letter-spacing: -0.3px; color: var(--text); }
   .page-desc { font-size: 12.5px; color: var(--text-2); margin-top: 3px; }
 
   /* Grouped sections */
@@ -173,11 +170,10 @@
   .card {
     background: var(--card);
     border: 1px solid var(--card-border);
-    border-radius: var(--radius-card);
+    border-radius: 12px;
     box-shadow: var(--shadow-sm);
     overflow: hidden;
   }
-  .card-pad { padding: 14px 16px; }
 
   .row {
     display: flex;
@@ -190,16 +186,15 @@
   .row + .row { border-top: 1px solid var(--divider); }
   .row-info { flex: 1; min-width: 0; }
   .row-label { font-size: 13.5px; font-weight: 500; color: var(--text); }
-  .row-sub { font-size: 11.8px; color: var(--text-3); margin-top: 1px; word-break: break-all; }
+  .row-sub { font-size: 11.8px; color: var(--text-3); margin-top: 2px; word-break: break-all; }
 
-  /* Controls */
+  /* Inputs */
   select, input[type="text"], input[type="search"] {
     background: var(--input-bg);
     border: 1px solid var(--input-border);
     color: var(--text);
     border-radius: 8px;
     padding: 6px 10px;
-    font-family: inherit;
     font-size: 13px;
     outline: none;
     transition: border-color 0.15s, box-shadow 0.15s;
@@ -208,16 +203,10 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  select { min-width: 150px; cursor: pointer; }
+  select { min-width: 132px; cursor: pointer; }
 
-  /* Toggle Switch */
-  .switch {
-    position: relative;
-    display: inline-block;
-    width: 40px;
-    height: 22px;
-    flex-shrink: 0;
-  }
+  /* macOS-style Switch */
+  .switch { position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .slider {
     position: absolute;
@@ -230,44 +219,44 @@
   .slider::before {
     content: "";
     position: absolute;
-    width: 16px;
-    height: 16px;
-    left: 3px;
-    top: 3px;
+    width: 18px;
+    height: 18px;
+    left: 2px;
+    top: 2px;
     border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
     transition: transform 0.18s cubic-bezier(.4, 0, .2, 1);
   }
   .switch input:checked + .slider { background: var(--accent); }
-  .switch input:checked + .slider::before { transform: translateX(18px); }
+  .switch input:checked + .slider::before { transform: translateX(16px); }
 
-  /* Segmented control */
+  /* macOS-style Segmented control */
   .segmented {
     display: inline-flex;
-    background: var(--input-bg);
-    border: 1px solid var(--card-border);
+    background: var(--seg-bg);
     border-radius: 8px;
-    padding: 2px;
+    padding: 2.5px;
     gap: 2px;
+    flex-shrink: 0;
   }
   .seg-btn {
     border: none;
     background: transparent;
     color: var(--text-2);
-    padding: 4px 10px;
+    padding: 4.5px 11px;
     border-radius: 6px;
     font-size: 12.5px;
-    font-family: inherit;
     cursor: pointer;
     font-weight: 500;
-    transition: all 0.14s;
+    transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+    white-space: nowrap;
   }
   .seg-btn:hover { color: var(--text); }
   .seg-btn.active {
-    background: var(--card);
+    background: var(--seg-active);
     color: var(--text);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
     font-weight: 600;
   }
 
@@ -275,30 +264,30 @@
   .btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
-    padding: 7px 13px;
+    padding: 6.5px 13px;
     border-radius: 8px;
     border: 1px solid var(--input-border);
-    background: var(--card);
+    background: var(--card-elev);
     color: var(--text);
-    font-family: inherit;
-    font-size: 12.8px;
+    font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
     transition: all 0.14s;
     white-space: nowrap;
   }
-  .btn:hover { background: var(--hover); }
+  .btn:hover { filter: brightness(1.06); }
   .btn:active { transform: scale(0.98); }
   .btn-primary {
     background: var(--accent);
     border-color: transparent;
-    color: #fff;
+    color: #ffffff;
   }
-  .btn-primary:hover { filter: brightness(1.06); background: var(--accent); }
-  .btn-danger { color: var(--danger); border-color: rgba(229, 72, 77, 0.28); }
-  .btn-danger:hover { background: rgba(229, 72, 77, 0.10); }
-  .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+  .btn-primary:hover { filter: brightness(1.07); }
+  .btn-danger { color: var(--danger); border-color: rgba(229, 72, 77, 0.30); background: transparent; }
+  .btn-danger:hover { background: rgba(229, 72, 77, 0.12); }
+  .btn-sm { padding: 4.5px 10px; font-size: 12px; border-radius: 7px; }
   .btn-group { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
   /* Fuzzy grid */
@@ -306,21 +295,22 @@
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 8px;
-    padding: 12px 16px 14px;
-    border-top: 1px solid var(--divider);
+    padding: 13px 16px;
   }
   .fuzzy-chip {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 10px;
+    padding: 7.5px 11px;
     border-radius: 8px;
     background: var(--input-bg);
     border: 1px solid var(--card-border);
     cursor: pointer;
     font-size: 12.5px;
+    color: var(--text-2);
     transition: all 0.14s;
   }
+  .fuzzy-chip:hover { border-color: var(--input-border); color: var(--text); }
   .fuzzy-chip.on {
     background: var(--accent-soft);
     border-color: var(--accent);
@@ -331,13 +321,13 @@
   /* Playground */
   .pg-box { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .pg-input-row { display: flex; gap: 8px; }
-  .pg-input-row input { flex: 1; font-family: var(--font-mono); font-size: 14px; padding: 8px 12px; }
+  .pg-input-row input { flex: 1; font-family: var(--font-mono); font-size: 13.5px; padding: 8px 12px; }
   .pg-cand-bar {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
     align-items: center;
-    min-height: 36px;
+    min-height: 38px;
     padding: 6px 10px;
     background: var(--input-bg);
     border-radius: 9px;
@@ -357,10 +347,11 @@
     border-radius: 7px;
     cursor: pointer;
     font-size: 13.5px;
+    color: var(--text);
     transition: background 0.12s;
   }
   .pg-cand:hover { background: var(--hover); }
-  .pg-cand.first { background: var(--accent); color: #fff; font-weight: 600; }
+  .pg-cand.first { background: var(--accent); color: #ffffff; font-weight: 600; }
   .pg-output {
     min-height: 54px;
     padding: 10px 12px;
@@ -373,38 +364,107 @@
     color: var(--text);
   }
 
-  /* Appearance Live Preview Stage */
+  /* Appearance Live Preview Stage (matching macOS Sequoia ambient wallpaper stage) */
   .preview-stage {
-    padding: 26px 20px;
-    border-radius: 12px;
+    padding: 26px 22px 28px;
+    min-height: 156px;
+    border-radius: 14px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 12px;
-    background:
-      radial-gradient(circle at 20% 20%, rgba(14, 165, 233, 0.12), transparent 50%),
-      radial-gradient(circle at 80% 80%, rgba(7, 193, 96, 0.12), transparent 50%),
-      var(--input-bg);
+    background: linear-gradient(135deg, #e9eef7 0%, #f5eff7 52%, #e8f3ef 100%);
     border: 1px solid var(--card-border);
-    margin-bottom: 18px;
+    margin-bottom: 20px;
     position: relative;
+    transition: background 0.25s ease;
   }
   .preview-stage.dark-stage {
-    background:
-      radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.16), transparent 50%),
-      radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.14), transparent 50%),
-      #141518;
+    background: linear-gradient(135deg, #171b24 0%, #1d202c 55%, #162022 100%);
   }
-  .preview-badge {
+  .stage-theme-btn {
     position: absolute;
-    top: 10px;
+    top: 11px;
     right: 12px;
-    font-size: 11px;
-    color: var(--text-3);
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: rgba(255, 255, 255, 0.78);
+    color: #3a404c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .preview-stage.dark-stage .stage-theme-btn {
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.85);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  .stage-theme-btn:hover { transform: scale(1.06); }
+
+  .preview-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .preview-caret-line {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    padding-left: 4px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .preview-caret-bar {
+    width: 1.5px;
+    height: 15px;
+    border-radius: 1px;
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.15; } }
+
+  /* Live candidate panel inside preview */
+  .cand-panel {
+    transition: all 0.18s ease;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: var(--shadow-panel);
+  }
+  .cand-preedit-top {
+    font-weight: 500;
+    padding: 0 4px 6px;
+    margin-bottom: 6px;
+    letter-spacing: 0.1px;
+  }
+  .cand-items { display: flex; }
+  .cand-item {
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    transition: background 0.14s, transform 0.1s;
+    line-height: 1.25;
+  }
+  .cand-item:active { transform: scale(0.97); }
+  .cand-num {
+    font-variant-numeric: tabular-nums;
+    margin-right: 5px;
+    line-height: 1;
+  }
+  .cand-pager {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 4px;
+    padding-left: 8px;
   }
 
-  /* Visual style cards */
+  /* Visual style selector cards */
   .style-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -412,45 +472,102 @@
     padding: 14px;
   }
   .style-card {
-    padding: 12px;
+    position: relative;
+    padding: 11px 12px;
     border-radius: 10px;
     border: 1.5px solid var(--card-border);
-    background: var(--input-bg);
+    background: var(--card-elev);
+    color: var(--text);
     cursor: pointer;
-    transition: all 0.15s;
+    transition: border-color 0.15s, background 0.15s, transform 0.12s;
     text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
   }
-  .style-card:hover { border-color: rgba(128, 128, 128, 0.4); }
+  .style-card:hover { border-color: rgba(128, 128, 128, 0.42); }
   .style-card.active {
     border-color: var(--accent);
     background: var(--accent-soft);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
   }
-  .style-card-title { font-weight: 600; font-size: 13.5px; margin-bottom: 3px; }
-  .style-card-sub { font-size: 11.5px; color: var(--text-3); }
-
-  /* Accent dots */
-  .accent-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .accent-dot {
-    width: 24px;
-    height: 24px;
+  .style-mini {
+    height: 26px;
+    border-radius: 7px;
+    padding: 0 7px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+  }
+  .style-mini-pill {
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: #fff;
+    font-weight: 600;
+  }
+  .style-card-title { font-weight: 600; font-size: 13px; color: var(--text); }
+  .style-card-sub { font-size: 11px; color: var(--text-3); line-height: 1.3; }
+  .style-check {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 17px;
+    height: 17px;
     border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .style-card.active .style-check { display: flex; }
+
+  /* Accent presets (exact macOS labeled dots) */
+  .accent-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 8px;
+    padding: 14px 12px;
+  }
+  .accent-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    border: none;
+    background: transparent;
     cursor: pointer;
-    border: 2px solid transparent;
+    padding: 4px 2px;
+    border-radius: 8px;
+    transition: background 0.14s;
+  }
+  .accent-item:hover { background: var(--hover); }
+  .accent-circle {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
     transition: transform 0.14s, box-shadow 0.14s;
-    position: relative;
   }
-  .accent-dot:hover { transform: scale(1.12); }
-  .accent-dot.active {
-    box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--text);
+  .accent-item.active .accent-circle {
+    box-shadow: 0 0 0 2.5px var(--card), 0 0 0 4.5px var(--text);
   }
+  .accent-label { font-size: 11px; color: var(--text-2); white-space: nowrap; }
+  .accent-item.active .accent-label { color: var(--text); font-weight: 600; }
 
   /* Range slider */
   .range-wrap { display: flex; align-items: center; gap: 10px; }
-  input[type="range"] { width: 150px; accent-color: var(--accent); cursor: pointer; }
+  input[type="range"] { width: 170px; accent-color: var(--accent); cursor: pointer; }
   .range-val { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); min-width: 44px; text-align: right; }
 
-  /* Stats KPI grid */
+  /* KPI Grid */
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -461,13 +578,13 @@
     background: var(--card);
     border: 1px solid var(--card-border);
     border-radius: 11px;
-    padding: 12px 14px;
+    padding: 13px 14px;
     box-shadow: var(--shadow-sm);
   }
-  .kpi-val { font-size: 19px; font-weight: 700; font-family: var(--font-mono); letter-spacing: -0.5px; }
+  .kpi-val { font-size: 19px; font-weight: 700; font-family: var(--font-mono); letter-spacing: -0.5px; color: var(--text); }
   .kpi-label { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
 
-  /* List items & tags */
+  /* Pills, Lists, Forms */
   .pill {
     display: inline-flex;
     align-items: center;
@@ -478,11 +595,8 @@
     background: var(--accent-soft);
     color: var(--accent);
   }
-  .pill-muted {
-    background: var(--hover);
-    color: var(--text-2);
-  }
-  .scroll-list { max-height: 250px; overflow-y: auto; }
+  .pill-muted { background: var(--hover); color: var(--text-2); }
+  .scroll-list { max-height: 240px; overflow-y: auto; }
   .scroll-list::-webkit-scrollbar { width: 6px; }
   .scroll-list::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.25); border-radius: 3px; }
   .empty-tip { padding: 20px; text-align: center; color: var(--text-3); font-size: 12.5px; }
@@ -507,10 +621,9 @@
     color: var(--text-2);
     user-select: text;
     word-break: break-all;
-    margin-top: 4px;
+    margin-top: 5px;
   }
 
-  /* Shortcuts table */
   .kbd {
     font-family: var(--font-mono);
     font-size: 11.5px;
@@ -521,7 +634,6 @@
     color: var(--text);
   }
 
-  /* Toast */
   .toast {
     position: fixed;
     bottom: 20px;
@@ -531,7 +643,7 @@
     background: #1f2329;
     color: #fff;
     font-size: 13px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.30);
     opacity: 0;
     transform: translateY(10px);
     pointer-events: none;
@@ -548,39 +660,39 @@
   <!-- Sidebar -->
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-icon">流</div>
+      <img class="brand-img" src="data:image/png;base64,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" alt="FlowIME" />
       <div>
         <div class="brand-title">FlowIME</div>
-        <div class="brand-sub">v0.10.0 · Windows</div>
+        <div class="brand-sub">v0.11.0</div>
       </div>
     </div>
 
     <nav class="nav">
       <button class="nav-item active" data-tab="input">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
-        输入设置
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+        输入
       </button>
       <button class="nav-item" data-tab="appearance">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>
-        外观与皮肤
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2a10 10 0 1 0 0 20c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16a6 6 0 0 0 6-6c0-4.9-4.5-8.6-10-8.6z"/><circle cx="8" cy="10" r="1" fill="currentColor"/><circle cx="12" cy="7.5" r="1" fill="currentColor"/><circle cx="16" cy="10" r="1" fill="currentColor"/></svg>
+        外观
       </button>
       <button class="nav-item" data-tab="lexicon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-        词库与词包
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        词库
       </button>
       <button class="nav-item" data-tab="rules">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
         短语与规则
       </button>
       <button class="nav-item" data-tab="advanced">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         高级与存储
       </button>
     </nav>
 
     <div class="sidebar-footer">
-      <div><span class="status-dot"></span>C++20 核心就绪</div>
-      <div id="sidebar-entries" style="margin-top:3px;font-family:var(--font-mono);">加载词库统计中…</div>
+      <div><span class="status-dot"></span>输入法已就绪</div>
+      <div id="sidebar-entries" style="margin-top:4px;font-family:var(--font-mono);color:var(--text-3);">加载词库统计中…</div>
     </div>
   </aside>
 
@@ -589,91 +701,75 @@
     <!-- TAB 1: INPUT -->
     <section class="page active" id="page-input">
       <div class="page-header">
-        <div class="page-title">输入设置</div>
-        <div class="page-desc">拼音方案、候选分页、智能纠错与实时打字演练（修改即时热生效，无需重启输入法）</div>
+        <div class="page-title">输入</div>
       </div>
 
       <div class="section">
-        <div class="section-title">基础方案</div>
+        <div class="section-title">拼音方案</div>
         <div class="card">
           <div class="row">
-            <div class="row-info">
-              <div class="row-label">拼音方案</div>
-              <div class="row-sub">支持全拼与主流双拼方案，跨端一致解码</div>
+            <div class="row-info"><div class="row-label">输入方案</div></div>
+            <div class="segmented" id="cfg-schema-seg">
+              <button class="seg-btn" data-val="0">全拼</button>
+              <button class="seg-btn" data-val="1">小鹤双拼</button>
+              <button class="seg-btn" data-val="2">自然码</button>
+              <button class="seg-btn" data-val="3">微软双拼</button>
+              <button class="seg-btn" data-val="4">搜狗双拼</button>
             </div>
-            <select id="cfg-schema">
-              <option value="0">全拼（默认）</option>
-              <option value="1">小鹤双拼</option>
-              <option value="2">自然码双拼</option>
-              <option value="3">微软双拼</option>
-              <option value="4">搜狗双拼</option>
-            </select>
           </div>
           <div class="row">
-            <div class="row-info">
-              <div class="row-label">每页候选词数</div>
-              <div class="row-sub">候选窗单页显示的词条数量（3–9）</div>
-            </div>
+            <div class="row-info"><div class="row-label">每页候选数</div></div>
             <div class="segmented" id="cfg-pagesize"></div>
           </div>
           <div class="row">
-            <div class="row-info">
-              <div class="row-label">Shift 中英文切换</div>
-              <div class="row-sub">单击 Shift 快速在中/英文模式间切换</div>
+            <div class="row-info"><div class="row-label">Shift 切换中英文</div></div>
+            <div class="segmented" id="cfg-shift-seg">
+              <button class="seg-btn" data-val="0">左右均可</button>
+              <button class="seg-btn" data-val="1">仅左</button>
+              <button class="seg-btn" data-val="2">仅右</button>
+              <button class="seg-btn" data-val="3">禁用</button>
             </div>
-            <select id="cfg-shift">
-              <option value="0">左右 Shift 均可</option>
-              <option value="1">仅左 Shift</option>
-              <option value="2">仅右 Shift</option>
-              <option value="3">禁用 Shift 切换</option>
-            </select>
           </div>
         </div>
       </div>
 
       <div class="section">
-        <div class="section-title">标点与翻页</div>
+        <div class="section-title">输入习惯</div>
         <div class="card">
           <div class="row">
-            <div class="row-info"><div class="row-label">逗号 / 句号翻页（, / .）</div><div class="row-sub">候选中按逗号上翻页、句号下翻页（同时支持 - / =）</div></div>
-            <label class="switch"><input type="checkbox" id="cfg-comma"><span class="slider"></span></label>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">中文标点（Ctrl + . 切换）</div><div class="row-sub">开启后输出全角中文标点符号</div></div>
-            <label class="switch"><input type="checkbox" id="cfg-cnpunct"><span class="slider"></span></label>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">智能标点与成对引号</div><div class="row-sub">数字后自动输出小数点，引号自动左右配对</div></div>
-            <label class="switch"><input type="checkbox" id="cfg-smartpunct"><span class="slider"></span></label>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">繁体中文输出（Ctrl + Shift + F）</div><div class="row-sub">内置词级简繁歧义转换，零外部依赖</div></div>
-            <label class="switch"><input type="checkbox" id="cfg-trad"><span class="slider"></span></label>
-          </div>
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="section-title">智能解码与效率</div>
-        <div class="card">
-          <div class="row">
-            <div class="row-info"><div class="row-label">拼写手误纠错</div><div class="row-sub">容忍邻键误触、跨音节颠倒与漏键（如 niaho → 你好）</div></div>
+            <div class="row-info"><div class="row-label">拼写纠错</div><div class="row-sub">自动纠正邻键误触、漏键、多敲与倒序（支持全拼与双拼）</div></div>
             <label class="switch"><input type="checkbox" id="cfg-typo"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">中英自动空格</div><div class="row-sub">中文与英文/数字混排时自动补全优雅间距</div></div>
+            <div class="row-info"><div class="row-label">逗号句号翻页</div><div class="row-sub">输入拼音时按 , 上翻、. 下翻候选页</div></div>
+            <label class="switch"><input type="checkbox" id="cfg-comma"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">中文标点</div><div class="row-sub">按 Ctrl + . 快速切换中/英文标点；网址与邮箱自动半角直出</div></div>
+            <label class="switch"><input type="checkbox" id="cfg-cnpunct"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">繁体中文输出</div><div class="row-sub">按 Ctrl + Shift + F 快速切换简/繁体中文</div></div>
+            <label class="switch"><input type="checkbox" id="cfg-trad"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">智能标点与成对引号</div><div class="row-sub">数字后的小数点自动半角，中文引号自动左右交替</div></div>
+            <label class="switch"><input type="checkbox" id="cfg-smartpunct"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">中英自动空格</div><div class="row-sub">中英文与数字混排时自动插入优雅间距</div></div>
             <label class="switch"><input type="checkbox" id="cfg-autospace"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">中英混输</div><div class="row-sub">中文模式下直接召回常见英文单词</div></div>
+            <div class="row-info"><div class="row-label">中英混输</div><div class="row-sub">中文状态下直接召回常用英文单词</div></div>
             <label class="switch"><input type="checkbox" id="cfg-enmixed"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">声形辅助码筛选（;）</div><div class="row-sub">输入拼音后加分号与偏旁定位生僻字（如 li;m → 李）</div></div>
+            <div class="row-info"><div class="row-label">声形辅助码（;）</div><div class="row-sub">输入拼音后加分号与偏旁定位生僻字（如 li;m → 李）</div></div>
             <label class="switch"><input type="checkbox" id="cfg-aux"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">以词定字（[ / ]）</div><div class="row-sub">直接选取当前高亮候选词的首字或尾字</div></div>
+            <div class="row-info"><div class="row-label">以词定字（[ / ]）</div><div class="row-sub">按左右中括号直接选取当前候选的首字或尾字</div></div>
             <label class="switch"><input type="checkbox" id="cfg-bracket"><span class="slider"></span></label>
           </div>
           <div class="row">
@@ -681,15 +777,15 @@
             <label class="switch"><input type="checkbox" id="cfg-reranker"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">Emoji 语义联想</div><div class="row-sub">输入情绪或物体词语时推荐对应 Emoji</div></div>
+            <div class="row-info"><div class="row-label">Emoji 语义联想</div><div class="row-sub">输入情绪或物体词时附带推荐 Emoji</div></div>
             <label class="switch"><input type="checkbox" id="cfg-emoji"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">句尾下一词联想</div><div class="row-sub">上屏后根据高频搭配预测下一个词</div></div>
+            <div class="row-info"><div class="row-label">句尾下一词联想</div><div class="row-sub">上屏后按高频搭配推荐下一个词</div></div>
             <label class="switch"><input type="checkbox" id="cfg-predict"><span class="slider"></span></label>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">终端 / Vim 按 Esc 自动切英文</div><div class="row-sub">退出编辑模式时避免中文拦截快捷键</div></div>
+            <div class="row-info"><div class="row-label">终端 / Vim 按 Esc 自动切英文</div><div class="row-sub">退出编辑模式时自动回到英文状态</div></div>
             <label class="switch"><input type="checkbox" id="cfg-esc"><span class="slider"></span></label>
           </div>
         </div>
@@ -697,7 +793,7 @@
 
       <div class="section">
         <div class="section-title">
-          <span>模糊音设置</span>
+          <span>模糊音</span>
           <span class="pill" id="fuzzy-count">已启用 0 项</span>
         </div>
         <div class="card">
@@ -710,7 +806,7 @@
         <div class="card">
           <div class="pg-box">
             <div class="pg-input-row">
-              <input type="text" id="pg-input" placeholder="输入拼音体验 262.7 万词库（例如：chaosehngxindongt / weixinshurufa / v12*(3+4)）" />
+              <input type="text" id="pg-input" placeholder="输入拼音体验 262.7 万词库（如 chaosehngxindongt / weixinshurufa / v12*(3+4)）" />
               <button class="btn btn-primary" id="pg-commit">上屏首选</button>
               <button class="btn" id="pg-clear">清空</button>
             </div>
@@ -724,40 +820,55 @@
     <!-- TAB 2: APPEARANCE -->
     <section class="page" id="page-appearance">
       <div class="page-header">
-        <div class="page-title">外观与皮肤</div>
-        <div class="page-desc">6 套结构级视觉风格与主题色实时同步至 Windows TSF 候选窗，JSON 皮肤与 macOS 互通</div>
+        <div class="page-title">外观</div>
       </div>
 
       <div class="preview-stage" id="preview-stage">
-        <span class="preview-badge">实时候选窗预览</span>
-        <div id="live-cand-preview"></div>
+        <button class="stage-theme-btn" id="btn-toggle-stage" title="切换预览浅色/深色背景">
+          <svg id="stage-theme-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"></svg>
+        </button>
+        <div class="preview-wrap">
+          <div class="preview-caret-line" id="preview-caret-line">
+            <span id="preview-caret-text">jin'tian'tian'qi</span>
+            <span class="preview-caret-bar" id="preview-caret-bar"></span>
+          </div>
+          <div id="live-cand-preview"></div>
+        </div>
       </div>
 
       <div class="section">
-        <div class="section-title">
-          <span>视觉风格（结构预设）</span>
-          <div class="btn-group">
-            <button class="btn btn-sm" id="btn-import-skin">导入皮肤 (.json)</button>
-            <button class="btn btn-sm" id="btn-export-skin">导出皮肤 (.json)</button>
-          </div>
-        </div>
+        <div class="section-title">视觉风格</div>
         <div class="card">
           <div class="style-grid" id="style-grid"></div>
+          <div class="row" style="min-height:42px;padding:8px 16px;">
+            <div class="row-sub" id="style-active-desc" style="margin:0;">通透毛玻璃 · 实心胶囊</div>
+            <div class="btn-group">
+              <button class="btn btn-sm" id="btn-import-skin">导入皮肤…</button>
+              <button class="btn btn-sm" id="btn-export-skin">导出 JSON</button>
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="section">
-        <div class="section-title">主题色与明暗</div>
+        <div class="section-title">主题色</div>
+        <div class="card">
+          <div class="accent-grid" id="accent-grid"></div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">自定义强调色</div></div>
+            <div class="btn-group">
+              <input type="color" id="custom-color-picker" style="width:30px;height:26px;border:none;background:none;cursor:pointer;padding:0;" />
+              <label class="switch"><input type="checkbox" id="custom-color-toggle"><span class="slider"></span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">候选窗样式</div>
         <div class="card">
           <div class="row">
-            <div class="row-info">
-              <div class="row-label">主题高亮色</div>
-              <div class="row-sub">对全部 6 套视觉风格实时生效，支持自定义取色</div>
-            </div>
-            <div class="accent-row" id="accent-row"></div>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">明暗外观</div><div class="row-sub">跟随 Windows 系统深浅色或固定配色</div></div>
+            <div class="row-info"><div class="row-label">明暗模式</div></div>
             <div class="segmented" id="app-mode-seg">
               <button class="seg-btn" data-val="0">跟随系统</button>
               <button class="seg-btn" data-val="1">浅色瓷白</button>
@@ -765,14 +876,35 @@
             </div>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">候选排列方向</div><div class="row-sub">横排单行或竖排列表</div></div>
+            <div class="row-info"><div class="row-label">排列方向</div></div>
             <div class="segmented" id="app-layout-seg">
-              <button class="seg-btn" data-val="0">横排单行</button>
-              <button class="seg-btn" data-val="1">竖排列表</button>
+              <button class="seg-btn" data-val="0">横排</button>
+              <button class="seg-btn" data-val="1">竖排</button>
             </div>
           </div>
           <div class="row">
-            <div class="row-info"><div class="row-label">序号样式</div><div class="row-sub">候选词前的数字编号格式</div></div>
+            <div class="row-info"><div class="row-label">字号</div></div>
+            <div class="range-wrap">
+              <input type="range" id="app-fontsize" min="13" max="21" step="0.5" />
+              <span class="range-val" id="app-fontsize-val">15.5</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">圆角</div></div>
+            <div class="range-wrap">
+              <input type="range" id="app-radius" min="6" max="16" step="1" />
+              <span class="range-val" id="app-radius-val">12 px</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">不透明度</div></div>
+            <div class="range-wrap">
+              <input type="range" id="app-opacity" min="0.78" max="1.00" step="0.01" />
+              <span class="range-val" id="app-opacity-val">94%</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-info"><div class="row-label">序号样式</div></div>
             <div class="segmented" id="app-num-seg">
               <button class="seg-btn" data-val="0">1 2 3</button>
               <button class="seg-btn" data-val="1">1. 2. 3.</button>
@@ -780,35 +912,8 @@
               <button class="seg-btn" data-val="3">隐藏</button>
             </div>
           </div>
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="section-title">尺寸与细节</div>
-        <div class="card">
           <div class="row">
-            <div class="row-info"><div class="row-label">候选字体大小</div></div>
-            <div class="range-wrap">
-              <input type="range" id="app-fontsize" min="13" max="22" step="0.5" />
-              <span class="range-val" id="app-fontsize-val">15.5</span>
-            </div>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">窗口圆角半径</div></div>
-            <div class="range-wrap">
-              <input type="range" id="app-radius" min="4" max="18" step="1" />
-              <span class="range-val" id="app-radius-val">12px</span>
-            </div>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">候选窗不透明度</div></div>
-            <div class="range-wrap">
-              <input type="range" id="app-opacity" min="0.72" max="1.00" step="0.02" />
-              <span class="range-val" id="app-opacity-val">94%</span>
-            </div>
-          </div>
-          <div class="row">
-            <div class="row-info"><div class="row-label">显示顶部拼音栏</div><div class="row-sub">在候选窗内展示当前切分后的拼音预编辑文本</div></div>
+            <div class="row-info"><div class="row-label">显示顶部拼音栏</div></div>
             <label class="switch"><input type="checkbox" id="app-showpre"><span class="slider"></span></label>
           </div>
         </div>
@@ -818,8 +923,8 @@
     <!-- TAB 3: LEXICON -->
     <section class="page" id="page-lexicon">
       <div class="page-header">
-        <div class="page-title">词库与词包</div>
-        <div class="page-desc">262.7 万三层融合中华大词库 · 支持内置专业词包一键安装、外部词库导入与个人词管理</div>
+        <div class="page-title">词库</div>
+        <div class="page-desc">262.7 万三层融合中华大词库 · 支持内置专业词包一键安装与外部词库导入</div>
       </div>
 
       <div class="kpi-grid">
@@ -831,7 +936,7 @@
 
       <div class="section">
         <div class="section-title">内置专业扩展词包（免重启热加载）</div>
-        <div class="card" id="builtin-packs-card">
+        <div class="card">
           <div class="row">
             <div class="row-info">
               <div class="row-label">医学临床综合词库 <span class="pill">9.9 万条</span></div>
@@ -853,7 +958,7 @@
         <div class="section-title">
           <span>已加载词库包</span>
           <div class="btn-group">
-            <button class="btn btn-sm btn-primary" id="btn-import-pack">导入词库 (.scel / .yaml / .txt)</button>
+            <button class="btn btn-sm btn-primary" id="btn-import-pack">导入词库…</button>
             <button class="btn btn-sm" id="btn-open-packs">打开词库目录</button>
           </div>
         </div>
@@ -871,7 +976,7 @@
         <div class="card">
           <div class="inline-form">
             <input type="search" id="uw-search" placeholder="搜索个人词条或拼音…" />
-            <input type="text" id="uw-word" placeholder="新增词条（如：流光拼音）" style="max-width:170px;" />
+            <input type="text" id="uw-word" placeholder="新增词条" style="max-width:160px;" />
             <input type="text" id="uw-py" placeholder="拼音（留空自动注音）" style="max-width:165px;" />
             <button class="btn btn-primary btn-sm" id="btn-add-uw">添加</button>
           </div>
@@ -881,9 +986,7 @@
 
       <div class="section">
         <div class="section-title">已屏蔽词条</div>
-        <div class="card">
-          <div class="scroll-list" id="blocked-list"></div>
-        </div>
+        <div class="card"><div class="scroll-list" id="blocked-list"></div></div>
       </div>
     </section>
 
@@ -898,12 +1001,12 @@
         <div class="section-title">自定义短语（Snippets）</div>
         <div class="card">
           <div class="inline-form">
-            <input type="text" id="sn-code" placeholder="编码（如：email / rq）" style="max-width:140px;" />
-            <input type="text" id="sn-exp" placeholder="展开文本（如：hello@example.com）" />
+            <input type="text" id="sn-code" placeholder="编码（如 email / rq）" style="max-width:140px;" />
+            <input type="text" id="sn-exp" placeholder="展开文本（如 hello@example.com）" />
             <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-2);cursor:pointer;">
               <input type="checkbox" id="sn-dyn" /> 动态宏
             </label>
-            <button class="btn btn-primary btn-sm" id="btn-add-sn">保存短语</button>
+            <button class="btn btn-primary btn-sm" id="btn-add-sn">保存</button>
           </div>
           <div class="scroll-list" id="sn-list"></div>
         </div>
@@ -913,12 +1016,12 @@
         <div class="section-title">分应用默认中英文规则</div>
         <div class="card">
           <div class="inline-form">
-            <input type="text" id="ar-app" placeholder="应用进程名或标识（如 Code.exe / WindowsTerminal.exe）" />
+            <input type="text" id="ar-app" placeholder="应用进程名（如 Code.exe / WindowsTerminal.exe）" />
             <select id="ar-mode" style="min-width:110px;">
               <option value="false">默认英文</option>
               <option value="true">默认中文</option>
             </select>
-            <button class="btn btn-primary btn-sm" id="btn-add-ar">添加规则</button>
+            <button class="btn btn-primary btn-sm" id="btn-add-ar">添加</button>
           </div>
           <div class="scroll-list" id="ar-list"></div>
         </div>
@@ -929,7 +1032,6 @@
     <section class="page" id="page-advanced">
       <div class="page-header">
         <div class="page-title">高级与存储</div>
-        <div class="page-desc">自定义数据目录（彻底告别 C 盘占用）、CRDT 多端同步、打字统计与快捷键速查</div>
       </div>
 
       <div class="section">
@@ -948,7 +1050,7 @@
           <div class="row">
             <div class="row-info">
               <div class="row-label">用户数据目录（个人词库、词包、配置与皮肤）</div>
-              <div class="row-sub">支持迁移至 D 盘 / E 盘等任意位置，自动复制现有数据并即时通知输入法切换</div>
+              <div class="row-sub">可自由迁移至 D 盘 / E 盘等任意位置，自动迁移现有数据并即时同步输入法</div>
               <div class="path-box" id="path-userdata">—</div>
             </div>
           </div>
@@ -963,11 +1065,11 @@
       </div>
 
       <div class="section">
-        <div class="section-title">CRDT 多端无冲突目录同步（与 macOS 100% 互通）</div>
+        <div class="section-title">CRDT 多端目录同步（与 macOS 100% 互通）</div>
         <div class="card">
           <div class="row">
             <div class="row-info">
-              <div class="row-label">同步目录（可指向 OneDrive / iCloud Drive / 坚果云等网盘同步文件夹）</div>
+              <div class="row-label">同步目录（可指向 OneDrive / iCloud Drive / 坚果云目录）</div>
               <div class="path-box" id="sync-dir-display">—</div>
             </div>
             <div class="btn-group">
@@ -984,7 +1086,7 @@
           <button class="btn btn-sm btn-danger" id="btn-reset-stats">重置统计</button>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-val" id="ts-total">0</div><div class="kpi-label">累计上屏字数</div></div>
+          <div class="kpi-card"><div class="kpi-val" id="ts-total">0</div><div class="kpi-label">累计字数</div></div>
           <div class="kpi-card"><div class="kpi-val" id="ts-today">0</div><div class="kpi-label">今日字数</div></div>
           <div class="kpi-card"><div class="kpi-val" id="ts-autophrase">0</div><div class="kpi-label">自动造词</div></div>
           <div class="kpi-card"><div class="kpi-val" id="ts-typo">0</div><div class="kpi-label">纠错挽救</div></div>
@@ -1005,15 +1107,15 @@
       </div>
 
       <div class="section">
-        <div class="section-title">关于与更新</div>
+        <div class="section-title">关于</div>
         <div class="card">
           <div class="row">
             <div class="row-info">
-              <div class="row-label">FlowIME · 流光拼音 v0.10.0</div>
-              <div class="row-sub">100% 本地离线 · 零静默联网 · 开源项目 github.com/krintcal/FlowIME</div>
+              <div class="row-label">FlowIME · 流光拼音 v0.11.0</div>
+              <div class="row-sub">100% 本地离线 · 零静默联网 · github.com/krintcal/FlowIME</div>
             </div>
             <div class="btn-group">
-              <button class="btn btn-sm" id="btn-open-github">打开 GitHub Releases</button>
+              <button class="btn btn-sm" id="btn-open-github">查看 GitHub Releases</button>
               <button class="btn btn-sm" id="btn-reload-all">刷新状态</button>
             </div>
           </div>
@@ -1027,12 +1129,12 @@
 
 <script>
 const STYLES = [
-  { id: 0, title: "原生毛玻璃", sub: "通透亚克力 · 实心胶囊", preset: { theme: 1, radius: 12, opacity: 0.94, fontSize: 15.5, showPre: true } },
-  { id: 1, title: "灵动全胶囊", sub: "超级药丸 · 拼音内联", preset: { theme: 0, radius: 14, opacity: 0.98, fontSize: 16.0, showPre: true } },
-  { id: 2, title: "机械键帽", sub: "独立 3D 键帽 · 立体触感", preset: { theme: 2, radius: 8, opacity: 0.99, fontSize: 15.0, showPre: true } },
-  { id: 3, title: "纸感书卷", sub: "宣纸暖底 · 宋体书卷风", preset: { theme: 4, radius: 10, opacity: 0.99, fontSize: 15.5, showPre: true } },
-  { id: 4, title: "紧凑极客", sub: "高密度单行 · 利落小圆角", preset: { theme: 2, radius: 6, opacity: 0.95, fontSize: 14.5, showPre: false } },
-  { id: 5, title: "Claude 暖纸", sub: "象牙暖底 · 陶土珊瑚 · 衬线", preset: { theme: 5, radius: 12, opacity: 0.99, fontSize: 15.5, showPre: true } },
+  { id: 0, title: "原生毛玻璃", sub: "通透毛玻璃 · 实心胶囊", miniBg: "#252932", miniAcc: "#0a7aff", miniTxt: "#e5e7eb", miniPillRad: 5, preset: { theme: 1, radius: 12, opacity: 0.94, fontSize: 15.5, showPre: true } },
+  { id: 1, title: "灵动全胶囊", sub: "单行超级药丸 · 拼音内联", miniBg: "#1c2026", miniAcc: "#07c160", miniTxt: "#e5e7eb", miniPillRad: 99, preset: { theme: 0, radius: 14, opacity: 0.98, fontSize: 16.0, showPre: true } },
+  { id: 2, title: "机械键帽", sub: "独立 3D 键帽 · 立体触感", miniBg: "#22242a", miniAcc: "#575c66", miniTxt: "#e5e7eb", miniPillRad: 4, keycap: true, preset: { theme: 2, radius: 8, opacity: 0.99, fontSize: 15.0, showPre: true } },
+  { id: 3, title: "纸感书卷", sub: "宣纸暖底 · 宋体书卷风", miniBg: "#f7f1e3", miniAcc: "#e68f1f", miniTxt: "#3b2e21", miniPillRad: 5, preset: { theme: 4, radius: 10, opacity: 0.99, fontSize: 15.5, showPre: true } },
+  { id: 4, title: "紧凑极客", sub: "高密度单行 · 利落小圆角", miniBg: "#171a20", miniAcc: "#575c66", miniTxt: "#d1d5db", miniPillRad: 3, preset: { theme: 2, radius: 6, opacity: 0.95, fontSize: 14.5, showPre: false } },
+  { id: 5, title: "Claude 暖纸", sub: "象牙暖底 · 陶土珊瑚 · 衬线", miniBg: "#faf9f5", miniAcc: "#cc785c", miniTxt: "#141413", miniPillRad: 5, preset: { theme: 5, radius: 12, opacity: 0.99, fontSize: 15.5, showPre: true } },
 ];
 
 const ACCENTS = [
@@ -1066,6 +1168,8 @@ const state = {
     appearanceMode: 0, layout: 0, numberStyle: 0,
     fontSize: 15.5, cornerRadius: 12, panelOpacity: 0.94, showPreeditInPanel: true
   },
+  previewDark: window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches,
+  previewIdx: 0,
   paths: { installDir: "", userDir: "", syncDir: "", mode: "" },
   stats: {},
   typingStats: {},
@@ -1085,20 +1189,12 @@ function showToast(msg, isError = false) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = "toast"; }, 3200);
 }
-
 function post(action, payload = {}) {
-  if (window.chrome && window.chrome.webview) {
-    window.chrome.webview.postMessage({ action, ...payload });
-  }
+  if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage({ action, ...payload });
 }
-
 function hexToRgb01(hex) {
   const h = hex.replace("#", "");
-  return {
-    r: parseInt(h.slice(0, 2), 16) / 255,
-    g: parseInt(h.slice(2, 4), 16) / 255,
-    b: parseInt(h.slice(4, 6), 16) / 255,
-  };
+  return { r: parseInt(h.slice(0, 2), 16) / 255, g: parseInt(h.slice(2, 4), 16) / 255, b: parseInt(h.slice(4, 6), 16) / 255 };
 }
 function rgb01ToHex(r, g, b) {
   const f = v => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, "0");
@@ -1113,11 +1209,9 @@ function activeAccentHex() {
 function esc(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-function fmtNum(n) {
-  return Number(n || 0).toLocaleString("zh-CN");
-}
+function fmtNum(n) { return Number(n || 0).toLocaleString("zh-CN"); }
 
-// Tabs
+// Navigation
 document.querySelectorAll(".nav-item").forEach(btn => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".nav-item").forEach(b => b.classList.remove("active"));
@@ -1127,7 +1221,7 @@ document.querySelectorAll(".nav-item").forEach(btn => {
   });
 });
 
-// Build static UI controls once
+// Init static controls
 (function initControls() {
   const ps = document.getElementById("cfg-pagesize");
   for (let n = 3; n <= 9; n++) {
@@ -1139,36 +1233,47 @@ document.querySelectorAll(".nav-item").forEach(btn => {
     ps.appendChild(b);
   }
 
+  document.querySelectorAll("#cfg-schema-seg .seg-btn").forEach(b => {
+    b.onclick = () => { state.config.schema = Number(b.dataset.val); pushConfig(); renderConfig(); };
+  });
+  document.querySelectorAll("#cfg-shift-seg .seg-btn").forEach(b => {
+    b.onclick = () => { state.config.shiftMode = Number(b.dataset.val); pushConfig(); renderConfig(); };
+  });
+
   const fg = document.getElementById("fuzzy-grid");
   FUZZY_LIST.forEach(item => {
     const d = document.createElement("div");
     d.className = "fuzzy-chip";
     d.dataset.bit = String(item.bit);
     d.innerHTML = `<span>${item.label}</span><span class="fz-state">关</span>`;
-    d.onclick = () => {
-      state.config.fuzzyFlags = (state.config.fuzzyFlags || 0) ^ item.bit;
-      pushConfig();
-      renderConfig();
-    };
+    d.onclick = () => { state.config.fuzzyFlags = (state.config.fuzzyFlags || 0) ^ item.bit; pushConfig(); renderConfig(); };
     fg.appendChild(d);
   });
 
+  // 6 Style cards with crisp mini-thumbnails
   const sg = document.getElementById("style-grid");
   STYLES.forEach(s => {
     const c = document.createElement("button");
     c.className = "style-card";
     c.dataset.id = String(s.id);
-    c.innerHTML = `<div class="style-card-title">${s.title}</div><div class="style-card-sub">${s.sub}</div>`;
+    const pillCss = `background:${s.miniAcc};border-radius:${s.miniPillRad}px;${s.keycap ? "box-shadow:0 1.5px 0 rgba(0,0,0,0.5);" : ""}`;
+    const chipCss = s.keycap ? `background:rgba(255,255,255,0.12);padding:2px 5px;border-radius:4px;box-shadow:0 1.5px 0 rgba(0,0,0,0.45);` : "";
+    c.innerHTML = `
+      <span class="style-check">✓</span>
+      <div class="style-mini" style="background:${s.miniBg};border-radius:${s.miniPillRad === 99 ? 99 : 6}px;border:1px solid rgba(128,128,128,0.2);">
+        <span class="style-mini-pill" style="${pillCss}">1 流光</span>
+        <span style="color:${s.miniTxt};opacity:0.85;${chipCss}">2 拼音</span>
+        <span style="color:${s.miniTxt};opacity:0.55;">3 词</span>
+      </div>
+      <div>
+        <div class="style-card-title">${s.title}</div>
+        <div class="style-card-sub">${s.sub}</div>
+      </div>`;
     c.onclick = () => {
       const p = s.preset;
       Object.assign(state.appearance, {
-        visualStyle: s.id,
-        theme: p.theme,
-        useCustomAccent: false,
-        cornerRadius: p.radius,
-        panelOpacity: p.opacity,
-        fontSize: p.fontSize,
-        showPreeditInPanel: p.showPre,
+        visualStyle: s.id, theme: p.theme, useCustomAccent: false,
+        cornerRadius: p.radius, panelOpacity: p.opacity, fontSize: p.fontSize, showPreeditInPanel: p.showPre
       });
       pushAppearance();
       renderAppearance();
@@ -1176,27 +1281,25 @@ document.querySelectorAll(".nav-item").forEach(btn => {
     sg.appendChild(c);
   });
 
-  const ar = document.getElementById("accent-row");
+  // 6 Labeled Accent Dots (matching macOS SettingsWindow)
+  const ag = document.getElementById("accent-grid");
   ACCENTS.forEach(ac => {
-    const d = document.createElement("div");
-    d.className = "accent-dot";
-    d.title = ac.name;
-    d.style.background = ac.hex;
-    d.dataset.id = String(ac.id);
-    d.onclick = () => {
+    const b = document.createElement("button");
+    b.className = "accent-item";
+    b.dataset.id = String(ac.id);
+    b.innerHTML = `
+      <div class="accent-circle" style="background:${ac.hex};"><span class="ac-chk"></span></div>
+      <div class="accent-label">${ac.name}</div>`;
+    b.onclick = () => {
       state.appearance.theme = ac.id;
       state.appearance.useCustomAccent = false;
       pushAppearance();
       renderAppearance();
     };
-    ar.appendChild(d);
+    ag.appendChild(b);
   });
-  const picker = document.createElement("input");
-  picker.type = "color";
-  picker.id = "custom-color-picker";
-  picker.title = "自定义主题色";
-  picker.style.cssText = "width:28px;height:28px;border:none;background:none;cursor:pointer;padding:0;";
-  picker.oninput = (e) => {
+
+  document.getElementById("custom-color-picker").oninput = e => {
     const rgb = hexToRgb01(e.target.value);
     state.appearance.useCustomAccent = true;
     state.appearance.customR = rgb.r;
@@ -1205,20 +1308,32 @@ document.querySelectorAll(".nav-item").forEach(btn => {
     pushAppearance();
     renderAppearance();
   };
-  ar.appendChild(picker);
-
-  const bindSeg = (id, key) => {
-    document.querySelectorAll(`#${id} .seg-btn`).forEach(b => {
-      b.onclick = () => {
-        state.appearance[key] = Number(b.dataset.val);
-        pushAppearance();
-        renderAppearance();
-      };
-    });
+  document.getElementById("custom-color-toggle").onchange = e => {
+    state.appearance.useCustomAccent = e.target.checked;
+    pushAppearance();
+    renderAppearance();
   };
-  bindSeg("app-mode-seg", "appearanceMode");
-  bindSeg("app-layout-seg", "layout");
-  bindSeg("app-num-seg", "numberStyle");
+
+  document.querySelectorAll("#app-mode-seg .seg-btn").forEach(b => {
+    b.onclick = () => {
+      const v = Number(b.dataset.val);
+      state.appearance.appearanceMode = v;
+      if (v === 1) state.previewDark = false;
+      else if (v === 2) state.previewDark = true;
+      pushAppearance();
+      renderAppearance();
+    };
+  });
+  document.querySelectorAll("#app-layout-seg .seg-btn").forEach(b => {
+    b.onclick = () => { state.appearance.layout = Number(b.dataset.val); pushAppearance(); renderAppearance(); };
+  });
+  document.querySelectorAll("#app-num-seg .seg-btn").forEach(b => {
+    b.onclick = () => { state.appearance.numberStyle = Number(b.dataset.val); pushAppearance(); renderAppearance(); };
+  });
+  document.getElementById("btn-toggle-stage").onclick = () => {
+    state.previewDark = !state.previewDark;
+    renderAppearance();
+  };
 })();
 
 function pushConfig() {
@@ -1226,24 +1341,23 @@ function pushConfig() {
   const pgVal = document.getElementById("pg-input").value;
   if (pgVal) post("playgroundType", { text: pgVal });
 }
-
 function pushAppearance() {
   post("setAppearance", { appearance: state.appearance });
   applyUiAccent();
 }
-
 function applyUiAccent() {
   const hex = activeAccentHex();
   document.documentElement.style.setProperty("--accent", hex);
   const { r, g, b } = hexToRgb01(hex);
-  document.documentElement.style.setProperty("--accent-soft", `rgba(${Math.round(r*255)},${Math.round(g*255)},${Math.round(b*255)},0.13)`);
+  document.documentElement.style.setProperty("--accent-soft", `rgba(${Math.round(r*255)},${Math.round(g*255)},${Math.round(b*255)},0.15)`);
 }
 
 function renderConfig() {
   const c = state.config;
-  document.getElementById("cfg-schema").value = String(c.schema ?? 0);
-  document.getElementById("cfg-shift").value = String(c.shiftMode ?? 0);
+  document.querySelectorAll("#cfg-schema-seg .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === Number(c.schema || 0)));
+  document.querySelectorAll("#cfg-shift-seg .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === Number(c.shiftMode || 0)));
   document.querySelectorAll("#cfg-pagesize .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === Number(c.pageSize || 5)));
+
   document.getElementById("cfg-comma").checked = !!c.commaPeriodPaging;
   document.getElementById("cfg-cnpunct").checked = !!c.chinesePunctuation;
   document.getElementById("cfg-smartpunct").checked = !!c.smartPunctuation;
@@ -1261,8 +1375,7 @@ function renderConfig() {
   let cnt = 0;
   const fz = c.fuzzyFlags || 0;
   document.querySelectorAll("#fuzzy-grid .fuzzy-chip").forEach(el => {
-    const bit = Number(el.dataset.bit);
-    const on = (fz & bit) !== 0;
+    const on = (fz & Number(el.dataset.bit)) !== 0;
     if (on) cnt++;
     el.classList.toggle("on", on);
     el.querySelector(".fz-state").textContent = on ? "开" : "关";
@@ -1277,88 +1390,133 @@ function formatNum(style, idx) {
   return String(idx + 1);
 }
 
+window.selectPreviewCand = (idx) => {
+  state.previewIdx = idx;
+  renderAppearance();
+};
+
 function renderAppearance() {
   const a = state.appearance;
   applyUiAccent();
+  const stMeta = STYLES.find(x => x.id === a.visualStyle) || STYLES[0];
+  document.getElementById("style-active-desc").textContent = stMeta.sub;
   document.querySelectorAll("#style-grid .style-card").forEach(el => el.classList.toggle("active", Number(el.dataset.id) === a.visualStyle));
-  document.querySelectorAll("#accent-row .accent-dot").forEach(el => el.classList.toggle("active", !a.useCustomAccent && Number(el.dataset.id) === a.theme));
+  document.querySelectorAll("#accent-grid .accent-item").forEach(el => {
+    const sel = !a.useCustomAccent && Number(el.dataset.id) === a.theme;
+    el.classList.toggle("active", sel);
+    el.querySelector(".ac-chk").textContent = sel ? "✓" : "";
+  });
   document.getElementById("custom-color-picker").value = activeAccentHex();
+  document.getElementById("custom-color-toggle").checked = !!a.useCustomAccent;
   document.querySelectorAll("#app-mode-seg .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === a.appearanceMode));
   document.querySelectorAll("#app-layout-seg .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === a.layout));
   document.querySelectorAll("#app-num-seg .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === a.numberStyle));
   document.getElementById("app-fontsize").value = a.fontSize;
   document.getElementById("app-fontsize-val").textContent = Number(a.fontSize).toFixed(1);
   document.getElementById("app-radius").value = a.cornerRadius;
-  document.getElementById("app-radius-val").textContent = Math.round(a.cornerRadius) + "px";
+  document.getElementById("app-radius-val").textContent = Math.round(a.cornerRadius) + " px";
   document.getElementById("app-opacity").value = a.panelOpacity;
   document.getElementById("app-opacity-val").textContent = Math.round(a.panelOpacity * 100) + "%";
   document.getElementById("app-showpre").checked = !!a.showPreeditInPanel;
 
-  // Render live candidate preview
-  const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const dark = a.appearanceMode === 2 || (a.appearanceMode === 0 && sysDark);
+  // Stage dark/light resolution (matching macOS previewDarkMode behavior)
+  const dark = a.appearanceMode === 2 ? true : (a.appearanceMode === 1 ? false : state.previewDark);
   const stage = document.getElementById("preview-stage");
   stage.classList.toggle("dark-stage", dark);
+  document.getElementById("stage-theme-icon").innerHTML = dark
+    ? '<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
+    : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
 
   const acc = activeAccentHex();
+  const caretText = document.getElementById("preview-caret-text");
+  caretText.style.color = dark ? "rgba(255,255,255,0.85)" : "rgba(0,0,0,0.78)";
+  caretText.style.textDecoration = "underline";
+  caretText.style.textDecorationColor = acc;
+  caretText.style.textUnderlineOffset = "3px";
+  document.getElementById("preview-caret-bar").style.background = acc;
+
   const isPill = a.visualStyle === 1 && a.layout === 0;
   const isKeycap = a.visualStyle === 2;
   const isPaper = a.visualStyle === 3;
   const isGeek = a.visualStyle === 4;
   const isClaude = a.visualStyle === 5;
   const isVert = a.layout === 1;
+  const isSerif = isPaper || isClaude;
 
-  let bg = dark ? "#1e2024" : "#fbfcfe";
-  let border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.09)";
-  let txt = dark ? "#f0f2f6" : "#1c1e22";
-  let sub = dark ? "#aeb4c0" : "#626874";
-  let fontFam = 'var(--font-sans)';
-  if (isPaper) {
-    bg = dark ? "#2b2621" : "#f8f3e8";
-    border = dark ? "#5c4d3b" : "#d6c7ad";
-    txt = dark ? "#f1e9da" : "#2d241c";
-    sub = dark ? "#b4a590" : "#7a6a56";
-    fontFam = '"NSimSun", "Songti SC", Georgia, serif';
-  } else if (isClaude) {
-    bg = dark ? "#1e1d1b" : "#faf9f5";
-    border = dark ? "#36332f" : "#e6dfd8";
-    txt = dark ? "#f0eee8" : "#141413";
-    sub = dark ? "#a6a096" : "#767068";
-    fontFam = '"NSimSun", "Songti SC", Georgia, serif';
+  // Exact macOS SettingsWindow.swift palettes
+  let bg = dark ? `rgba(33,36,41,${(a.panelOpacity * 0.86).toFixed(2)})` : `rgba(255,255,255,${(a.panelOpacity * 0.84).toFixed(2)})`;
+  let border = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.09)";
+  let txt = dark ? "rgba(255,255,255,0.94)" : "rgba(0,0,0,0.88)";
+  let sub = dark ? "rgba(255,255,255,0.48)" : "rgba(0,0,0,0.44)";
+  let preTxt = dark ? "rgba(255,255,255,0.80)" : "rgba(0,0,0,0.70)";
+  let sep = dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.07)";
+
+  if (a.visualStyle === 1) {
+    bg = dark ? "rgba(26,28,33,0.92)" : "rgba(255,255,255,0.94)";
+    border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.08)";
   } else if (isKeycap) {
-    bg = dark ? "#1c1d21" : "#eceef2";
-    border = dark ? "#3e414a" : "#d0d4dc";
+    bg = dark ? "#1a1b1f" : "#e5e8ed";
+    border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+  } else if (isPaper) {
+    bg = dark ? "#221d17" : "#f7f1e3";
+    border = dark ? "#5c4d3b" : "#d6c7ad";
+    txt = dark ? "#f0e3cf" : "#3b2e21";
+    sub = dark ? "rgba(184,166,143,0.78)" : "rgba(115,94,71,0.68)";
+    preTxt = dark ? "#dfd0ba" : "#5b4834";
+  } else if (isClaude) {
+    bg = dark ? "#181715" : "#faf9f5";
+    border = dark ? "#2f2d29" : "#e6dfd8";
+    txt = dark ? "#faf9f5" : "#141413";
+    sub = dark ? "#a09d96" : "#6c6a64";
+    preTxt = dark ? "#d8d4cc" : "#4a4842";
+  } else if (isGeek) {
+    bg = dark ? "#171a1f" : "#f6f8fa";
+    border = dark ? "rgba(255,255,255,0.15)" : "rgba(0,0,0,0.10)";
   }
 
-  const rad = isPill ? 999 : (isGeek ? 6 : a.cornerRadius);
-  const pad = isGeek ? "5px 8px" : (isPill ? "6px 10px" : "9px 12px");
-  const sampleWords = ["流光拼音", "流光", "流感", "留观", "浏览"];
+  const effRadius = isPill ? 999 : (isGeek ? 6 : (isKeycap ? 10 : a.cornerRadius));
+  const pillRadius = isPill ? 999 : (isGeek ? 4 : (isKeycap ? 6 : Math.max(6, effRadius - 4)));
+  const pad = isGeek ? "6px 7px" : (isPill ? "8px 11px" : "8px 10px");
+  const fontFamCss = isSerif ? "var(--font-serif)" : "var(--font-sans)";
+
+  const sampleWords = ["今天天气", "今天", "今", "近", "进"];
   const itemsHtml = sampleWords.map((w, i) => {
-    const sel = i === 0;
+    const sel = (i === state.previewIdx);
     const num = formatNum(a.numberStyle, i);
-    const numHtml = num ? `<span style="font-family:var(--font-mono);font-size:${Math.max(11, a.fontSize - 3)}px;opacity:${sel ? 0.9 : 0.6};margin-right:5px;">${num}</span>` : "";
-    let itemStyle = `display:flex;align-items:center;padding:${isGeek ? "3px 8px" : "5px 11px"};border-radius:${isPill ? 999 : (isGeek ? 4 : Math.min(10, a.cornerRadius * 0.65))}px;font-size:${a.fontSize}px;font-family:${fontFam};color:${sel ? "#fff" : txt};font-weight:${sel ? 600 : 400};`;
-    if (isKeycap) {
-      itemStyle += `background:${sel ? acc : (dark ? "#303238" : "#fff")};box-shadow:0 2.5px 0 ${dark ? "rgba(0,0,0,0.55)" : "rgba(0,0,0,0.16)"};`;
-    } else if (sel) {
-      itemStyle += `background:${acc};`;
-    }
-    return `<div style="${itemStyle}">${numHtml}<span>${w}</span></div>`;
+    const numCol = sel ? "rgba(255,255,255,0.88)" : sub;
+    const numHtml = num ? `<span class="cand-num" style="font-size:${Math.max(11, a.fontSize - 3)}px;color:${numCol};">${num}</span>` : "";
+    const keycapBg = dark ? "#2e3038" : "#fefefe";
+    const keycapLip = dark ? "rgba(0,0,0,0.85)" : "#bdc2cc";
+    const itemBg = sel ? acc : (isKeycap ? keycapBg : "transparent");
+    const itemBorder = (isKeycap && !sel) ? `border:0.8px solid ${dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)"};` : "";
+    const itemShadow = (isKeycap && !sel) ? `box-shadow:0 2.2px 0 ${keycapLip};` : "";
+    const hPad = isGeek ? 7 : (isPill ? 11 : 10);
+    const vPad = isGeek ? 4 : 5.5;
+    return `<button class="cand-item" onclick="selectPreviewCand(${i})" style="padding:${vPad}px ${hPad}px;border-radius:${pillRadius}px;background:${itemBg};color:${sel ? "#ffffff" : txt};font-size:${a.fontSize}px;font-family:${fontFamCss};font-weight:${sel ? 600 : 400};${itemBorder}${itemShadow}">${numHtml}<span>${w}</span></button>`;
   }).join("");
 
   const preInline = isPill && a.showPreeditInPanel
-    ? `<div style="padding:3px 10px;border-radius:999px;background:${acc}24;color:${acc};font-family:var(--font-mono);font-size:${Math.max(11, a.fontSize - 2.5)}px;font-weight:600;margin-right:4px;">liu'guang'pin'yin</div>`
+    ? `<span style="padding:4px 10px;border-radius:999px;background:${acc}26;color:${acc};font-size:${Math.max(11.5, a.fontSize - 2.4)}px;font-weight:600;margin-right:2px;">jin'tian'tian'qi</span>`
     : "";
   const preTop = !isPill && a.showPreeditInPanel
-    ? `<div style="font-family:var(--font-mono);font-size:${Math.max(11.5, a.fontSize - 2.5)}px;color:${sub};padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid ${dark ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.07)"};">liu'guang'pin'yin</div>`
+    ? `<div class="cand-preedit-top" style="font-size:${Math.max(12, a.fontSize - 2.2)}px;color:${preTxt};border-bottom:1px solid ${sep};">jin'tian'tian'qi</div>`
+    : "";
+
+  const pagerHtml = !isVert
+    ? `<div class="cand-pager" style="border-left:1px solid ${sep};">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="${sub}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.4;"><polyline points="15 18 9 12 15 6"/></svg>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="${txt}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.78;"><polyline points="9 18 15 12 9 6"/></svg>
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="${acc}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </div>`
     : "";
 
   document.getElementById("live-cand-preview").innerHTML = `
-    <div style="background:${bg};border:1px solid ${border};border-radius:${rad}px;padding:${pad};opacity:${a.panelOpacity};box-shadow:var(--shadow-md);min-width:${isVert ? "210px" : "auto"};transition:all 0.16s;">
+    <div class="cand-panel" style="background:${bg};border:1px solid ${border};border-radius:${effRadius}px;padding:${pad};min-width:${isVert ? "200px" : "auto"};">
       ${preTop}
-      <div style="display:flex;flex-direction:${isVert ? "column" : "row"};gap:${isGeek ? 3 : 5}px;align-items:${isVert ? "stretch" : "center"};">
+      <div class="cand-items" style="flex-direction:${isVert ? "column" : "row"};gap:${isGeek ? 3 : (isKeycap ? 6 : 5)}px;align-items:${isVert ? "stretch" : "center"};">
         ${preInline}
         ${itemsHtml}
+        ${pagerHtml}
       </div>
     </div>`;
 }
@@ -1369,13 +1527,12 @@ function renderLexicon() {
   document.getElementById("stat-bigrams").textContent = fmtNum(s.bigrams);
   document.getElementById("stat-trigrams").textContent = fmtNum(s.trigrams);
   document.getElementById("stat-english").textContent = fmtNum(s.english);
-  document.getElementById("sidebar-entries").textContent = `${fmtNum(s.entries)} 词条 · 0.31ms`;
+  document.getElementById("sidebar-entries").textContent = `${fmtNum(s.entries)} 词条`;
 
   const pl = document.getElementById("packs-list");
-  if (!state.packs.length) {
-    pl.innerHTML = `<div class="empty-tip">暂无词库包</div>`;
-  } else {
-    pl.innerHTML = state.packs.map(p => `
+  pl.innerHTML = !state.packs.length
+    ? `<div class="empty-tip">暂无词库包</div>`
+    : state.packs.map(p => `
       <div class="row">
         <div class="row-info">
           <div class="row-label">${esc(p.name)} ${p.isSystem ? '<span class="pill">系统核心</span>' : '<span class="pill pill-muted">扩展包</span>'}</div>
@@ -1388,13 +1545,11 @@ function renderLexicon() {
           `}
         </div>
       </div>`).join("");
-  }
 
   const uw = document.getElementById("uw-list");
-  if (!state.userWords.length) {
-    uw.innerHTML = `<div class="empty-tip">暂无匹配的个人词条（打字后自动学习或上方手动添加）</div>`;
-  } else {
-    uw.innerHTML = state.userWords.map(w => `
+  uw.innerHTML = !state.userWords.length
+    ? `<div class="empty-tip">暂无匹配的个人词条（打字后自动学习或上方手动添加）</div>`
+    : state.userWords.map(w => `
       <div class="row">
         <div class="row-info">
           <div class="row-label">${esc(w.word)} ${w.pinned ? '<span class="pill">置顶</span>' : ""}</div>
@@ -1405,52 +1560,38 @@ function renderLexicon() {
           <button class="btn btn-sm btn-danger" onclick="deleteUserWord('${esc(w.pinyin)}','${esc(w.word)}')">删除</button>
         </div>
       </div>`).join("");
-  }
 
   const bl = document.getElementById("blocked-list");
-  if (!state.blockedWords.length) {
-    bl.innerHTML = `<div class="empty-tip">暂无已屏蔽词条</div>`;
-  } else {
-    bl.innerHTML = state.blockedWords.map(w => `
+  bl.innerHTML = !state.blockedWords.length
+    ? `<div class="empty-tip">暂无已屏蔽词条</div>`
+    : state.blockedWords.map(w => `
       <div class="row">
-        <div class="row-info">
-          <div class="row-label">${esc(w.word)}</div>
-          <div class="row-sub">${esc(w.pinyin)}</div>
-        </div>
+        <div class="row-info"><div class="row-label">${esc(w.word)}</div><div class="row-sub">${esc(w.pinyin)}</div></div>
         <button class="btn btn-sm" onclick="unblockWord('${esc(w.pinyin)}','${esc(w.word)}')">恢复</button>
       </div>`).join("");
-  }
 }
 
 function renderRules() {
   const sn = document.getElementById("sn-list");
-  if (!state.snippets.length) {
-    sn.innerHTML = `<div class="empty-tip">暂无自定义短语</div>`;
-  } else {
-    sn.innerHTML = state.snippets.map(s => `
+  sn.innerHTML = !state.snippets.length
+    ? `<div class="empty-tip">暂无自定义短语</div>`
+    : state.snippets.map(s => `
       <div class="row">
-        <div class="row-info">
-          <div class="row-label"><span class="kbd">${esc(s.code)}</span> → ${esc(s.expansion)} ${s.isDynamic ? '<span class="pill">动态</span>' : ""}</div>
-        </div>
+        <div class="row-info"><div class="row-label"><span class="kbd">${esc(s.code)}</span> → ${esc(s.expansion)} ${s.isDynamic ? '<span class="pill">动态</span>' : ""}</div></div>
         <button class="btn btn-sm btn-danger" onclick="deleteSnippet('${esc(s.code)}','${esc(s.expansion)}')">删除</button>
       </div>`).join("");
-  }
 
   const ar = document.getElementById("ar-list");
-  if (!state.appRules.length) {
-    ar.innerHTML = `<div class="empty-tip">暂无分应用默认中英文规则</div>`;
-  } else {
-    ar.innerHTML = state.appRules.map(r => `
+  ar.innerHTML = !state.appRules.length
+    ? `<div class="empty-tip">暂无分应用默认中英文规则</div>`
+    : state.appRules.map(r => `
       <div class="row">
-        <div class="row-info">
-          <div class="row-label">${esc(r.bundleId)}</div>
-        </div>
+        <div class="row-info"><div class="row-label">${esc(r.bundleId)}</div></div>
         <div class="btn-group">
           <span class="pill ${r.chineseMode ? "" : "pill-muted"}">${r.chineseMode ? "默认中文" : "默认英文"}</span>
           <button class="btn btn-sm btn-danger" onclick="deleteAppRule('${esc(r.bundleId)}')">删除</button>
         </div>
       </div>`).join("");
-  }
 }
 
 function renderAdvanced() {
@@ -1458,7 +1599,6 @@ function renderAdvanced() {
   document.getElementById("path-userdata").textContent = state.paths.userDir || "—";
   document.getElementById("sync-dir-display").textContent = state.paths.syncDir || "—";
   document.getElementById("storage-mode-badge").textContent = state.paths.mode || "默认目录";
-
   const ts = state.typingStats || {};
   document.getElementById("ts-total").textContent = fmtNum(ts.totalChars);
   document.getElementById("ts-today").textContent = fmtNum(ts.todayChars);
@@ -1466,22 +1606,12 @@ function renderAdvanced() {
   document.getElementById("ts-typo").textContent = fmtNum(ts.typoRescues);
 }
 
-// Event bindings — Config
-document.getElementById("cfg-schema").onchange = e => { state.config.schema = Number(e.target.value); pushConfig(); };
-document.getElementById("cfg-shift").onchange = e => { state.config.shiftMode = Number(e.target.value); pushConfig(); };
+// Config checkbox bindings
 [
-  ["cfg-comma", "commaPeriodPaging"],
-  ["cfg-cnpunct", "chinesePunctuation"],
-  ["cfg-smartpunct", "smartPunctuation"],
-  ["cfg-trad", "traditionalChinese"],
-  ["cfg-typo", "typoCorrection"],
-  ["cfg-autospace", "autoSpace"],
-  ["cfg-enmixed", "englishMixed"],
-  ["cfg-aux", "auxCodeEnabled"],
-  ["cfg-bracket", "bracketSelect"],
-  ["cfg-reranker", "rerankerEnabled"],
-  ["cfg-emoji", "emojiSuggestions"],
-  ["cfg-predict", "nextWordPrediction"],
+  ["cfg-comma", "commaPeriodPaging"], ["cfg-cnpunct", "chinesePunctuation"], ["cfg-smartpunct", "smartPunctuation"],
+  ["cfg-trad", "traditionalChinese"], ["cfg-typo", "typoCorrection"], ["cfg-autospace", "autoSpace"],
+  ["cfg-enmixed", "englishMixed"], ["cfg-aux", "auxCodeEnabled"], ["cfg-bracket", "bracketSelect"],
+  ["cfg-reranker", "rerankerEnabled"], ["cfg-emoji", "emojiSuggestions"], ["cfg-predict", "nextWordPrediction"],
   ["cfg-esc", "escAutoEnglish"],
 ].forEach(([id, key]) => {
   document.getElementById(id).onchange = e => {
@@ -1491,7 +1621,7 @@ document.getElementById("cfg-shift").onchange = e => { state.config.shiftMode = 
   };
 });
 
-// Event bindings — Appearance sliders
+// Appearance sliders & skin IO
 document.getElementById("app-fontsize").oninput = e => { state.appearance.fontSize = Number(e.target.value); renderAppearance(); pushAppearance(); };
 document.getElementById("app-radius").oninput = e => { state.appearance.cornerRadius = Number(e.target.value); renderAppearance(); pushAppearance(); };
 document.getElementById("app-opacity").oninput = e => { state.appearance.panelOpacity = Number(e.target.value); renderAppearance(); pushAppearance(); };
@@ -1501,12 +1631,7 @@ document.getElementById("btn-export-skin").onclick = () => post("exportSkin");
 
 // Playground
 document.getElementById("pg-input").oninput = e => post("playgroundType", { text: e.target.value });
-document.getElementById("pg-input").onkeydown = e => {
-  if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
-    post("playgroundSelect", { index: 0 });
-  }
-};
+document.getElementById("pg-input").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); post("playgroundSelect", { index: 0 }); } };
 document.getElementById("pg-commit").onclick = () => post("playgroundSelect", { index: 0 });
 document.getElementById("pg-clear").onclick = () => {
   state.pgOutput = "";
@@ -1516,13 +1641,15 @@ document.getElementById("pg-clear").onclick = () => {
   post("playgroundType", { text: "" });
 };
 
-// Lexicon actions
+// Lexicon / Rules / Advanced actions
 window.installBuiltinPack = (file, name) => post("installBuiltinPack", { file, name });
 window.togglePack = (id, enabled) => post("togglePack", { id, enabled });
 window.removePack = (id) => post("removePack", { id });
 window.pinUserWord = (pinyin, word, pinned) => post("pinUserWord", { pinyin, word, pinned, query: document.getElementById("uw-search").value });
 window.deleteUserWord = (pinyin, word) => post("deleteUserWord", { pinyin, word, query: document.getElementById("uw-search").value });
 window.unblockWord = (pinyin, word) => post("unblockWord", { pinyin, word });
+window.deleteSnippet = (code, expansion) => post("deleteSnippet", { code, expansion });
+window.deleteAppRule = (bundleId) => post("deleteAppRule", { bundleId });
 
 document.getElementById("btn-import-pack").onclick = () => post("importPackDialog");
 document.getElementById("btn-open-packs").onclick = () => post("openFolder", { target: "packs" });
@@ -1537,28 +1664,21 @@ document.getElementById("btn-add-uw").onclick = () => {
   document.getElementById("uw-word").value = "";
   document.getElementById("uw-py").value = "";
 };
-
-// Rules actions
-window.deleteSnippet = (code, expansion) => post("deleteSnippet", { code, expansion });
-window.deleteAppRule = (bundleId) => post("deleteAppRule", { bundleId });
 document.getElementById("btn-add-sn").onclick = () => {
   const code = document.getElementById("sn-code").value.trim();
   const expansion = document.getElementById("sn-exp").value.trim();
-  const isDynamic = document.getElementById("sn-dyn").checked;
   if (!code || !expansion) return showToast("请输入短语编码与展开文本", true);
-  post("upsertSnippet", { code, expansion, isDynamic });
+  post("upsertSnippet", { code, expansion, isDynamic: document.getElementById("sn-dyn").checked });
   document.getElementById("sn-code").value = "";
   document.getElementById("sn-exp").value = "";
 };
 document.getElementById("btn-add-ar").onclick = () => {
   const bundleId = document.getElementById("ar-app").value.trim();
-  const chineseMode = document.getElementById("ar-mode").value === "true";
   if (!bundleId) return showToast("请输入应用进程名或标识", true);
-  post("setAppRule", { bundleId, chineseMode });
+  post("setAppRule", { bundleId, chineseMode: document.getElementById("ar-mode").value === "true" });
   document.getElementById("ar-app").value = "";
 };
 
-// Advanced & Storage actions
 document.getElementById("btn-open-install").onclick = () => post("openFolder", { target: "install" });
 document.getElementById("btn-open-userdata").onclick = () => post("openFolder", { target: "user" });
 document.getElementById("btn-change-datadir").onclick = () => post("changeDataDir");
@@ -1569,7 +1689,6 @@ document.getElementById("btn-reset-stats").onclick = () => post("resetTypingStat
 document.getElementById("btn-open-github").onclick = () => post("openUrl", { url: "https://github.com/krintcal/FlowIME/releases" });
 document.getElementById("btn-reload-all").onclick = () => post("init");
 
-// Receive messages from C++ host
 if (window.chrome && window.chrome.webview) {
   window.chrome.webview.addEventListener("message", ev => {
     const msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;

@@ -106,6 +106,7 @@ if(WIN32)
 
     add_executable(FlowIMESettings WIN32
         platforms/windows/settings/FlowIMESettingsWin.cpp
+        platforms/windows/resources/FlowIME.rc
         "${FLOWIME_WIN_UI_HPP}"
     )
     target_include_directories(FlowIMESettings PRIVATE

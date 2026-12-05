@@ -1,8 +1,8 @@
-; FlowIME v0.10.0 Windows x64 Inno Setup Installer Script
+; FlowIME v0.11.0 Windows x64 Inno Setup Installer Script
 ; Compiles into FlowIME-Windows-x64-Setup.exe (automated in GitHub Actions)
 
 #define MyAppName "FlowIME"
-#define MyAppVersion "0.10.0"
+#define MyAppVersion "0.11.0"
 #define MyAppPublisher "FlowIME"
 #define MyAppExeName "FlowIMESettings.exe"
 
@@ -21,6 +21,8 @@ SolidCompression=yes
 PrivilegesRequired=admin
 OutputDir=..\..\..\dist
 OutputBaseFilename=FlowIME-Windows-x64-Setup
+SetupIconFile=..\resources\FlowIME.ico
+UninstallDisplayIcon={app}\FlowIMESettings.exe
 WizardStyle=modern
 
 [Languages]
