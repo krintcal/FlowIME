@@ -25,9 +25,9 @@
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.9.0</string>
+    <string>0.10.0</string>
     <key>CFBundleVersion</key>
-    <string>90</string>
+    <string>100</string>
     <key>InputMethodConnectionName</key>
     <string>FlowIME_1_Connection</string>
     <key>InputMethodServerControllerClass</key>
