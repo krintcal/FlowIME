@@ -1,4 +1,5 @@
 #include "flowime/sync.hpp"
+#include "flowime/utf8_path.hpp"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -84,7 +85,8 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
     }
 
     std::error_code ec;
-    fs::create_directories(sync_dir, ec);
+    const fs::path sync_root = utf8_to_fs_path(sync_dir);
+    fs::create_directories(sync_root, ec);
     if (ec) {
         report.success = false;
         report.message = "无法创建同步目录: " + ec.message();
@@ -95,9 +97,9 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
 
     // 1. Pull & CRDT-merge all peer device snapshots in sync_dir
     std::vector<CrdtOp> remote_ops;
-    for (const auto& entry : fs::directory_iterator(sync_dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(sync_root, ec)) {
         if (!entry.is_regular_file()) continue;
-        std::string fname = entry.path().filename().string();
+        std::string fname = fs_path_to_utf8(entry.path().filename());
         if (fname.size() > 13 && fname.compare(fname.size() - 13, 13, ".flowsync.tsv") == 0) {
             parse_sync_file(entry.path(), remote_ops);
         }
@@ -106,14 +108,14 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
 
     // 2. Atomically export local merged CRDT snapshot for this device
     auto local_ops = db.snapshot_all_crdt_ops();
-    fs::path final_path = fs::path(sync_dir) / (db.device_id() + ".flowsync.tsv");
-    fs::path tmp_path = fs::path(sync_dir) / (db.device_id() + ".flowsync.tmp");
+    fs::path final_path = sync_root / utf8_to_fs_path(db.device_id() + ".flowsync.tsv");
+    fs::path tmp_path = sync_root / utf8_to_fs_path(db.device_id() + ".flowsync.tmp");
 
     {
         std::ofstream ofs(tmp_path, std::ios::trunc);
         if (!ofs.is_open()) {
             report.success = false;
-            report.message = "无法写入同步文件: " + tmp_path.string();
+            report.message = "无法写入同步文件: " + fs_path_to_utf8(tmp_path);
             return report;
         }
         ofs << "# FlowIME CRDT Sync Snapshot v2 (device=" << db.device_id() << ")\n";
@@ -142,7 +144,7 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
 
     report.success = true;
     report.exported_ops = local_ops.size();
-    report.sync_file_path = final_path.string();
+    report.sync_file_path = fs_path_to_utf8(final_path);
     report.message = "双向同步完成（合并远端 " + std::to_string(report.imported_ops) +
                      " 条，导出本地 " + std::to_string(report.exported_ops) + " 条）";
     return report;

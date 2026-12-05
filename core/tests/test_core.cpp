@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "flowime/engine.hpp"
+#include "flowime/utf8_path.hpp"
 #include "flowime_c.h"
 #include <algorithm>
 #include <cassert>
@@ -560,11 +561,14 @@ int main(int argc, char** argv) {
         engine.reset();
 
         // 11h. Context-compound continuity before punctuation + long medical pack phrases
-        fs::path med_pack_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "医学临床综合词库.txt";
-        fs::path drug_pack_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "临床药品与原研药词库.txt";
+        fs::path data_root = fs::absolute(utf8_to_fs_path(data_dir)).lexically_normal();
+        if (data_root.filename().empty()) data_root = data_root.parent_path();
+        fs::path repo_root = data_root.parent_path().parent_path();
+        fs::path med_pack_txt = repo_root / "data" / "packs" / utf8_to_fs_path("医学临床综合词库.txt");
+        fs::path drug_pack_txt = repo_root / "data" / "packs" / utf8_to_fs_path("临床药品与原研药词库.txt");
         if (fs::exists(med_pack_txt) && fs::exists(drug_pack_txt)) {
-            auto med_res = engine.import_lexicon(med_pack_txt.string(), "医学临床综合词库", true);
-            auto drug_res = engine.import_lexicon(drug_pack_txt.string(), "临床药品与原研药词库", true);
+            auto med_res = engine.import_lexicon(fs_path_to_utf8(med_pack_txt), "医学临床综合词库", true);
+            auto drug_res = engine.import_lexicon(fs_path_to_utf8(drug_pack_txt), "临床药品与原研药词库", true);
             assert(med_res.success && drug_res.success);
             // Cross-commit context-compound: "粉红色" (no punctuation) + "paomotan" -> #1 "泡沫痰"
             auto r_fhs = type_string(engine, "fenhongse");

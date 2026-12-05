@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "flowime/engine.hpp"
+#include "flowime/utf8_path.hpp"
 #include <chrono>
 #include <filesystem>
 #include <iomanip>
@@ -35,10 +36,13 @@ int main(int argc, char** argv) {
     }
 
     // Load medical & drug packs if available to mirror real user environment
-    fs::path med_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "医学临床综合词库.txt";
-    fs::path drug_txt = fs::path(data_dir).parent_path().parent_path() / "data" / "packs" / "临床药品与原研药词库.txt";
-    if (fs::exists(med_txt)) engine.import_lexicon(med_txt.string(), "医学临床综合词库", true);
-    if (fs::exists(drug_txt)) engine.import_lexicon(drug_txt.string(), "临床药品与原研药词库", true);
+    fs::path data_root = fs::absolute(utf8_to_fs_path(data_dir)).lexically_normal();
+    if (data_root.filename().empty()) data_root = data_root.parent_path();
+    fs::path repo_root = data_root.parent_path().parent_path();
+    fs::path med_txt = repo_root / "data" / "packs" / utf8_to_fs_path("医学临床综合词库.txt");
+    fs::path drug_txt = repo_root / "data" / "packs" / utf8_to_fs_path("临床药品与原研药词库.txt");
+    if (fs::exists(med_txt)) engine.import_lexicon(fs_path_to_utf8(med_txt), "医学临床综合词库", true);
+    if (fs::exists(drug_txt)) engine.import_lexicon(fs_path_to_utf8(drug_txt), "临床药品与原研药词库", true);
 
     auto cfg = engine.get_config();
     cfg.next_word_prediction = false;

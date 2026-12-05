@@ -1,6 +1,7 @@
 #include "flowime/user_db.hpp"
 #include "flowime/lexicon.hpp"
 #include "flowime/pinyin.hpp"
+#include "flowime/utf8_path.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -67,7 +68,8 @@ uint64_t UserDatabase::bigram_key(std::string_view prev, std::string_view curr) 
 bool UserDatabase::open(const std::string& db_path) {
     close();
     std::error_code ec;
-    const bool file_existed = fs::exists(db_path, ec) && fs::file_size(db_path, ec) > 0;
+    const fs::path db_fs_path = utf8_to_fs_path(db_path);
+    const bool file_existed = fs::exists(db_fs_path, ec) && fs::file_size(db_fs_path, ec) > 0;
 
     if (sqlite3_open(db_path.c_str(), &db_) != SQLITE_OK) {
         if (db_) { sqlite3_close(db_); db_ = nullptr; }
@@ -88,10 +90,10 @@ bool UserDatabase::open(const std::string& db_path) {
 
     // Before migrating an existing older database, take a lossless backup snapshot (keep latest 3)
     if (file_existed && existing_ver < kCurrentSchemaVersion) {
-        fs::path src(db_path);
+        fs::path src = db_fs_path;
         fs::path bak_dir = src.parent_path() / "backups";
         fs::create_directories(bak_dir, ec);
-        fs::path bak_file = bak_dir / (src.filename().string() + ".v" + std::to_string(existing_ver) + ".bak");
+        fs::path bak_file = bak_dir / utf8_to_fs_path(fs_path_to_utf8(src.filename()) + ".v" + std::to_string(existing_ver) + ".bak");
         fs::copy_file(src, bak_file, fs::copy_options::overwrite_existing, ec);
         // Prune older snapshots beyond 3
         std::vector<fs::directory_entry> baks;

@@ -1,4 +1,5 @@
 #include "flowime/engine.hpp"
+#include "flowime/utf8_path.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -589,10 +590,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     // Load BOTH medical packs just like the user's real macOS setup!
-    fs::path med_txt = "data/packs/医学临床综合词库.txt";
-    fs::path drug_txt = "data/packs/临床药品与原研药词库.txt";
-    if (fs::exists(med_txt)) engine.import_lexicon(med_txt.string(), "医学临床综合词库", true);
-    if (fs::exists(drug_txt)) engine.import_lexicon(drug_txt.string(), "临床药品与原研药词库", true);
+    fs::path med_txt = utf8_to_fs_path("data/packs/医学临床综合词库.txt");
+    fs::path drug_txt = utf8_to_fs_path("data/packs/临床药品与原研药词库.txt");
+    if (fs::exists(med_txt)) engine.import_lexicon(fs_path_to_utf8(med_txt), "医学临床综合词库", true);
+    if (fs::exists(drug_txt)) engine.import_lexicon(fs_path_to_utf8(drug_txt), "临床药品与原研药词库", true);
 
     if (warm_mode) {
         // Simulate 30 days of real heavy typing: commit 20 ultra-common single chars 15-30x each!

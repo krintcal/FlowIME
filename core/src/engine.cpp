@@ -1,5 +1,6 @@
 #include "flowime/engine.hpp"
 #include "flowime/s2t.hpp"
+#include "flowime/utf8_path.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -67,8 +68,8 @@ bool FlowEngine::initialize(const std::string& data_dir, const std::string& user
     packs_dir_ = user_dir_ + "/packs";
 
     std::error_code ec;
-    fs::create_directories(user_dir_, ec);
-    fs::create_directories(packs_dir_, ec);
+    fs::create_directories(utf8_to_fs_path(user_dir_), ec);
+    fs::create_directories(utf8_to_fs_path(packs_dir_), ec);
 
     load_config_file();
 
@@ -78,7 +79,7 @@ bool FlowEngine::initialize(const std::string& data_dir, const std::string& user
     user_db_.open(user_dir_ + "/user.db");
 
     for (const auto& pack : user_db_.load_saved_packs()) {
-        if (fs::exists(pack.path, ec)) {
+        if (fs::exists(utf8_to_fs_path(pack.path), ec)) {
             lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
         }
     }
@@ -1262,7 +1263,7 @@ ImportResult FlowEngine::import_lexicon(const std::string& source_path, const st
     if (as_pack) {
         auto ts = std::chrono::duration_cast<std::chrono::milliseconds>(
                       std::chrono::system_clock::now().time_since_epoch()).count();
-        std::string safe_name = pack_name.empty() ? fs::path(source_path).stem().string() : pack_name;
+        std::string safe_name = pack_name.empty() ? fs_path_to_utf8(utf8_to_fs_path(source_path).stem()) : pack_name;
         std::string pack_id = "pack_" + std::to_string(ts);
         std::string out_file = packs_dir_ + "/" + pack_id + ".fpack";
 
@@ -1370,7 +1371,7 @@ bool FlowEngine::remove_pack(const std::string& pack_id) {
     }
     if (!lexicon_.remove_pack(pack_id)) return false;
     user_db_.delete_pack_state(pack_id);
-    if (!path_to_del.empty()) { std::error_code ec; fs::remove(path_to_del, ec); }
+    if (!path_to_del.empty()) { std::error_code ec; fs::remove(utf8_to_fs_path(path_to_del), ec); }
     if (decoder_) decoder_->invalidate_cache();
     return true;
 }
@@ -1409,7 +1410,7 @@ void FlowEngine::reload_from_disk() {
         if (!p.is_system) lexicon_.remove_pack(p.id);
     }
     for (const auto& pack : user_db_.load_saved_packs()) {
-        if (fs::exists(pack.path, ec)) lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
+        if (fs::exists(utf8_to_fs_path(pack.path), ec)) lexicon_.load_pack(pack.id, pack.name, pack.path, pack.enabled);
     }
     if (decoder_) decoder_->invalidate_cache();
 }
@@ -1417,7 +1418,7 @@ void FlowEngine::reload_from_disk() {
 void FlowEngine::flush() { user_db_.flush(); }
 
 void FlowEngine::load_config_file() {
-    std::ifstream ifs(user_dir_ + "/config.ini");
+    std::ifstream ifs(utf8_to_fs_path(user_dir_ + "/config.ini"));
     if (!ifs.is_open()) return;
     std::string line;
     while (std::getline(ifs, line)) {
@@ -1452,7 +1453,7 @@ void FlowEngine::load_config_file() {
 
 void FlowEngine::save_config_file() const {
     if (user_dir_.empty()) return;
-    std::ofstream ofs(user_dir_ + "/config.ini", std::ios::trunc);
+    std::ofstream ofs(utf8_to_fs_path(user_dir_ + "/config.ini"), std::ios::trunc);
     if (!ofs.is_open()) return;
     ofs << "schema=" << static_cast<uint32_t>(config_.schema) << "\n"
         << "fuzzy_flags=" << config_.fuzzy_flags << "\n"

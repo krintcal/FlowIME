@@ -1,5 +1,6 @@
 #include "flowime/lexicon.hpp"
 #include "flowime/pinyin.hpp"
+#include "flowime/utf8_path.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -243,7 +244,8 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
     size_t sz = 0;
 
 #ifdef _WIN32
-    HANDLE hFile = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    auto wpath = utf8_to_fs_path(path);
+    HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER fileSize{};
     if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < static_cast<LONGLONG>(sizeof(FDictHeader))) {
@@ -251,7 +253,7 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
         return false;
     }
     sz = static_cast<size_t>(fileSize.QuadPart);
-    HANDLE hMap = CreateFileMappingA(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (!hMap) {
         CloseHandle(hFile);
         return false;
@@ -1044,7 +1046,7 @@ bool BinaryDictionary::compile_to_file(
     hdr.string_pool_offset = offset;
     hdr.string_pool_size = string_pool.size();
 
-    std::ofstream ofs(output_path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(utf8_to_fs_path(output_path), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return false;
 
     auto write_padded = [&](uint64_t target_off, const void* data, size_t bytes) {
@@ -1177,7 +1179,7 @@ bool LexiconImporter::parse_scel(
     uint64_t& out_skipped,
     std::string& out_error
 ) {
-    std::ifstream ifs(path, std::ios::binary);
+    std::ifstream ifs(utf8_to_fs_path(path), std::ios::binary);
     if (!ifs.is_open()) { out_error = "无法打开 .scel 文件: " + path; return false; }
     std::vector<uint8_t> buf((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     if (buf.size() < 0x2628 || !(buf[0] == 0x40 && buf[1] == 0x15 && buf[2] == 0x00 && buf[3] == 0x00)) {
@@ -1244,7 +1246,7 @@ bool LexiconImporter::parse_text_or_rime(
     uint64_t& out_skipped,
     std::string& out_error
 ) {
-    std::ifstream ifs(path);
+    std::ifstream ifs(utf8_to_fs_path(path));
     if (!ifs.is_open()) { out_error = "无法打开词库文件: " + path; return false; }
 
     bool in_yaml_header = is_rime_yaml;
