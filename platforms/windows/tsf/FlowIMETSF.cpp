@@ -1317,6 +1317,15 @@ private:
     std::function<HRESULT(TfEditCookie)> action_;
 };
 
+bool same_com_object(IUnknown* a, IUnknown* b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    ComPtr<IUnknown> ua, ub;
+    return SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(ua.GetAddressOf()))) &&
+           SUCCEEDED(b->QueryInterface(IID_PPV_ARGS(ub.GetAddressOf()))) &&
+           ua.Get() == ub.Get();
+}
+
 HRESULT edit_text(ITfContext* ctx, TfEditCookie cookie, const std::wstring& text, bool undo) {
     if (text.empty()) return S_OK;
     if (text.size() > static_cast<size_t>(LONG_MAX)) return E_INVALIDARG;
@@ -1325,7 +1334,8 @@ HRESULT edit_text(ITfContext* ctx, TfEditCookie cookie, const std::wstring& text
         ComPtr<ITfInsertAtSelection> insert;
         HRESULT hr = ctx->QueryInterface(IID_PPV_ARGS(insert.GetAddressOf()));
         if (FAILED(hr)) return hr;
-        return insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY, text.data(), size, nullptr);
+        ComPtr<ITfRange> range;
+        return insert->InsertTextAtSelection(cookie, 0, text.data(), size, range.GetAddressOf());
     }
 
     TF_SELECTION selection{};
@@ -1523,11 +1533,14 @@ public:
             const auto key = key_down(vk, lp);
             if (!key.handle) return S_OK;
             const char text[] = {key.text, '\0'};
-            *eaten = run_engine(ctx, [&] {
+            in_key_event_ = true;
+            const bool consumed = run_engine(ctx, [&] {
                 return flow_engine_handle_key(engine_, key.code, key.modifiers, key.text ? text : nullptr);
-            }) ? TRUE : FALSE;
+            });
+            in_key_event_ = false;
+            *eaten = consumed ? TRUE : FALSE;
             return S_OK;
-        } catch (...) { return E_FAIL; }
+        } catch (...) { in_key_event_ = false; return E_FAIL; }
     }
     STDMETHODIMP OnTestKeyUp(ITfContext* ctx, WPARAM vk, LPARAM lp, BOOL* eaten) override {
         *eaten = shift_up(ctx, vk, lp) ? TRUE : FALSE;
@@ -1538,10 +1551,12 @@ public:
         if (!shift_up(ctx, vk, lp)) return S_OK;
         shift_pending_ = 0;
         try {
+            in_key_event_ = true;
             run_engine(ctx, [&] { return flow_engine_handle_key(engine_, FLOW_KEY_SHIFT_TOGGLE, 0, nullptr); });
+            in_key_event_ = false;
             *eaten = TRUE;
             return S_OK;
-        } catch (...) { return E_FAIL; }
+        } catch (...) { in_key_event_ = false; return E_FAIL; }
     }
     STDMETHODIMP OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) override { *eaten = FALSE; return S_OK; }
 
@@ -1570,7 +1585,7 @@ private:
     uint64_t last_reload_check_ms_ = 0, last_config_mtime_ = 0, last_appearance_mtime_ = 0;
     UINT shift_pending_ = 0;
     bool composing_ = false, predicting_ = false;
-    bool engine_busy_ = false, retire_engine_ = false;
+    bool engine_busy_ = false, retire_engine_ = false, in_key_event_ = false;
     const TfEditCookie* current_cookie_ = nullptr;
 
     void clear_focus() {
@@ -1589,12 +1604,12 @@ private:
         ComPtr<ITfDocumentMgr> doc;
         ComPtr<ITfContext> top;
         return SUCCEEDED(thread_mgr_->GetFocus(doc.GetAddressOf())) && doc &&
-            SUCCEEDED(doc->GetTop(top.GetAddressOf())) && top.Get() == ctx;
+            SUCCEEDED(doc->GetTop(top.GetAddressOf())) && same_com_object(top.Get(), ctx);
     }
 
     bool prepare_key(ITfContext* ctx) {
         if (engine_busy_ || !thread_mgr_ || !key_foreground_ || !thread_foreground_ || !ctx) return false;
-        if (active_ctx_.Get() != ctx) {
+        if (!same_com_object(active_ctx_.Get(), ctx)) {
             clear_focus();
             active_ctx_ = ctx;
         }
@@ -1605,7 +1620,7 @@ private:
 
     template<class Action>
     bool run_engine(ITfContext* ctx, Action action, const TfEditCookie* cookie = nullptr) {
-        if (!ctx || !engine_ || engine_busy_ || active_ctx_.Get() != ctx) return false;
+        if (!ctx || !engine_ || engine_busy_ || !same_com_object(active_ctx_.Get(), ctx)) return false;
         const uint64_t generation = focus_generation_;
         ComPtr<ITfTextInputProcessorEx> self(this);
         ComPtr<ITfContext> context(ctx);
@@ -1628,18 +1643,28 @@ private:
         const std::wstring text = utf8_to_wide(utf8);
         if (*utf8 && text.empty()) return false;
         auto ctx = active_ctx_;
-        if (!focused_context(ctx.Get())) return false;
-        if (current_cookie_) return edit_text(ctx.Get(), *current_cookie_, text, undo) == S_OK;
+        if (!ctx || !engine_ || !key_foreground_ || !thread_foreground_) return false;
+        if (!in_key_event_ && !focused_context(ctx.Get())) return false;
+        if (current_cookie_) return SUCCEEDED(edit_text(ctx.Get(), *current_cookie_, text, undo));
 
         const auto generation = focus_generation_;
+        const bool from_key = in_key_event_;
         ComPtr<ITfEditSession> session;
-        session.Attach(new EditSession([&, generation](TfEditCookie cookie) -> HRESULT {
-            if (generation != focus_generation_ || !focused_context(ctx.Get())) return TF_E_DISCONNECTED;
-            return edit_text(ctx.Get(), cookie, text, undo);
-        }));
+        session.Attach(new EditSession(
+            [this, self = ComPtr<ITfTextInputProcessorEx>(this), ctx, text, undo, generation, from_key](TfEditCookie cookie) -> HRESULT {
+                if (generation != focus_generation_) return TF_E_DISCONNECTED;
+                if (!from_key && !focused_context(ctx.Get())) return TF_E_DISCONNECTED;
+                return edit_text(ctx.Get(), cookie, text, undo);
+            }));
         HRESULT result = E_FAIL;
-        const HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READWRITE, &result);
-        return requested == S_OK && result == S_OK;
+        HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READWRITE, &result);
+        if (!undo && (requested == TF_E_SYNCHRONOUS || requested == TS_E_NOLOCK ||
+                      result == TF_E_SYNCHRONOUS || result == TS_E_NOLOCK)) {
+            result = E_FAIL;
+            requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
+            return SUCCEEDED(requested) && (requested == TS_S_ASYNC || SUCCEEDED(result));
+        }
+        return SUCCEEDED(requested) && SUCCEEDED(result);
     }
 
     void select_from_window(size_t index) {
