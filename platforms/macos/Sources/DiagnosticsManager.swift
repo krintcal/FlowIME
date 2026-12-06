@@ -81,7 +81,7 @@ final class DiagnosticsManager {
             }
         }
 
-        log("lifecycle", "Started \(processName) (v0.11.0, \(ProcessInfo.processInfo.operatingSystemVersionString))")
+        log("lifecycle", "Started \(processName) (v0.12.0, \(ProcessInfo.processInfo.operatingSystemVersionString))")
     }
 
     private static func writeCrashReportSync(_ content: String) {
@@ -137,7 +137,7 @@ final class DiagnosticsManager {
             let summary = """
             FlowIME Diagnostics Report (Privacy-Safe: No user.db or keystrokes included)
             ===========================================================================
-            Version: v0.11.0
+            Version: v0.12.0
             Generated: \(ISO8601DateFormatter().string(from: Date()))
             macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
             ActiveProcessors: \(ProcessInfo.processInfo.activeProcessorCount)
