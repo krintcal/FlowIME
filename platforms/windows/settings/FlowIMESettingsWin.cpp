@@ -830,6 +830,27 @@ void handle_web_message(const std::string& raw_json) {
         return;
     }
 
+    if (action == "winDrag") {
+        ReleaseCapture();
+        SendMessageW(g_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        return;
+    }
+
+    if (action == "winMinimize") {
+        ShowWindow(g_hwnd, SW_MINIMIZE);
+        return;
+    }
+
+    if (action == "winMaximize") {
+        ShowWindow(g_hwnd, IsZoomed(g_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        return;
+    }
+
+    if (action == "winClose") {
+        PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+        return;
+    }
+
     if (action == "resetTypingStats") {
         if (!g_engine) return;
         flow_engine_reset_typing_stats(g_engine);
@@ -903,7 +924,7 @@ public:
         ICoreWebView2Controller2* ctrl2 = nullptr;
         if (SUCCEEDED(g_webviewController->QueryInterface(__uuidof(ICoreWebView2Controller2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
             bool dark = flowwin::is_windows_dark_theme();
-            COREWEBVIEW2_COLOR bg = dark ? COREWEBVIEW2_COLOR{255, 22, 23, 26} : COREWEBVIEW2_COLOR{255, 244, 245, 247};
+            COREWEBVIEW2_COLOR bg = dark ? COREWEBVIEW2_COLOR{255, 21, 22, 24} : COREWEBVIEW2_COLOR{255, 246, 247, 249};
             ctrl2->put_DefaultBackgroundColor(bg);
             ctrl2->Release();
         }
@@ -974,11 +995,29 @@ private:
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (wp == TRUE) {
+                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                const LONG origTop = params->rgrc[0].top;
+                DefWindowProcW(hwnd, msg, wp, lp);
+                if (IsZoomed(hwnd)) {
+                    int by = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    params->rgrc[0].top = origTop + by;
+                } else {
+                    params->rgrc[0].top = origTop;
+                }
+                return 0;
+            }
+            break;
+        }
         case WM_SIZE:
             if (g_webviewController) {
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
                 g_webviewController->put_Bounds(rc);
+            }
+            if (g_webview) {
+                post_json(std::string("{\"type\":\"winState\",\"maximized\":") + (IsZoomed(hwnd) ? "true}" : "false}"));
             }
             return 0;
         case WM_GETMINMAXINFO: {
@@ -1016,7 +1055,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     wc.hIcon = hIconBig ? hIconBig : LoadIconW(hInst, MAKEINTRESOURCEW(101));
     wc.hIconSm = hIconSm ? hIconSm : wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(dark ? RGB(22, 23, 26) : RGB(244, 245, 247));
+    wc.hbrBackground = CreateSolidBrush(dark ? RGB(21, 22, 24) : RGB(246, 247, 249));
     wc.lpszClassName = L"FlowIMESettingsMainWnd";
     RegisterClassExW(&wc);
 
@@ -1035,6 +1074,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     DwmSetWindowAttribute(g_hwnd, 20, &useDark, sizeof(useDark));
     DWORD corner = 2;
     DwmSetWindowAttribute(g_hwnd, 33, &corner, sizeof(corner));
+    MARGINS margins{0, 0, 0, 1};
+    DwmExtendFrameIntoClientArea(g_hwnd, &margins);
+    SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
 
     ShowWindow(g_hwnd, nCmdShow);
     UpdateWindow(g_hwnd);
