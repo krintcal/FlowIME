@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sqlite3.h>
 #include <vector>
 
@@ -60,27 +62,122 @@ static void write_synthetic_scel(const std::string& path) {
     push_u16(0x6D4B); push_u16(0x8BD5); push_u16(0x8BCD);
     push_u16(2); push_u16(500);
 
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(utf8_to_fs_path(path), std::ios::binary | std::ios::trunc);
     ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
 }
 
+static void run_safety_regressions(const fs::path& root) {
+    UserDatabase unavailable;
+    assert(!unavailable.open(fs_path_to_utf8(root)));
+    assert(!unavailable.add_user_word("ce shi", "测试"));
+    assert(!unavailable.flush());
+    assert(!flow_engine_create(fs_path_to_utf8(root).c_str(), fs_path_to_utf8(root).c_str()));
+
+    const auto dict = root / utf8_to_fs_path("验证.fdict");
+    assert(!BinaryDictionary::compile_to_file(fs_path_to_utf8(dict),
+        {{"测试", "ce shi", std::numeric_limits<float>::quiet_NaN()}}, {}));
+    assert(BinaryDictionary::compile_to_file(fs_path_to_utf8(dict), {{"测试", "ce shi", -2.0f}}, {}));
+    BinaryDictionary mapped;
+    assert(mapped.load(fs_path_to_utf8(dict), false));
+    mapped.unload();
+    {
+        std::fstream file(dict, std::ios::binary | std::ios::in | std::ios::out);
+        // The FDICT003 header starts with 16 bytes of magic/version and seven 64-bit counts.
+        file.seekp(16 + 7 * 8);
+        constexpr uint64_t bad_offset = UINT64_MAX;
+        file.write(reinterpret_cast<const char*>(&bad_offset), sizeof(bad_offset));
+        file.close();
+        assert(file);
+    }
+    assert(!mapped.load(fs_path_to_utf8(dict), false));
+
+    const auto shared = fs_path_to_utf8(root / "shared.db");
+    UserDatabase writer, reader;
+    assert(writer.open(shared) && reader.open(shared));
+    assert(writer.block_word("ce shi", "测试"));
+    assert(writer.add_user_word("ce shi", "测试", true));
+    assert(reader.has_external_changes() && reader.reload_from_disk());
+    assert(!reader.is_blocked("ce shi", "测试") && !reader.has_external_changes());
+    assert(writer.set_user_word_pinned("ce shi", "测试", false));
+    reader.record_commit("ce shi", "测试");
+    assert(reader.flush() && reader.reload_from_disk());
+    const auto words = reader.search_user_words("测试");
+    assert(words.size() == 1 && !words[0].pinned && words[0].freq > 5.0);
+
+    const auto sync_dir = root / "crlf-sync";
+    fs::create_directory(sync_dir);
+    {
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        std::ofstream snapshot(sync_dir / "peer.flowsync.tsv", std::ios::binary);
+        snapshot << "peer\t" << now << "\tUPSERT_WORD\ttong bu\t同步\t5\t1\r\n"
+                 << "peer\t" << now << "\tUPSERT_WORD\twu xiao\t无效\tinf\t1\r\n";
+        snapshot.close();
+        assert(snapshot);
+    }
+    const auto synced = CrdtSyncEngine::sync_with_directory(reader, fs_path_to_utf8(sync_dir));
+    const auto imported = reader.search_user_words("同步");
+    assert(synced.success && synced.imported_ops == 1 && imported.size() == 1 && imported[0].pinned);
+    assert(reader.search_user_words("无效").empty());
+}
+
+static void test_host_edit(FlowEngine& engine) {
+    bool accept = false;
+    unsigned edits = 0;
+    engine.set_host_edit([&](const std::string& text, bool undo) {
+        assert(!text.empty());
+        ++edits;
+        if (undo) assert(accept);
+        return accept;
+    });
+    const auto before = engine.get_typing_stats().total_commits;
+    type_string(engine, "nihao");
+    const auto denied = engine.commit_raw();
+    assert(denied.composing && !denied.commit_text && edits == 1);
+    assert(engine.get_typing_stats().total_commits == before);
+    accept = true;
+    const auto accepted = engine.commit_raw();
+    assert(accepted.commit_text && edits == 2);
+    const auto undo = engine.handle_key(KeyEvent{KeyCode::UndoCommit, 0, {}});
+    assert(undo.composing && undo.delete_backward > 0 && edits == 3);
+    engine.set_host_edit({});
+    engine.reset_host_context();
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     if (argc < 3) {
         std::cerr << "Usage: test_core <data_dir> <sample_import_txt>\n";
         return 1;
     }
-    std::string data_dir = argv[1];
-    std::string sample_txt = argv[2];
-    std::string tmp_user = (fs::temp_directory_path() / "flowime_test_user_v2").string();
-    std::string tmp_user_b = (fs::temp_directory_path() / "flowime_test_user_v2_peer").string();
-    std::string tmp_sync = (fs::temp_directory_path() / "flowime_test_sync_dir").string();
+    const auto data_dir = fs_path_to_utf8(fs::path(argv[1]));
+    const auto sample_txt = fs_path_to_utf8(fs::path(argv[2]));
+    struct TempDirectory {
+        fs::path path;
+        ~TempDirectory() {
+            std::error_code cleanup;
+            fs::remove_all(path, cleanup);
+        }
+    };
+    const auto temp_path = temporary_sibling(fs::temp_directory_path() / "flowime-test");
+    if (!fs::create_directory(temp_path)) return 1;
+    TempDirectory temp{temp_path};
+    const auto tmp_user = fs_path_to_utf8(temp.path / "user");
+    const auto tmp_user_b = fs_path_to_utf8(temp.path / "peer");
+    const auto tmp_sync = fs_path_to_utf8(temp.path / "sync");
     std::error_code ec;
-    fs::remove_all(tmp_user, ec);
-    fs::remove_all(tmp_user_b, ec);
-    fs::remove_all(tmp_sync, ec);
 
+    run_safety_regressions(temp.path);
     FlowEngine engine;
     assert(engine.initialize(data_dir, tmp_user));
+    {
+        FlowEngine host_engine;
+        assert(host_engine.initialize(data_dir, fs_path_to_utf8(temp.path / "host")));
+        test_host_edit(host_engine);
+    }
 
     // Test 1: Full Pinyin & Long-Sentence Viterbi (FDICT003 quantized 3-gram)
     {
@@ -408,8 +505,8 @@ int main(int argc, char** argv) {
     // Test 9: Verify Mobile Profile FDICT003 (<= 35 MB) if present
     {
         std::string mobile_path = data_dir + "/mobile.fdict";
-        if (fs::exists(mobile_path, ec)) {
-            double mb = static_cast<double>(fs::file_size(mobile_path)) / (1024.0 * 1024.0);
+        if (fs::exists(utf8_to_fs_path(mobile_path), ec)) {
+            double mb = static_cast<double>(fs::file_size(utf8_to_fs_path(mobile_path))) / (1024.0 * 1024.0);
             BinaryDictionary mdict;
             assert(mdict.load(mobile_path, true));
             std::cout << "[PASS] Test 9: Mobile FDICT003 verified: " << mb << " MB ("
@@ -748,14 +845,14 @@ int main(int argc, char** argv) {
 
     // Test 12: Cross-Version SQLite Schema Migration & Automatic Backup Snapshot (v0.3 legacy -> v0.8)
     {
-        fs::path tmp_mig = fs::temp_directory_path() / "flowime_test_mig";
-        fs::remove_all(tmp_mig, ec);
+        fs::path tmp_mig = temp.path / "migration";
         fs::create_directories(tmp_mig, ec);
         fs::path legacy_db = tmp_mig / "user.db";
+        sqlite3* ldb = nullptr;
         {
-            sqlite3* ldb = nullptr;
-            assert(sqlite3_open(legacy_db.string().c_str(), &ldb) == SQLITE_OK);
+            assert(sqlite3_open(fs_path_to_utf8(legacy_db).c_str(), &ldb) == SQLITE_OK);
             const char* legacy_sql = R"SQL(
+                PRAGMA journal_mode = WAL;
                 PRAGMA user_version = 0;
                 CREATE TABLE user_words (
                     pinyin TEXT NOT NULL,
@@ -767,19 +864,27 @@ int main(int argc, char** argv) {
                 INSERT INTO user_words (pinyin, word, freq, last_used) VALUES ('ce shi ci', '旧版测试词', 12.0, 1700000000);
             )SQL";
             assert(sqlite3_exec(ldb, legacy_sql, nullptr, nullptr, nullptr) == SQLITE_OK);
-            sqlite3_close(ldb);
         }
         UserDatabase mig_db;
-        assert(mig_db.open(legacy_db.string()));
+        assert(mig_db.open(fs_path_to_utf8(legacy_db)));
+        sqlite3_close(ldb);
         std::vector<UserWordEntry> words;
         mig_db.lookup_exact("ce shi ci", 5, words);
         assert(!words.empty() && words[0].word == "旧版测试词");
         mig_db.close();
 
         // Verify backup snapshot was created and user_version bumped to 3
-        assert(fs::exists(tmp_mig / "backups" / "user.db.v0.bak"));
+        const auto backup = tmp_mig / "backups" / "user.db.v0.bak";
+        sqlite3* backup_db = nullptr;
+        assert(sqlite3_open_v2(fs_path_to_utf8(backup).c_str(), &backup_db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+        sqlite3_stmt* backup_word = nullptr;
+        assert(sqlite3_prepare_v2(backup_db, "SELECT word FROM user_words;", -1, &backup_word, nullptr) == SQLITE_OK);
+        assert(sqlite3_step(backup_word) == SQLITE_ROW);
+        assert(std::string(reinterpret_cast<const char*>(sqlite3_column_text(backup_word, 0))) == "旧版测试词");
+        sqlite3_finalize(backup_word);
+        sqlite3_close(backup_db);
         sqlite3* vdb = nullptr;
-        assert(sqlite3_open(legacy_db.string().c_str(), &vdb) == SQLITE_OK);
+        assert(sqlite3_open(fs_path_to_utf8(legacy_db).c_str(), &vdb) == SQLITE_OK);
         sqlite3_stmt* vst = nullptr;
         int ver_after = 0;
         if (sqlite3_prepare_v2(vdb, "PRAGMA user_version;", -1, &vst, nullptr) == SQLITE_OK) {
@@ -794,11 +899,10 @@ int main(int argc, char** argv) {
 
     // Test 13: Warm-UserDB (30-day Heavy Single-Char History) Anti-Poisoning & Log-Prob Invariant
     {
-        fs::path tmp_warm = fs::temp_directory_path() / "flowime_test_warm_userdb";
-        fs::remove_all(tmp_warm, ec);
+        fs::path tmp_warm = temp.path / "warm";
         fs::create_directories(tmp_warm, ec);
         FlowEngine warm_eng;
-        assert(warm_eng.initialize(data_dir, tmp_warm.string()));
+        assert(warm_eng.initialize(data_dir, fs_path_to_utf8(tmp_warm)));
         auto commit_char = [&](const std::string& py, const std::string& target) {
             warm_eng.reset();
             auto r = type_string(warm_eng, py);
@@ -838,7 +942,6 @@ int main(int argc, char** argv) {
         // Standalone single-char habit memory STILL works when typing the single syllable!
         assert_top1("ji", "级");
         assert_top1("wo", "我");
-        fs::remove_all(tmp_warm, ec);
         std::cout << "[PASS] Test 13: Warm-UserDB (30-day History) Anti-Poisoning & Log-Prob Invariant\n";
     }
 
@@ -876,9 +979,6 @@ int main(int argc, char** argv) {
         assert(p99 < p99_budget_us);
     }
 
-    fs::remove_all(tmp_user, ec);
-    fs::remove_all(tmp_user_b, ec);
-    fs::remove_all(tmp_sync, ec);
     std::cout << "ALL FLOWIME V2.0 TESTS & BENCHMARKS PASSED!\n";
     return 0;
 }

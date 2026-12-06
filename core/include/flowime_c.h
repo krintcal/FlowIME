@@ -171,6 +171,16 @@ FLOWIME_API void flow_engine_register_reranker(FlowEngineHandle* engine, FlowRer
 FLOWIME_API void flow_engine_reload_from_disk(FlowEngineHandle* engine);
 FLOWIME_API void flow_engine_flush(FlowEngineHandle* engine);
 
+// Optional native host edit. For undo, text is the exact previously inserted UTF-8.
+typedef bool (*FlowHostEditFn)(void* context, const char* text, bool undo);
+FLOWIME_API bool flow_engine_set_host_edit(FlowEngineHandle* engine, FlowHostEditFn edit, void* context);
+FLOWIME_API void flow_engine_reset_host_context(FlowEngineHandle* engine);
+FLOWIME_API bool flow_database_backup(const char* source_path, const char* destination_path);
+FLOWIME_API bool flow_engine_flush_checked(FlowEngineHandle* engine);
+FLOWIME_API bool flow_engine_can_undo(FlowEngineHandle* engine);
+FLOWIME_API bool flow_engine_has_external_db_changes(FlowEngineHandle* engine);
+FLOWIME_API void flow_engine_set_session_chinese_mode(FlowEngineHandle* engine, bool chinese_mode);
+
 FLOWIME_API void flow_string_free(char* str);
 
 #ifdef __cplusplus

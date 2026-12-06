@@ -5,7 +5,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
+#include <limits>
+#include <memory>
+#include <type_traits>
+#include <utility>
 #include <random>
 #include <sqlite3.h>
 #include <sstream>
@@ -47,13 +53,99 @@ std::string json_esc(std::string_view s) {
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    constexpr char hex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out.push_back(hex[(static_cast<unsigned char>(c) >> 4) & 0xf]);
+                    out.push_back(hex[static_cast<unsigned char>(c) & 0xf]);
+                } else {
+                    out.push_back(c);
+                }
+                break;
         }
     }
     return out;
 }
 
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+Statement prepare(sqlite3* db, const char* sql) {
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        stmt = nullptr;
+    }
+    return Statement(stmt, sqlite3_finalize);
+}
+
+std::string column_text(sqlite3_stmt* stmt, int column) {
+    const auto* text = sqlite3_column_text(stmt, column);
+    if (!text) return {};
+    return std::string(reinterpret_cast<const char*>(text), static_cast<size_t>(sqlite3_column_bytes(stmt, column)));
+}
+
+bool exec_sql(sqlite3* db, const char* sql) {
+    return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+
+int read_pragma(sqlite3* db, const char* sql) {
+    auto stmt = prepare(db, sql);
+    return stmt && sqlite3_step(stmt.get()) == SQLITE_ROW ? sqlite3_column_int(stmt.get(), 0) : -1;
+}
+
+bool ensure_column(sqlite3* db, const char* table, const char* column, const char* alter) {
+    int rc = sqlite3_table_column_metadata(db, nullptr, table, column, nullptr, nullptr,
+                                           nullptr, nullptr, nullptr);
+    return rc == SQLITE_OK || (rc == SQLITE_ERROR && exec_sql(db, alter));
+}
+
+bool backup_database(sqlite3* source, const std::string& path) {
+    sqlite3* dst = nullptr;
+    int rc = sqlite3_open(path.c_str(), &dst);
+    if (rc == SQLITE_OK) {
+        sqlite3_busy_timeout(dst, 3000);
+        auto* backup = sqlite3_backup_init(dst, "main", source, "main");
+        if (backup) {
+            rc = sqlite3_backup_step(backup, -1);
+            int finish = sqlite3_backup_finish(backup);
+            if (rc == SQLITE_DONE) rc = finish;
+        } else rc = sqlite3_errcode(dst);
+    }
+    int closed = sqlite3_close(dst);
+    return rc == SQLITE_OK && closed == SQLITE_OK;
+}
+
+bool valid_timestamp(int64_t ts) {
+    return ts >= 0 && ts <= now_epoch_sec() + 86400;
+}
+
+bool valid_frequency(double freq) {
+    return std::isfinite(freq) && freq > 0.0 && freq <= 1.0e12;
+}
+
+void decayed_increment(sqlite3_context* ctx, int, sqlite3_value** args) {
+    const double age = std::max(0.0, sqlite3_value_double(args[2]) - sqlite3_value_double(args[1]));
+    double freq = sqlite3_value_double(args[0]);
+    if (!valid_frequency(freq)) freq = 0.0;
+    sqlite3_result_double(ctx, std::min(1.0e12, freq * std::exp(-0.693147 * age /
+        (sqlite3_value_double(args[3]) * 86400.0)) + 1.0));
+}
+
 } // namespace
+
+bool valid_crdt_op(const CrdtOp& op) {
+    if (op.device_id.empty() || op.ts == 0 || !valid_timestamp(op.ts) || !std::isfinite(op.d1)) return false;
+    if (op.op == "UPSERT_WORD" || op.op == "UPSERT_BIGRAM") {
+        return !op.k1.empty() && !op.k2.empty() && valid_frequency(op.d1);
+    }
+    if (op.op == "UPSERT_SNIPPET") {
+        return !op.k1.empty() && !op.k2.empty() && op.d1 >= INT32_MIN &&
+            op.d1 <= INT32_MAX && std::trunc(op.d1) == op.d1;
+    }
+    if (op.op == "BLOCK_WORD") return !op.k2.empty();
+    return op.op == "SET_APP_MODE" && !op.k1.empty();
+}
 
 UserDatabase::UserDatabase() = default;
 
@@ -65,74 +157,81 @@ uint64_t UserDatabase::bigram_key(std::string_view prev, std::string_view curr) 
     return BinaryDictionary::hash_pair(prev, curr);
 }
 
+bool UserDatabase::backup_file(const std::string& source, const std::string& destination) {
+    if (source.empty() || destination.empty()) return false;
+    sqlite3* raw = nullptr;
+    const int rc = sqlite3_open_v2(source.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    return rc == SQLITE_OK && sqlite3_busy_timeout(db.get(), 3000) == SQLITE_OK &&
+        backup_database(db.get(), destination);
+}
+
 bool UserDatabase::open(const std::string& db_path) {
     close();
+    device_id_.clear();
     std::error_code ec;
-    const fs::path db_fs_path = utf8_to_fs_path(db_path);
-    const bool file_existed = fs::exists(db_fs_path, ec) && fs::file_size(db_fs_path, ec) > 0;
+    const fs::path path = utf8_to_fs_path(db_path);
+    const bool existed = fs::exists(path, ec);
+    if (ec || db_path.empty()) return false;
 
-    if (sqlite3_open(db_path.c_str(), &db_) != SQLITE_OK) {
-        if (db_) { sqlite3_close(db_); db_ = nullptr; }
+    auto fail = [&] {
+        sqlite3_close(db_);
+        db_ = nullptr;
         return false;
-    }
+    };
+    if (sqlite3_open(db_path.c_str(), &db_) != SQLITE_OK) return fail();
+    if (sqlite3_busy_timeout(db_, 3000) != SQLITE_OK) return fail();
 
-    constexpr int kCurrentSchemaVersion = 3;
-    int existing_ver = 0;
-    {
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_, "PRAGMA user_version;", -1, &st, nullptr) == SQLITE_OK) {
-            if (sqlite3_step(st) == SQLITE_ROW) {
-                existing_ver = sqlite3_column_int(st, 0);
-            }
-            sqlite3_finalize(st);
+    if (!exec_sql(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA temp_store=MEMORY;") ||
+        sqlite3_create_function_v2(db_, "flowime_increment", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                   nullptr, decayed_increment, nullptr, nullptr, nullptr) != SQLITE_OK ||
+        !exec_sql(db_, "BEGIN IMMEDIATE;")) return fail();
+
+    constexpr int schema_version = 3;
+    const int version = read_pragma(db_, "PRAGMA user_version;");
+    if (version < 0 || version > schema_version) return fail();
+    if (existed && version < schema_version && fs::file_size(path, ec) > 0) {
+        if (ec) return fail();
+        const auto backup_dir = path.parent_path() / "backups";
+        fs::create_directories(backup_dir, ec);
+        if (ec) return fail();
+        auto backup = backup_dir / path.filename();
+        backup += ".v" + std::to_string(version) + ".bak";
+        auto tmp = temporary_sibling(backup);
+        // The write lock prevents a competing upgrade while the read connection takes the snapshot.
+        if (backup_file(db_path, fs_path_to_utf8(tmp))) fs::rename(tmp, backup, ec);
+        else ec = std::make_error_code(std::errc::io_error);
+        if (ec) {
+            std::error_code cleanup;
+            fs::remove(tmp, cleanup);
+            return fail();
         }
     }
 
-    // Before migrating an existing older database, take a lossless backup snapshot (keep latest 3)
-    if (file_existed && existing_ver < kCurrentSchemaVersion) {
-        fs::path src = db_fs_path;
-        fs::path bak_dir = src.parent_path() / "backups";
-        fs::create_directories(bak_dir, ec);
-        fs::path bak_file = bak_dir / utf8_to_fs_path(fs_path_to_utf8(src.filename()) + ".v" + std::to_string(existing_ver) + ".bak");
-        fs::copy_file(src, bak_file, fs::copy_options::overwrite_existing, ec);
-        // Prune older snapshots beyond 3
-        std::vector<fs::directory_entry> baks;
-        for (const auto& entry : fs::directory_iterator(bak_dir, ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".bak") {
-                baks.push_back(entry);
-            }
-        }
-        if (baks.size() > 3) {
-            std::sort(baks.begin(), baks.end(), [](const auto& a, const auto& b) {
-                std::error_code e1, e2;
-                return a.last_write_time(e1) > b.last_write_time(e2);
-            });
-            for (size_t i = 3; i < baks.size(); ++i) {
-                fs::remove(baks[i].path(), ec);
-            }
-        }
+    if (!init_schema() ||
+        !ensure_column(db_, "user_words", "pinned", "ALTER TABLE user_words ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;") ||
+        !ensure_column(db_, "snippets", "is_dynamic", "ALTER TABLE snippets ADD COLUMN is_dynamic INTEGER NOT NULL DEFAULT 0;") ||
+        !ensure_column(db_, "snippets", "priority", "ALTER TABLE snippets ADD COLUMN priority INTEGER NOT NULL DEFAULT 100;") ||
+        !init_device_id() ||
+        (version < schema_version && !exec_sql(db_, "PRAGMA user_version=3;")) ||
+        !exec_sql(db_, "COMMIT;")) {
+        exec_sql(db_, "ROLLBACK;");
+        return fail();
     }
-
-    sqlite3_exec(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=3000; PRAGMA cache_size=-512; PRAGMA temp_store=MEMORY;", nullptr, nullptr, nullptr);
-    init_schema();
-    if (existing_ver < kCurrentSchemaVersion) {
-        // Idempotent column migrations for legacy v0.1-v0.3 databases missing newer columns
-        sqlite3_exec(db_, "ALTER TABLE user_words ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
-        sqlite3_exec(db_, "ALTER TABLE snippets ADD COLUMN is_dynamic INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
-        sqlite3_exec(db_, "ALTER TABLE snippets ADD COLUMN priority INTEGER NOT NULL DEFAULT 100;", nullptr, nullptr, nullptr);
-        std::string ver_sql = "PRAGMA user_version = " + std::to_string(kCurrentSchemaVersion) + ";";
-        sqlite3_exec(db_, ver_sql.c_str(), nullptr, nullptr, nullptr);
-    }
-    init_device_id();
-    load_caches_from_db();
-    seed_default_snippets();
-
+    data_version_ = read_pragma(db_, "PRAGMA data_version;");
+    if (data_version_ < 0 || !load_caches_from_db()) return fail();
     stop_worker_ = false;
+    write_failed_ = false;
+    cache_needs_reload_.store(false);
     worker_ = std::thread(&UserDatabase::worker_loop, this);
+    ready_.store(true);
+    if (!seed_default_snippets()) { close(); return false; }
     return true;
 }
 
 void UserDatabase::close() {
+    std::lock_guard mutation(mutation_mu_);
+    ready_.store(false);
     if (worker_.joinable()) {
         {
             std::lock_guard lk(queue_mu_);
@@ -141,13 +240,14 @@ void UserDatabase::close() {
         queue_cv_.notify_all();
         worker_.join();
     }
+    std::lock_guard db_lock(db_mu_);
     if (db_) {
         sqlite3_close(db_);
         db_ = nullptr;
     }
 }
 
-void UserDatabase::init_schema() {
+bool UserDatabase::init_schema() {
     const char* sql = R"SQL(
         CREATE TABLE IF NOT EXISTS meta (
             k TEXT PRIMARY KEY,
@@ -198,141 +298,119 @@ void UserDatabase::init_schema() {
             ts INTEGER NOT NULL
         );
     )SQL";
-    sqlite3_exec(db_, sql, nullptr, nullptr, nullptr);
+    return exec_sql(db_, sql);
 }
 
-void UserDatabase::init_device_id() {
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT v FROM meta WHERE k='device_id';", -1, &stmt, nullptr) == SQLITE_OK) {
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            device_id_ = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-        }
-        sqlite3_finalize(stmt);
-    }
-    if (device_id_.empty()) {
-        std::random_device rd;
-        std::mt19937_64 gen(rd());
-        std::ostringstream oss;
-        oss << "dev_" << std::hex << gen();
-        device_id_ = oss.str();
-        if (sqlite3_prepare_v2(db_, "INSERT OR REPLACE INTO meta(k, v) VALUES('device_id', ?);", -1, &stmt, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(stmt, 1, device_id_.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
-        }
-    }
+bool UserDatabase::init_device_id() {
+    auto stmt = prepare(db_, "SELECT v FROM meta WHERE k='device_id';");
+    if (!stmt) return false;
+    int step = sqlite3_step(stmt.get());
+    if (step == SQLITE_ROW) {
+        const auto* value = sqlite3_column_text(stmt.get(), 0);
+        if (!value) return false;
+        device_id_ = reinterpret_cast<const char*>(value);
+    } else if (step != SQLITE_DONE) return false;
+
+    if (!device_id_.empty()) return device_id_.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
+    std::random_device random;
+    std::mt19937_64 gen(random());
+    std::ostringstream id;
+    id << "dev_" << std::hex << gen();
+    device_id_ = id.str();
+    stmt = prepare(db_, "INSERT OR REPLACE INTO meta(k, v) VALUES('device_id', ?);");
+    return stmt && sqlite3_bind_text(stmt.get(), 1, device_id_.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+        sqlite3_step(stmt.get()) == SQLITE_DONE;
 }
 
-void UserDatabase::load_caches_from_db() {
+bool UserDatabase::load_caches_from_db() {
+    decltype(by_pinyin_) words;
+    decltype(by_initials_) initials;
+    decltype(user_bigrams_) bigrams;
+    decltype(blocked_set_) blocked;
+    decltype(blocked_hashes_) blocked_hashes;
+    decltype(snippets_by_code_) snippets;
+    decltype(app_modes_) app_modes;
+    TypingStats stats{};
+    stats.today_date = today_ymd_string();
+
+    auto read = [&](const char* sql, auto row) {
+        auto stmt = prepare(db_, sql);
+        if (!stmt) return false;
+        int rc;
+        while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) row(stmt.get());
+        return rc == SQLITE_DONE;
+    };
+    if (!read("SELECT pinyin, word, freq, last_used, pinned FROM user_words;", [&](sqlite3_stmt* stmt) {
+            UserWordEntry e{column_text(stmt, 1), column_text(stmt, 0), sqlite3_column_double(stmt, 2),
+                            sqlite3_column_int64(stmt, 3), sqlite3_column_int(stmt, 4) != 0};
+            if (!e.word.empty() && !e.pinyin.empty() && valid_frequency(e.freq) && valid_timestamp(e.last_used)) {
+                words[e.pinyin].push_back(e);
+                const auto abbreviated = PinyinProcessor::to_initials(e.pinyin);
+                if (!abbreviated.empty()) initials[abbreviated].push_back(std::move(e));
+            }
+        }) ||
+        !read("SELECT prev_word, curr_word, freq, last_used FROM user_bigrams;", [&](sqlite3_stmt* stmt) {
+            UserBigramEntry b{column_text(stmt, 0), column_text(stmt, 1), sqlite3_column_double(stmt, 2),
+                              sqlite3_column_int64(stmt, 3)};
+            if (!b.prev_word.empty() && !b.curr_word.empty() && valid_frequency(b.freq) && valid_timestamp(b.last_used)) {
+                bigrams[bigram_key(b.prev_word, b.curr_word)] = std::move(b);
+            }
+        }) ||
+        !read("SELECT pinyin, word FROM blocked_words;", [&](sqlite3_stmt* stmt) {
+            const auto py = column_text(stmt, 0);
+            const auto word = column_text(stmt, 1);
+            blocked.insert(py + "\t" + word);
+            blocked_hashes.insert(bigram_key(py, word));
+        }) ||
+        !read("SELECT code, expansion, is_dynamic, priority FROM snippets;", [&](sqlite3_stmt* stmt) {
+            SnippetItem item{column_text(stmt, 0), column_text(stmt, 1), sqlite3_column_int(stmt, 2) != 0,
+                             sqlite3_column_int(stmt, 3)};
+            snippets[item.code].push_back(std::move(item));
+        }) ||
+        !read("SELECT bundle_id, chinese_mode FROM app_modes;", [&](sqlite3_stmt* stmt) {
+            app_modes[column_text(stmt, 0)] = sqlite3_column_int(stmt, 1) != 0;
+        }) ||
+        !read("SELECT v FROM meta WHERE k='typing_stats';", [&](sqlite3_stmt* stmt) {
+            std::istringstream input(column_text(stmt, 0));
+            TypingStats saved{};
+            if (input >> saved.total_chars >> saved.today_chars >> saved.total_commits >>
+                saved.auto_phrases >> saved.typo_rescues >> saved.today_date) {
+                if (saved.today_date != stats.today_date) saved.today_chars = 0;
+                saved.today_date = stats.today_date;
+                stats = std::move(saved);
+            }
+        })) return false;
+
     std::unique_lock lk(cache_mu_);
-    by_pinyin_.clear();
-    by_initials_.clear();
-    user_bigrams_.clear();
-    blocked_set_.clear();
-    blocked_hashes_.clear();
-    snippets_by_code_.clear();
-    app_modes_.clear();
-
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT pinyin, word, freq, last_used, pinned FROM user_words;", -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            UserWordEntry e;
-            e.pinyin = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            e.word = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-            e.freq = sqlite3_column_double(stmt, 2);
-            e.last_used = sqlite3_column_int64(stmt, 3);
-            e.pinned = sqlite3_column_int(stmt, 4) != 0;
-            upsert_memory_word(e);
-        }
-        sqlite3_finalize(stmt);
-    }
-
-    if (sqlite3_prepare_v2(db_, "SELECT prev_word, curr_word, freq, last_used FROM user_bigrams;", -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            UserBigramEntry b;
-            b.prev_word = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            b.curr_word = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-            b.freq = sqlite3_column_double(stmt, 2);
-            b.last_used = sqlite3_column_int64(stmt, 3);
-            user_bigrams_[bigram_key(b.prev_word, b.curr_word)] = std::move(b);
-        }
-        sqlite3_finalize(stmt);
-    }
-
-    if (sqlite3_prepare_v2(db_, "SELECT pinyin, word FROM blocked_words;", -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            std::string py = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            std::string wd = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-            blocked_set_.insert(py + "\t" + wd);
-            blocked_hashes_.insert(bigram_key(py, wd));
-        }
-        sqlite3_finalize(stmt);
-    }
+    by_pinyin_.swap(words);
+    by_initials_.swap(initials);
+    user_bigrams_.swap(bigrams);
+    blocked_set_.swap(blocked);
+    blocked_hashes_.swap(blocked_hashes);
+    snippets_by_code_.swap(snippets);
+    app_modes_.swap(app_modes);
+    typing_stats_ = std::move(stats);
     has_user_words_.store(!by_pinyin_.empty(), std::memory_order_relaxed);
     has_bigrams_.store(!user_bigrams_.empty(), std::memory_order_relaxed);
     has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
-
-    if (sqlite3_prepare_v2(db_, "SELECT code, expansion, is_dynamic, priority FROM snippets;", -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            SnippetItem s;
-            s.code = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            s.expansion = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-            s.is_dynamic = sqlite3_column_int(stmt, 2) != 0;
-            s.priority = sqlite3_column_int(stmt, 3);
-            snippets_by_code_[s.code].push_back(std::move(s));
-        }
-        sqlite3_finalize(stmt);
-    }
-
-    if (sqlite3_prepare_v2(db_, "SELECT bundle_id, chinese_mode FROM app_modes;", -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            std::string bid = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            bool cn = sqlite3_column_int(stmt, 1) != 0;
-            app_modes_[bid] = cn;
-        }
-        sqlite3_finalize(stmt);
-    }
-
-    typing_stats_ = TypingStats{};
-    typing_stats_.today_date = today_ymd_string();
-    if (sqlite3_prepare_v2(db_, "SELECT v FROM meta WHERE k='typing_stats';", -1, &stmt, nullptr) == SQLITE_OK) {
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            const char* raw = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            if (raw) {
-                std::istringstream iss(raw);
-                std::string saved_date;
-                uint64_t tc = 0, tod = 0, cm = 0, ap = 0, tr = 0;
-                if (iss >> tc >> tod >> cm >> ap >> tr >> saved_date) {
-                    typing_stats_.total_chars = tc;
-                    typing_stats_.total_commits = cm;
-                    typing_stats_.auto_phrases = ap;
-                    typing_stats_.typo_rescues = tr;
-                    typing_stats_.today_chars = (saved_date == typing_stats_.today_date) ? tod : 0;
-                }
-            }
-        }
-        sqlite3_finalize(stmt);
-    }
+    return true;
 }
 
-void UserDatabase::seed_default_snippets() {
-    bool empty = false;
+bool UserDatabase::seed_default_snippets() {
     {
         std::shared_lock lk(cache_mu_);
-        empty = snippets_by_code_.empty();
+        if (!snippets_by_code_.empty()) return true;
     }
-    if (!empty) return;
-
-    upsert_snippet(SnippetItem{"rq", "$date", true, 120});
-    upsert_snippet(SnippetItem{"sj", "$time", true, 120});
-    upsert_snippet(SnippetItem{"xq", "$weekday", true, 110});
-    upsert_snippet(SnippetItem{"dt", "$datetime", true, 110});
-
-    set_app_chinese_mode("com.apple.Terminal", false);
-    set_app_chinese_mode("com.googlecode.iterm2", false);
-    set_app_chinese_mode("dev.warp.Warp-Stable", false);
-    set_app_chinese_mode("com.microsoft.VSCode", false);
-    set_app_chinese_mode("com.apple.dt.Xcode", false);
+    return upsert_snippet(SnippetItem{"rq", "$date", true, 120}) &&
+        upsert_snippet(SnippetItem{"sj", "$time", true, 120}) &&
+        upsert_snippet(SnippetItem{"xq", "$weekday", true, 110}) &&
+        upsert_snippet(SnippetItem{"dt", "$datetime", true, 110}) &&
+        set_app_chinese_mode("com.apple.Terminal", false) &&
+        set_app_chinese_mode("com.googlecode.iterm2", false) &&
+        set_app_chinese_mode("dev.warp.Warp-Stable", false) &&
+        set_app_chinese_mode("com.microsoft.VSCode", false) &&
+        set_app_chinese_mode("com.apple.dt.Xcode", false);
 }
 
 void UserDatabase::upsert_memory_word(const UserWordEntry& entry) {
@@ -410,6 +488,8 @@ bool UserDatabase::is_blocked(std::string_view pinyin, std::string_view word) co
 }
 
 double UserDatabase::record_bigram(const std::string& prev_word, const std::string& curr_word) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return 0.0;
     if (prev_word.empty() || curr_word.empty() || prev_word == "<s>") return 0.0;
     int64_t now = now_epoch_sec();
     uint64_t k = bigram_key(prev_word, curr_word);
@@ -421,7 +501,7 @@ double UserDatabase::record_bigram(const std::string& prev_word, const std::stri
         if (it != user_bigrams_.end()) {
             constexpr double kLambda = 0.693147 / (30.0 * 86400.0);
             double dt = static_cast<double>(std::max<int64_t>(0, now - it->second.last_used));
-            next_freq = it->second.freq * std::exp(-kLambda * dt) + 1.0;
+            next_freq = std::min(1.0e12, it->second.freq * std::exp(-kLambda * dt) + 1.0);
             it->second.freq = next_freq;
             it->second.last_used = now;
         } else {
@@ -480,6 +560,8 @@ void UserDatabase::predict_next_words(
 }
 
 void UserDatabase::record_commit(const std::string& raw_pinyin, const std::string& word) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (py.empty() || word.empty()) return;
 
@@ -488,16 +570,14 @@ void UserDatabase::record_commit(const std::string& raw_pinyin, const std::strin
 
     {
         std::unique_lock lk(cache_mu_);
-        blocked_set_.erase(py + "\t" + word);
-        blocked_hashes_.erase(bigram_key(py, word));
-        has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
+        if (blocked_hashes_.contains(bigram_key(py, word))) return;
         auto it = by_pinyin_.find(py);
         if (it != by_pinyin_.end()) {
             for (const auto& e : it->second) {
                 if (e.word == word) {
                     constexpr double kLambda = 0.693147 / (14.0 * 86400.0);
                     double dt = static_cast<double>(std::max<int64_t>(0, now - e.last_used));
-                    updated.freq = e.freq * std::exp(-kLambda * dt) + 1.0;
+                    updated.freq = std::min(1.0e12, e.freq * std::exp(-kLambda * dt) + 1.0);
                     updated.pinned = e.pinned;
                     break;
                 }
@@ -513,11 +593,17 @@ void UserDatabase::record_commit(const std::string& raw_pinyin, const std::strin
 }
 
 bool UserDatabase::add_user_word(const std::string& raw_pinyin, const std::string& word, bool pinned) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (py.empty() || word.empty()) return false;
 
     int64_t now = now_epoch_sec();
     UserWordEntry entry{word, py, 5.0, now, pinned};
+    WriteTask t;
+    t.kind = WriteTask::Kind::AddWord;
+    t.s1 = py; t.s2 = word; t.d1 = entry.freq; t.i1 = now; t.b1 = pinned;
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.erase(py + "\t" + word);
@@ -526,17 +612,19 @@ bool UserDatabase::add_user_word(const std::string& raw_pinyin, const std::strin
         upsert_memory_word(entry);
     }
 
-    WriteTask t;
-    t.kind = WriteTask::Kind::AddWord;
-    t.s1 = py; t.s2 = word; t.d1 = entry.freq; t.i1 = now; t.b1 = pinned;
-    enqueue(std::move(t));
     return true;
 }
 
 bool UserDatabase::set_user_word_pinned(const std::string& raw_pinyin, const std::string& word, bool pinned) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (py.empty() || word.empty()) return false;
     int64_t now = now_epoch_sec();
+    WriteTask t;
+    t.kind = WriteTask::Kind::SetPinned;
+    t.s1 = py; t.s2 = word; t.b1 = pinned; t.i1 = now;
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         auto it = by_pinyin_.find(py);
@@ -551,29 +639,28 @@ bool UserDatabase::set_user_word_pinned(const std::string& raw_pinyin, const std
             }
         }
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::SetPinned;
-    t.s1 = py; t.s2 = word; t.b1 = pinned; t.i1 = now;
-    enqueue(std::move(t));
     return true;
 }
 
 bool UserDatabase::delete_user_word(const std::string& raw_pinyin, const std::string& word) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (py.empty() || word.empty()) return false;
+    WriteTask t;
+    t.kind = WriteTask::Kind::DeleteWord;
+    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         remove_memory_word(py, word);
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::DeleteWord;
-    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
-    enqueue(std::move(t));
     return true;
 }
 
 uint64_t UserDatabase::prune_stale_words(int64_t older_than_days, double max_freq) {
     int64_t now = now_epoch_sec();
+    if (!std::isfinite(max_freq) || older_than_days > now / 86400) return 0;
     int64_t cutoff = now - std::max<int64_t>(0, older_than_days) * 86400;
     std::vector<std::pair<std::string, std::string>> to_delete;
     {
@@ -586,15 +673,22 @@ uint64_t UserDatabase::prune_stale_words(int64_t older_than_days, double max_fre
             }
         }
     }
+    uint64_t deleted = 0;
     for (const auto& [py, wd] : to_delete) {
-        delete_user_word(py, wd);
+        if (delete_user_word(py, wd)) ++deleted;
     }
-    return static_cast<uint64_t>(to_delete.size());
+    return deleted;
 }
 
 bool UserDatabase::block_word(const std::string& raw_pinyin, const std::string& word) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (word.empty()) return false;
+    WriteTask t;
+    t.kind = WriteTask::Kind::BlockWord;
+    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.insert(py + "\t" + word);
@@ -602,26 +696,24 @@ bool UserDatabase::block_word(const std::string& raw_pinyin, const std::string& 
         has_blocked_.store(true, std::memory_order_relaxed);
         remove_memory_word(py, word);
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::BlockWord;
-    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
-    enqueue(std::move(t));
     return true;
 }
 
 bool UserDatabase::unblock_word(const std::string& raw_pinyin, const std::string& word) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (word.empty()) return false;
+    WriteTask t;
+    t.kind = WriteTask::Kind::UnblockWord;
+    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         blocked_set_.erase(py + "\t" + word);
         blocked_hashes_.erase(bigram_key(py, word));
         has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::UnblockWord;
-    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
-    enqueue(std::move(t));
     return true;
 }
 
@@ -704,7 +796,13 @@ void UserDatabase::lookup_snippets(std::string_view code, std::vector<SnippetIte
 }
 
 bool UserDatabase::upsert_snippet(const SnippetItem& item) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     if (item.code.empty() || item.expansion.empty()) return false;
+    WriteTask t;
+    t.kind = WriteTask::Kind::UpsertSnippet;
+    t.s1 = item.code; t.s2 = item.expansion; t.b1 = item.is_dynamic; t.i1 = item.priority;
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         auto& vec = snippets_by_code_[item.code];
@@ -714,14 +812,16 @@ bool UserDatabase::upsert_snippet(const SnippetItem& item) {
         }
         if (!found) vec.push_back(item);
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::UpsertSnippet;
-    t.s1 = item.code; t.s2 = item.expansion; t.b1 = item.is_dynamic; t.i1 = item.priority;
-    enqueue(std::move(t));
     return true;
 }
 
 bool UserDatabase::delete_snippet(const std::string& code, const std::string& expansion) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
+    WriteTask t;
+    t.kind = WriteTask::Kind::DeleteSnippet;
+    t.s1 = code; t.s2 = expansion;
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         auto it = snippets_by_code_.find(code);
@@ -731,10 +831,6 @@ bool UserDatabase::delete_snippet(const std::string& code, const std::string& ex
             if (v.empty()) snippets_by_code_.erase(it);
         }
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::DeleteSnippet;
-    t.s1 = code; t.s2 = expansion;
-    enqueue(std::move(t));
     return true;
 }
 
@@ -758,28 +854,33 @@ std::optional<bool> UserDatabase::get_app_chinese_mode(const std::string& bundle
     return it->second;
 }
 
-void UserDatabase::set_app_chinese_mode(const std::string& bundle_id, bool chinese_mode) {
-    if (bundle_id.empty()) return;
+bool UserDatabase::set_app_chinese_mode(const std::string& bundle_id, bool chinese_mode) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
+    if (bundle_id.empty()) return false;
+    WriteTask t;
+    t.kind = WriteTask::Kind::SetAppMode;
+    t.s1 = bundle_id; t.b1 = chinese_mode;
+    if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         app_modes_[bundle_id] = chinese_mode;
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::SetAppMode;
-    t.s1 = bundle_id; t.b1 = chinese_mode;
-    enqueue(std::move(t));
+    return true;
 }
 
 void UserDatabase::delete_app_chinese_mode(const std::string& bundle_id) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return;
     if (bundle_id.empty()) return;
+    WriteTask t;
+    t.kind = WriteTask::Kind::DeleteAppMode;
+    t.s1 = bundle_id;
+    if (!flush() || !execute_task(t)) return;
     {
         std::unique_lock lk(cache_mu_);
         app_modes_.erase(bundle_id);
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::DeleteAppMode;
-    t.s1 = bundle_id;
-    enqueue(std::move(t));
 }
 
 std::vector<std::pair<std::string, bool>> UserDatabase::list_app_modes() const {
@@ -791,38 +892,40 @@ std::vector<std::pair<std::string, bool>> UserDatabase::list_app_modes() const {
     return out;
 }
 
-void UserDatabase::save_pack_state(const PackInfo& info) {
+bool UserDatabase::save_pack_state(const PackInfo& info) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     WriteTask t;
     t.kind = WriteTask::Kind::SavePack;
     t.s1 = info.id; t.s2 = info.name; t.s3 = info.path; t.i1 = static_cast<int64_t>(info.entry_count); t.b1 = info.enabled;
-    enqueue(std::move(t));
+    return flush() && execute_task(t);
 }
 
-void UserDatabase::delete_pack_state(const std::string& pack_id) {
+bool UserDatabase::delete_pack_state(const std::string& pack_id) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return false;
     WriteTask t;
     t.kind = WriteTask::Kind::DeletePack;
     t.s1 = pack_id;
-    enqueue(std::move(t));
+    return flush() && execute_task(t);
 }
 
-std::vector<PackInfo> UserDatabase::load_saved_packs() const {
-    std::lock_guard<std::mutex> db_lk(db_mu_);
-    std::vector<PackInfo> out;
-    if (!db_) return out;
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT pack_id, name, path, entry_count, enabled FROM packs;", -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            PackInfo p;
-            p.id = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
-            p.name = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-            p.path = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
-            p.entry_count = static_cast<uint64_t>(sqlite3_column_int64(stmt, 3));
-            p.enabled = sqlite3_column_int(stmt, 4) != 0;
-            out.push_back(std::move(p));
-        }
-        sqlite3_finalize(stmt);
+std::optional<std::vector<PackInfo>> UserDatabase::load_saved_packs() const {
+    std::lock_guard lk(db_mu_);
+    if (!db_) return std::nullopt;
+    auto stmt = prepare(db_, "SELECT pack_id, name, path, entry_count, enabled FROM packs;");
+    if (!stmt) return std::nullopt;
+    std::vector<PackInfo> packs;
+    int rc;
+    while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        const auto count = sqlite3_column_int64(stmt.get(), 3);
+        if (count < 0) continue;
+        packs.push_back(PackInfo{column_text(stmt.get(), 0), column_text(stmt.get(), 1),
+                                 column_text(stmt.get(), 2), static_cast<uint64_t>(count),
+                                 sqlite3_column_int(stmt.get(), 4) != 0, false});
     }
-    return out;
+    if (rc != SQLITE_DONE) return std::nullopt;
+    return packs;
 }
 
 std::vector<CrdtOp> UserDatabase::snapshot_all_crdt_ops() const {
@@ -855,124 +958,86 @@ std::vector<CrdtOp> UserDatabase::snapshot_all_crdt_ops() const {
     return ops;
 }
 
-uint64_t UserDatabase::apply_crdt_ops(const std::vector<CrdtOp>& ops) {
+std::optional<uint64_t> UserDatabase::apply_crdt_ops(const std::vector<CrdtOp>& ops) {
+    if (!ready_ || !flush()) return std::nullopt;
     uint64_t applied = 0;
+    bool ok = true;
     for (const auto& op : ops) {
-        if (op.device_id == device_id_) continue;
+        if (!valid_crdt_op(op) || op.device_id == device_id_) continue;
 
-        if (op.op == "UPSERT_WORD") {
+        if (op.op == "UPSERT_WORD" || op.op == "UPSERT_BIGRAM") {
+            const bool word = op.op == "UPSERT_WORD";
+            WriteTask task;
+            task.kind = word ? WriteTask::Kind::MergeWord : WriteTask::Kind::MergeBigram;
+            task.s1 = word ? PinyinProcessor::normalize_pinyin(op.k1) : op.k1;
+            if (task.s1.empty()) continue;
+            task.s2 = op.k2;
+            task.d1 = op.d1;
+            task.i1 = op.ts;
+            task.b1 = op.b1;
+            std::lock_guard mutation(mutation_mu_);
             bool changed = false;
-            UserWordEntry merged{op.k2, PinyinProcessor::normalize_pinyin(op.k1), op.d1, op.ts, op.b1};
-            {
-                std::unique_lock lk(cache_mu_);
-                auto it = by_pinyin_.find(merged.pinyin);
-                bool exists = false;
-                if (it != by_pinyin_.end()) {
-                    for (const auto& e : it->second) {
-                        if (e.word == merged.word) {
-                            exists = true;
-                            // CRDT G-Counter max-freq + LWW pinned/timestamp
-                            double max_f = std::max(e.freq, merged.freq);
-                            bool pin = (merged.last_used >= e.last_used) ? merged.pinned : e.pinned;
-                            int64_t max_ts = std::max(e.last_used, merged.last_used);
-                            if (max_f > e.freq + 1e-6 || pin != e.pinned || max_ts > e.last_used) {
-                                merged.freq = max_f;
-                                merged.pinned = pin;
-                                merged.last_used = max_ts;
-                                upsert_memory_word(merged);
-                                changed = true;
-                            }
-                            break;
-                        }
-                    }
-                }
-                if (!exists) {
-                    upsert_memory_word(merged);
-                    changed = true;
-                }
-            }
-            if (changed) {
-                WriteTask t;
-                t.kind = WriteTask::Kind::AddWord;
-                t.s1 = merged.pinyin; t.s2 = merged.word; t.d1 = merged.freq; t.i1 = merged.last_used; t.b1 = merged.pinned;
-                enqueue(std::move(t));
-                ++applied;
-            }
-        } else if (op.op == "UPSERT_BIGRAM") {
-            uint64_t bk = bigram_key(op.k1, op.k2);
-            bool changed = false;
-            double merged_f = op.d1;
-            int64_t merged_ts = op.ts;
-            {
-                std::unique_lock lk(cache_mu_);
-                auto it = user_bigrams_.find(bk);
-                if (it == user_bigrams_.end()) {
-                    user_bigrams_[bk] = UserBigramEntry{op.k1, op.k2, op.d1, op.ts};
-                    has_bigrams_.store(true, std::memory_order_relaxed);
-                    changed = true;
-                } else if (op.d1 > it->second.freq + 1e-6 || op.ts > it->second.last_used) {
-                    merged_f = std::max(it->second.freq, op.d1);
-                    merged_ts = std::max(it->second.last_used, op.ts);
-                    it->second.freq = merged_f;
-                    it->second.last_used = merged_ts;
-                    changed = true;
-                }
-            }
-            if (changed) {
-                WriteTask t;
-                t.kind = WriteTask::Kind::RecordBigram;
-                t.s1 = op.k1; t.s2 = op.k2; t.d1 = merged_f; t.i1 = merged_ts;
-                enqueue(std::move(t));
-                ++applied;
-            }
+            ok = flush() && execute_task(task, &changed);
+            if (changed) ++applied;
         } else if (op.op == "BLOCK_WORD") {
-            if (!is_blocked(op.k1, op.k2)) {
-                block_word(op.k1, op.k2);
-                ++applied;
+            if (!is_blocked(PinyinProcessor::normalize_pinyin(op.k1), op.k2)) {
+                ok = block_word(op.k1, op.k2);
+                if (ok) ++applied;
             }
         } else if (op.op == "UPSERT_SNIPPET") {
-            bool already = false;
-            {
-                std::shared_lock lk(cache_mu_);
-                auto it = snippets_by_code_.find(op.k1);
-                if (it != snippets_by_code_.end()) {
-                    for (const auto& s : it->second) if (s.expansion == op.k2) already = true;
-                }
-            }
-            if (!already) {
-                upsert_snippet(SnippetItem{op.k1, op.k2, op.b1, static_cast<int32_t>(op.d1)});
-                ++applied;
+            std::vector<SnippetItem> existing;
+            lookup_snippets(op.k1, existing);
+            if (std::none_of(existing.begin(), existing.end(), [&](const auto& item) { return item.expansion == op.k2; })) {
+                ok = upsert_snippet(SnippetItem{op.k1, op.k2, op.b1, static_cast<int32_t>(op.d1)});
+                if (ok) ++applied;
             }
         } else if (op.op == "SET_APP_MODE") {
-            auto cur = get_app_chinese_mode(op.k1);
-            if (!cur.has_value() || *cur != op.b1) {
-                set_app_chinese_mode(op.k1, op.b1);
-                ++applied;
+            auto mode = get_app_chinese_mode(op.k1);
+            if (!mode || *mode != op.b1) {
+                ok = set_app_chinese_mode(op.k1, op.b1);
+                if (ok) ++applied;
             }
         }
+        if (!ok) break;
     }
-    flush();
+    if (!reload_from_disk() || !ok) return std::nullopt;
     return applied;
 }
 
-void UserDatabase::reload_from_disk() {
-    flush();
-    std::lock_guard<std::mutex> db_lk(db_mu_);
-    if (!db_) return;
-    load_caches_from_db();
+bool UserDatabase::has_external_changes() {
+    if (cache_needs_reload_.load()) return true;
+    std::lock_guard lk(db_mu_);
+    if (!db_) return false;
+    const int version = read_pragma(db_, "PRAGMA data_version;");
+    return version >= 0 && version != data_version_;
+}
+
+bool UserDatabase::reload_from_disk() {
+    std::lock_guard mutation(mutation_mu_);
+    const bool flushed = flush();
+    std::lock_guard lk(db_mu_);
+    if (!db_) return false;
+    const int version = read_pragma(db_, "PRAGMA data_version;");
+    if (version < 0 || !load_caches_from_db()) return false;
+    data_version_ = version;
+    cache_needs_reload_.store(false);
+    return flushed;
 }
 
 void UserDatabase::enqueue(WriteTask task) {
     {
         std::lock_guard lk(queue_mu_);
+        if (!ready_ || stop_worker_) return;
         write_queue_.push(std::move(task));
     }
     queue_cv_.notify_one();
 }
 
-void UserDatabase::flush() {
+bool UserDatabase::flush() {
     std::unique_lock lk(queue_mu_);
+    if (!ready_) return false;
     flush_cv_.wait(lk, [&] { return write_queue_.empty() && !worker_busy_; });
+    return !std::exchange(write_failed_, false);
 }
 
 void UserDatabase::worker_loop() {
@@ -986,9 +1051,13 @@ void UserDatabase::worker_loop() {
             write_queue_.pop();
             worker_busy_ = true;
         }
-        execute_task(task);
+        bool ok = false;
+        try { ok = execute_task(task); }
+        catch (...) { }
+        if (!ok) cache_needs_reload_.store(true);
         {
             std::lock_guard lk(queue_mu_);
+            write_failed_ = write_failed_ || !ok;
             worker_busy_ = false;
             if (write_queue_.empty()) flush_cv_.notify_all();
         }
@@ -996,6 +1065,8 @@ void UserDatabase::worker_loop() {
 }
 
 void UserDatabase::record_typing_stat(uint64_t chars_delta, bool auto_phrase_created, bool typo_rescued) {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return;
     if (chars_delta == 0 && !auto_phrase_created && !typo_rescued) return;
     std::string today = today_ymd_string();
     std::string serialized;
@@ -1035,172 +1106,118 @@ TypingStats UserDatabase::get_typing_stats() const {
 }
 
 void UserDatabase::reset_typing_stats() {
+    std::lock_guard mutation(mutation_mu_);
+    if (!ready_) return;
     std::string today = today_ymd_string();
+    WriteTask t;
+    t.kind = WriteTask::Kind::SaveTypingStats;
+    t.s1 = "0 0 0 0 0 " + today;
+    if (!flush() || !execute_task(t)) return;
     {
         std::unique_lock lk(cache_mu_);
         typing_stats_ = TypingStats{};
         typing_stats_.today_date = today;
     }
-    WriteTask t;
-    t.kind = WriteTask::Kind::SaveTypingStats;
-    t.s1 = "0 0 0 0 0 " + today;
-    enqueue(std::move(t));
 }
 
-void UserDatabase::execute_task(const WriteTask& task) {
-    std::lock_guard<std::mutex> db_lk(db_mu_);
-    if (!db_) return;
-    sqlite3_stmt* stmt = nullptr;
-
+bool UserDatabase::execute_task(const WriteTask& task, bool* changed) {
+    std::lock_guard db_lk(db_mu_);
+    if (!db_) return false;
+    auto write = [&](const char* sql, const auto&... args) {
+        auto stmt = prepare(db_, sql);
+        if (!stmt) return false;
+        int i = 0;
+        auto bind = [&](const auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            ++i;
+            if constexpr (std::is_same_v<T, std::string>) {
+                return sqlite3_bind_text64(stmt.get(), i, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+            } else if constexpr (std::is_same_v<T, double>) {
+                return sqlite3_bind_double(stmt.get(), i, value);
+            } else {
+                return sqlite3_bind_int64(stmt.get(), i, value);
+            }
+        };
+        if (!((bind(args) == SQLITE_OK) && ...) || sqlite3_step(stmt.get()) != SQLITE_DONE) return false;
+        if (changed) *changed = sqlite3_changes(db_) > 0;
+        return true;
+    };
+    auto transaction = [&](auto action) {
+        if (!exec_sql(db_, "BEGIN IMMEDIATE;")) return false;
+        if (action() && exec_sql(db_, "COMMIT;")) return true;
+        exec_sql(db_, "ROLLBACK;");
+        return false;
+    };
+    const auto& a = task.s1;
+    const auto& b = task.s2;
+    const auto timestamp = task.i1;
+    const auto flag = task.b1 ? 1 : 0;
+    constexpr auto unblock = "DELETE FROM blocked_words WHERE pinyin=? AND word=?;";
+    constexpr auto erase_word = "DELETE FROM user_words WHERE pinyin=? AND word=?;";
     switch (task.kind) {
         case WriteTask::Kind::RecordCommit:
-        case WriteTask::Kind::AddWord: {
-            const char* sql = "INSERT OR REPLACE INTO user_words(pinyin, word, freq, last_used, pinned) VALUES(?,?,?,?,?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_double(stmt, 3, task.d1);
-                sqlite3_bind_int64(stmt, 4, task.i1);
-                sqlite3_bind_int(stmt, 5, task.b1 ? 1 : 0);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::SetPinned: {
-            const char* sql = "UPDATE user_words SET pinned=?, last_used=? WHERE pinyin=? AND word=?;";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_int(stmt, 1, task.b1 ? 1 : 0);
-                sqlite3_bind_int64(stmt, 2, task.i1);
-                sqlite3_bind_text(stmt, 3, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 4, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::DeleteWord: {
-            const char* sql = "DELETE FROM user_words WHERE pinyin=? AND word=?;";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::RecordBigram: {
-            const char* sql = "INSERT OR REPLACE INTO user_bigrams(prev_word, curr_word, freq, last_used) VALUES(?,?,?,?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_double(stmt, 3, task.d1);
-                sqlite3_bind_int64(stmt, 4, task.i1);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::BlockWord: {
-            const char* sql = "INSERT OR REPLACE INTO blocked_words(pinyin, word) VALUES(?,?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            const char* del_sql = "DELETE FROM user_words WHERE pinyin=? AND word=?;";
-            if (sqlite3_prepare_v2(db_, del_sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::UnblockWord: {
-            const char* sql = "DELETE FROM blocked_words WHERE pinyin=? AND word=?;";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::UpsertSnippet: {
-            const char* sql = "INSERT OR REPLACE INTO snippets(code, expansion, is_dynamic, priority) VALUES(?,?,?,?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int(stmt, 3, task.b1 ? 1 : 0);
-                sqlite3_bind_int(stmt, 4, static_cast<int>(task.i1));
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::DeleteSnippet: {
-            const char* sql = "DELETE FROM snippets WHERE code=? AND expansion=?;";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::SetAppMode: {
-            const char* sql = "INSERT OR REPLACE INTO app_modes(bundle_id, chinese_mode) VALUES(?,?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int(stmt, 2, task.b1 ? 1 : 0);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::DeleteAppMode: {
-            const char* sql = "DELETE FROM app_modes WHERE bundle_id=?;";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::SavePack: {
-            const char* sql = "INSERT OR REPLACE INTO packs(pack_id, name, path, entry_count, enabled) VALUES(?,?,?,?,?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, task.s2.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 3, task.s3.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int64(stmt, 4, task.i1);
-                sqlite3_bind_int(stmt, 5, task.b1 ? 1 : 0);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::DeletePack: {
-            const char* sql = "DELETE FROM packs WHERE pack_id=?;";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
-        case WriteTask::Kind::SaveTypingStats: {
-            const char* sql = "INSERT OR REPLACE INTO meta(k, v) VALUES('typing_stats', ?);";
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-                sqlite3_bind_text(stmt, 1, task.s1.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }
-            break;
-        }
+            return write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) "
+                         "SELECT ?,?,1,?,0 WHERE NOT EXISTS (SELECT 1 FROM blocked_words WHERE pinyin=? AND word=?) "
+                         "ON CONFLICT(pinyin,word) DO UPDATE SET "
+                         "freq=flowime_increment(freq,last_used,excluded.last_used,14), "
+                         "last_used=max(last_used,excluded.last_used);", a, b, timestamp, a, b);
+        case WriteTask::Kind::AddWord:
+            return transaction([&] {
+                return write(unblock, a, b) &&
+                    write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) VALUES(?,?,?,?,?) "
+                          "ON CONFLICT(pinyin,word) DO UPDATE SET freq=max(freq,excluded.freq), "
+                          "last_used=max(last_used,excluded.last_used), pinned=max(pinned,excluded.pinned);",
+                          a, b, task.d1, timestamp, flag);
+            });
+        case WriteTask::Kind::MergeWord:
+            return write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) "
+                         "SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM blocked_words WHERE pinyin=? AND word=?) "
+                         "ON CONFLICT(pinyin,word) DO UPDATE SET freq=max(freq,excluded.freq), "
+                         "pinned=CASE WHEN excluded.last_used>=last_used THEN excluded.pinned ELSE pinned END, "
+                         "last_used=max(last_used,excluded.last_used) "
+                         "WHERE excluded.freq>freq OR excluded.last_used>last_used OR "
+                         "(excluded.last_used=last_used AND excluded.pinned<>pinned);",
+                         a, b, task.d1, timestamp, flag, a, b);
+        case WriteTask::Kind::SetPinned:
+            return write("UPDATE user_words SET pinned=?, last_used=max(last_used,?) WHERE pinyin=? AND word=?;",
+                         flag, timestamp, a, b) && sqlite3_changes(db_) > 0;
+        case WriteTask::Kind::DeleteWord:
+            return write(erase_word, a, b);
+        case WriteTask::Kind::RecordBigram:
+            return write("INSERT INTO user_bigrams(prev_word,curr_word,freq,last_used) VALUES(?,?,1,?) "
+                         "ON CONFLICT(prev_word,curr_word) DO UPDATE SET "
+                         "freq=flowime_increment(freq,last_used,excluded.last_used,30), "
+                         "last_used=max(last_used,excluded.last_used);", a, b, timestamp);
+        case WriteTask::Kind::MergeBigram:
+            return write("INSERT INTO user_bigrams(prev_word,curr_word,freq,last_used) VALUES(?,?,?,?) "
+                         "ON CONFLICT(prev_word,curr_word) DO UPDATE SET freq=max(freq,excluded.freq), "
+                         "last_used=max(last_used,excluded.last_used) WHERE excluded.freq>freq OR excluded.last_used>last_used;",
+                         a, b, task.d1, timestamp);
+        case WriteTask::Kind::BlockWord:
+            return transaction([&] {
+                return write("INSERT INTO blocked_words(pinyin,word) VALUES(?,?) ON CONFLICT DO NOTHING;", a, b) &&
+                    write(erase_word, a, b);
+            });
+        case WriteTask::Kind::UnblockWord:
+            return write(unblock, a, b);
+        case WriteTask::Kind::UpsertSnippet:
+            return write("INSERT OR REPLACE INTO snippets(code,expansion,is_dynamic,priority) VALUES(?,?,?,?);",
+                         a, b, flag, timestamp);
+        case WriteTask::Kind::DeleteSnippet:
+            return write("DELETE FROM snippets WHERE code=? AND expansion=?;", a, b);
+        case WriteTask::Kind::SetAppMode:
+            return write("INSERT OR REPLACE INTO app_modes(bundle_id,chinese_mode) VALUES(?,?);", a, flag);
+        case WriteTask::Kind::DeleteAppMode:
+            return write("DELETE FROM app_modes WHERE bundle_id=?;", a);
+        case WriteTask::Kind::SavePack:
+            return write("INSERT OR REPLACE INTO packs(pack_id,name,path,entry_count,enabled) VALUES(?,?,?,?,?);",
+                         a, b, task.s3, timestamp, flag);
+        case WriteTask::Kind::DeletePack:
+            return write("DELETE FROM packs WHERE pack_id=?;", a);
+        case WriteTask::Kind::SaveTypingStats:
+            return write("INSERT OR REPLACE INTO meta(k,v) VALUES('typing_stats',?);", a);
     }
+    return false;
 }
 
 } // namespace flowime

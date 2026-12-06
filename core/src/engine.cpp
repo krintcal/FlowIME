@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -54,6 +55,13 @@ bool would_enter_tech_passthrough(std::string_view buf, char ch) {
     return false;
 }
 
+void normalize_config(EngineConfig& config) {
+    if (config.schema > InputSchema::DoublePinyinSogou) config.schema = InputSchema::FullPinyin;
+    config.fuzzy_flags &= (FUZZY_UAN_UANG << 1) - 1;
+    config.page_size = std::clamp(config.page_size, uint32_t{3}, uint32_t{9});
+    config.shift_mode = std::min(config.shift_mode, uint32_t{3});
+}
+
 } // namespace
 
 FlowEngine::FlowEngine() = default;
@@ -69,21 +77,21 @@ bool FlowEngine::initialize(const std::string& data_dir, const std::string& user
 
     std::error_code ec;
     fs::create_directories(utf8_to_fs_path(user_dir_), ec);
+    if (ec) return false;
     fs::create_directories(utf8_to_fs_path(packs_dir_), ec);
+    if (ec) return false;
 
     load_config_file();
 
     std::string base_dict = data_dir_ + "/base.fdict";
-    lexicon_.load_system_dict(base_dict);
+    if (!lexicon_.load_system_dict(base_dict) || !user_db_.open(user_dir_ + "/user.db")) return false;
 
-    user_db_.open(user_dir_ + "/user.db");
-
-    for (const auto& pack : user_db_.load_saved_packs()) {
-        fs::path p = utf8_to_fs_path(pack.path);
-        if (!fs::exists(p, ec)) {
-            fs::path fallback = utf8_to_fs_path(packs_dir_) / p.filename();
-            if (fs::exists(fallback, ec)) p = fallback;
-        }
+    const auto saved_packs = user_db_.load_saved_packs();
+    if (!saved_packs) return false;
+    for (const auto& pack : *saved_packs) {
+        const auto saved = utf8_to_fs_path(pack.path);
+        auto p = utf8_to_fs_path(packs_dir_) / saved.filename();
+        if (!fs::is_regular_file(p, ec)) p = saved;
         if (fs::exists(p, ec)) {
             lexicon_.load_pack(pack.id, pack.name, fs_path_to_utf8(p), pack.enabled);
         }
@@ -168,8 +176,7 @@ void FlowEngine::set_chinese_mode(bool chinese, bool remember_for_app) {
 
 void FlowEngine::set_config(const EngineConfig& cfg) {
     config_ = cfg;
-    if (config_.page_size < 3) config_.page_size = 3;
-    if (config_.page_size > 9) config_.page_size = 9;
+    normalize_config(config_);
     save_config_file();
     if (decoder_) decoder_->invalidate_cache();
     if (!raw_buffer_.empty()) recompute_candidates();
@@ -545,12 +552,28 @@ EngineResponse FlowEngine::finalize_commit(
     const std::string& learn_pinyin,
     const std::string& learn_word,
     bool apply_spacing,
-    bool typo_rescued
+    bool typo_rescued,
+    char punctuation
 ) {
     std::string final_text = text;
     if (apply_spacing && config_.auto_space) {
         final_text = extensions_.apply_auto_space(surrounding_before_, final_text);
     }
+
+    bool next_double = double_quote_open_;
+    bool next_single = single_quote_open_;
+    if (punctuation) {
+        auto mapped = config_.chinese_punctuation
+            ? extensions_.map_punctuation(punctuation, surrounding_before_ + final_text,
+                  config_.smart_punctuation, config_.auto_pair_quotes, next_double, next_single)
+            : std::nullopt;
+        final_text += mapped.value_or(std::string(1, punctuation));
+    }
+    if (host_edit_ && !host_edit_(final_text, false)) {
+        return prediction_mode_ ? build_prediction_response(false) : build_composing_response(false);
+    }
+    double_quote_open_ = next_double;
+    single_quote_open_ = next_single;
 
     bool auto_phrase_created = false;
     if (!learn_pinyin.empty() && !learn_word.empty()) {
@@ -651,7 +674,7 @@ EngineResponse FlowEngine::finalize_commit(
     resp.commit_text = final_text;
 
     // v3.0 Post-commit Next-Word Prediction (reuses 850k Bigram + personal Bigrams)
-    if (apply_spacing && config_.next_word_prediction && config_.chinese_mode && !pred_anchor.empty()) {
+    if (!punctuation && apply_spacing && config_.next_word_prediction && config_.chinese_mode && !pred_anchor.empty()) {
         // Only trigger predictions after Chinese words
         uint32_t last_cp = ExtensionEngine::last_utf8_codepoint(pred_anchor);
         if (ExtensionEngine::is_cjk_codepoint(last_cp)) {
@@ -667,15 +690,20 @@ EngineResponse FlowEngine::finalize_commit(
     return resp;
 }
 
+bool FlowEngine::can_undo() const {
+    return raw_buffer_.empty() && committed_prefix_text_.empty() && last_commit_char_count_ != 0 &&
+        !last_raw_buffer_.empty() && now_epoch_ms() - last_commit_ts_ms_ <= 6000;
+}
+
 EngineResponse FlowEngine::handle_undo_commit() {
-    int64_t elapsed = now_epoch_ms() - last_commit_ts_ms_;
-    if (last_commit_char_count_ == 0 || last_raw_buffer_.empty() || elapsed > 6000) {
+    if (!can_undo()) {
         EngineResponse r;
         r.consumed = false;
         r.chinese_mode = config_.chinese_mode;
         return r;
     }
 
+    if (host_edit_ && !host_edit_(last_commit_text_, true)) return build_composing_response(false);
     uint32_t del_count = last_commit_char_count_;
     std::string restore_raw = last_raw_buffer_;
     last_commit_char_count_ = 0;
@@ -693,9 +721,13 @@ EngineResponse FlowEngine::handle_undo_commit() {
 }
 
 EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
+    return select_candidate_impl(index_in_page, 0);
+}
+
+EngineResponse FlowEngine::select_candidate_impl(size_t index_in_page, char punctuation) {
     const size_t psize = effective_page_size();
     size_t global_idx = page_index_ * psize + index_in_page;
-    if (global_idx >= all_candidates_.size()) {
+    if (index_in_page >= psize || global_idx >= all_candidates_.size()) {
         return build_composing_response(true);
     }
 
@@ -703,10 +735,10 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
 
     // v3.0 Prediction mode commit: commit predicted word & chain into next prediction!
     if (prediction_mode_) {
-        if (!last_committed_word_.empty()) {
-            user_db_.record_bigram(last_committed_word_, chosen.commit_text);
-        }
-        return finalize_commit(chosen.commit_text, "", "", true);
+        const auto previous = last_committed_word_;
+        auto response = finalize_commit(chosen.commit_text, "", "", true);
+        if (response.commit_text && !previous.empty()) user_db_.record_bigram(previous, chosen.commit_text);
+        return response;
     }
 
     // v3.0 Mid-sentence segment lock commit: lock [edit_seg_start_, edit_seg_end_) and re-decode full sentence!
@@ -726,6 +758,7 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
     }
 
     size_t consumed = chosen.consumed_chars == 0 ? raw_buffer_.size() : std::min(chosen.consumed_chars, raw_buffer_.size());
+    if (punctuation && consumed < raw_buffer_.size()) return commit_raw_impl(punctuation);
 
     std::string next_prefix_text = committed_prefix_text_ + chosen.commit_text;
     std::string next_prefix_py = committed_prefix_pinyin_;
@@ -742,7 +775,7 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
                       chosen.source != CandidateSource::Clipboard &&
                       chosen.source != CandidateSource::Raw);
 
-    if (learnable && !chosen.pinyin_key.empty()) {
+    if (!host_edit_ && learnable && !chosen.pinyin_key.empty()) {
         user_db_.record_commit(chosen.pinyin_key, chosen.commit_text);
         if (!last_segment_word_.empty()) {
             user_db_.record_bigram(last_segment_word_, chosen.commit_text);
@@ -756,7 +789,8 @@ EngineResponse FlowEngine::select_candidate(size_t index_in_page) {
             learnable ? next_prefix_py : "",
             learnable ? next_prefix_text : "",
             apply_space,
-            chosen.typo_corrected
+            chosen.typo_corrected,
+            punctuation
         );
     }
 
@@ -826,13 +860,33 @@ EngineResponse FlowEngine::toggle_expand_grid() {
 }
 
 EngineResponse FlowEngine::commit_raw() {
+    return commit_raw_impl(0);
+}
+
+EngineResponse FlowEngine::commit_raw_impl(char punctuation) {
     if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
         EngineResponse r;
         r.consumed = false;
         r.chinese_mode = config_.chinese_mode;
         return r;
     }
-    return finalize_commit(committed_prefix_text_ + raw_buffer_, "", "", false);
+    return finalize_commit(committed_prefix_text_ + raw_buffer_, "", "", false, false, punctuation);
+}
+
+void FlowEngine::reset_host_context() {
+    clear_session();
+    surrounding_before_.clear();
+    sentence_context_.clear();
+    last_committed_word_.clear();
+    last_committed_pinyin_.clear();
+    last_committed_prev2_word_.clear();
+    last_committed_prev2_pinyin_.clear();
+    last_commit_text_.clear();
+    last_raw_buffer_.clear();
+    last_commit_char_count_ = 0;
+    double_quote_open_ = false;
+    single_quote_open_ = false;
+    if (decoder_) decoder_->invalidate_cache();
 }
 
 EngineResponse FlowEngine::reset() {
@@ -847,7 +901,10 @@ EngineResponse FlowEngine::reset() {
 EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
     if (ev.code == KeyCode::ShiftToggle) {
         EngineResponse resp;
-        if (!raw_buffer_.empty()) resp = commit_raw();
+        if (!raw_buffer_.empty() || !committed_prefix_text_.empty()) {
+            resp = commit_raw();
+            if (!resp.commit_text) return resp;
+        }
         set_chinese_mode(!config_.chinese_mode, true);
         resp.consumed = true;
         resp.chinese_mode = config_.chinese_mode;
@@ -1187,25 +1244,10 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
         }
 
         if (composing && std::ispunct(static_cast<unsigned char>(ch))) {
-            std::string committed;
-            if (!all_candidates_.empty()) {
-                committed = select_candidate(highlighted_in_page_).commit_text.value_or("");
-            } else {
-                committed = commit_raw().commit_text.value_or("");
+            if (!all_candidates_.empty() && !segment_edit_mode_) {
+                return select_candidate_impl(highlighted_in_page_, ch);
             }
-            std::optional<std::string> mapped;
-            if (config_.chinese_punctuation) {
-                mapped = extensions_.map_punctuation(
-                    ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
-                    double_quote_open_, single_quote_open_
-                );
-            }
-            EngineResponse resp;
-            resp.consumed = true;
-            resp.composing = false;
-            resp.chinese_mode = config_.chinese_mode;
-            resp.commit_text = committed + mapped.value_or(std::string(1, ch));
-            return resp;
+            return commit_raw_impl(ch);
         }
 
         if (!composing && std::ispunct(static_cast<unsigned char>(ch))) {
@@ -1220,11 +1262,18 @@ EngineResponse FlowEngine::handle_key(const KeyEvent& ev) {
                 r.chinese_mode = config_.chinese_mode;
                 return r;
             }
+            const bool old_double = double_quote_open_;
+            const bool old_single = single_quote_open_;
             auto mapped = extensions_.map_punctuation(
                 ch, surrounding_before_, config_.smart_punctuation, config_.auto_pair_quotes,
                 double_quote_open_, single_quote_open_
             );
             if (mapped.has_value()) {
+                if (host_edit_ && !host_edit_(*mapped, false)) {
+                    double_quote_open_ = old_double;
+                    single_quote_open_ = old_single;
+                    return build_composing_response(false);
+                }
                 surrounding_before_ += *mapped;
                 sentence_context_.clear();
                 last_committed_prev2_word_.clear();
@@ -1252,7 +1301,10 @@ ImportResult FlowEngine::import_lexicon(const std::string& source_path, const st
     ImportResult res;
     std::vector<std::shared_ptr<BinaryDictionary>> dicts;
     auto sys_dict = std::make_shared<BinaryDictionary>();
-    sys_dict->load(data_dir_ + "/base.fdict", true);
+    if (!sys_dict->load(data_dir_ + "/base.fdict", true)) {
+        res.error_message = "Cannot load base.fdict";
+        return res;
+    }
     dicts.push_back(sys_dict);
     PinyinAnnotator annotator(dicts);
 
@@ -1266,28 +1318,45 @@ ImportResult FlowEngine::import_lexicon(const std::string& source_path, const st
 
     res.imported_count = entries.size();
     if (as_pack) {
-        auto ts = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::system_clock::now().time_since_epoch()).count();
         std::string safe_name = pack_name.empty() ? fs_path_to_utf8(utf8_to_fs_path(source_path).stem()) : pack_name;
-        std::string pack_id = "pack_" + std::to_string(ts);
-        std::string out_file = packs_dir_ + "/" + pack_id + ".fpack";
+        auto out_path = temporary_sibling(utf8_to_fs_path(packs_dir_) / "pack");
+        out_path += ".fpack";
+        const auto pack_id = fs_path_to_utf8(out_path.stem());
+        const auto out_file = fs_path_to_utf8(out_path);
+        const auto tmp = temporary_sibling(out_path);
+        std::error_code ec;
 
-        if (!BinaryDictionary::compile_to_file(out_file, entries, {})) {
+        BinaryDictionary validated;
+        if (!BinaryDictionary::compile_to_file(fs_path_to_utf8(tmp), entries, {}) ||
+            !validated.load(fs_path_to_utf8(tmp), false)) {
+            fs::remove(tmp, ec);
             res.success = false;
             res.error_message = "编译词库包失败: " + out_file;
             return res;
         }
-        if (!lexicon_.load_pack(pack_id, safe_name, out_file, true)) {
+        validated.unload();
+        fs::rename(tmp, out_path, ec);
+        if (ec || !lexicon_.load_pack(pack_id, safe_name, out_file, true)) {
+            fs::remove(ec ? tmp : out_path, ec);
             res.success = false;
             res.error_message = "热加载词库包失败";
             return res;
         }
-        user_db_.save_pack_state(PackInfo{pack_id, safe_name, out_file, entries.size(), true, false});
+        if (!user_db_.save_pack_state(PackInfo{pack_id, safe_name, out_file, entries.size(), true, false})) {
+            lexicon_.remove_pack(pack_id);
+            fs::remove(out_path, ec);
+            res.error_message = "Cannot save pack metadata";
+            return res;
+        }
         res.output_path = out_file;
         res.success = true;
     } else {
-        for (const auto& e : entries) user_db_.add_user_word(e.pinyin, e.word, false);
-        user_db_.flush();
+        for (const auto& e : entries) {
+            if (!user_db_.add_user_word(e.pinyin, e.word, false)) {
+                res.error_message = "Cannot write user dictionary";
+                return res;
+            }
+        }
         res.success = true;
     }
     if (decoder_) decoder_->invalidate_cache();
@@ -1316,10 +1385,10 @@ bool FlowEngine::delete_user_word(const std::string& pinyin, const std::string& 
 bool FlowEngine::delete_candidate(size_t index_in_page) {
     const size_t psize = effective_page_size();
     size_t global_idx = page_index_ * psize + index_in_page;
-    if (global_idx >= all_candidates_.size()) return false;
+    if (index_in_page >= psize || global_idx >= all_candidates_.size()) return false;
     const auto& c = all_candidates_[global_idx];
     if (c.pinyin_key.empty() || c.text.empty()) return false;
-    user_db_.block_word(c.pinyin_key, c.text);
+    if (!user_db_.block_word(c.pinyin_key, c.text)) return false;
     if (decoder_) decoder_->invalidate_cache();
     recompute_candidates();
     return true;
@@ -1328,10 +1397,10 @@ bool FlowEngine::delete_candidate(size_t index_in_page) {
 bool FlowEngine::pin_candidate(size_t index_in_page) {
     const size_t psize = effective_page_size();
     size_t global_idx = page_index_ * psize + index_in_page;
-    if (global_idx >= all_candidates_.size()) return false;
+    if (index_in_page >= psize || global_idx >= all_candidates_.size()) return false;
     const auto& c = all_candidates_[global_idx];
     if (c.pinyin_key.empty() || c.text.empty()) return false;
-    user_db_.add_user_word(c.pinyin_key, c.text, true);
+    if (!user_db_.add_user_word(c.pinyin_key, c.text, true)) return false;
     if (decoder_) decoder_->invalidate_cache();
     recompute_candidates();
     return true;
@@ -1361,24 +1430,26 @@ uint64_t FlowEngine::prune_stale_user_words(int64_t older_than_days) {
 }
 
 bool FlowEngine::set_pack_enabled(const std::string& pack_id, bool enabled) {
-    if (!lexicon_.set_pack_enabled(pack_id, enabled)) return false;
-    for (const auto& p : lexicon_.list_packs()) {
-        if (p.id == pack_id) { user_db_.save_pack_state(p); break; }
+    for (auto pack : lexicon_.list_packs()) {
+        if (pack.id != pack_id || pack.is_system) continue;
+        pack.enabled = enabled;
+        if (!user_db_.save_pack_state(pack) || !lexicon_.set_pack_enabled(pack_id, enabled)) return false;
+        if (decoder_) decoder_->invalidate_cache();
+        return true;
     }
-    if (decoder_) decoder_->invalidate_cache();
-    return true;
+    return false;
 }
 
 bool FlowEngine::remove_pack(const std::string& pack_id) {
-    std::string path_to_del;
-    for (const auto& p : lexicon_.list_packs()) {
-        if (p.id == pack_id && !p.is_system) path_to_del = p.path;
+    for (const auto& pack : lexicon_.list_packs()) {
+        if (pack.id != pack_id || pack.is_system) continue;
+        if (!user_db_.delete_pack_state(pack_id) || !lexicon_.remove_pack(pack_id)) return false;
+        if (decoder_) decoder_->invalidate_cache();
+        std::error_code ec;
+        fs::remove(utf8_to_fs_path(pack.path), ec);
+        return !ec;
     }
-    if (!lexicon_.remove_pack(pack_id)) return false;
-    user_db_.delete_pack_state(pack_id);
-    if (!path_to_del.empty()) { std::error_code ec; fs::remove(utf8_to_fs_path(path_to_del), ec); }
-    if (decoder_) decoder_->invalidate_cache();
-    return true;
+    return false;
 }
 
 std::vector<PackInfo> FlowEngine::list_packs() const { return lexicon_.list_packs(); }
@@ -1409,61 +1480,71 @@ SyncReport FlowEngine::sync_with_directory(const std::string& sync_dir) {
 
 void FlowEngine::reload_from_disk() {
     load_config_file();
-    user_db_.reload_from_disk();
+    if (decoder_) decoder_->invalidate_cache();
+    if (!user_db_.reload_from_disk()) return;
+    const auto saved_packs = user_db_.load_saved_packs();
+    if (!saved_packs) return;
     std::error_code ec;
     for (const auto& p : lexicon_.list_packs()) {
         if (!p.is_system) lexicon_.remove_pack(p.id);
     }
-    for (const auto& pack : user_db_.load_saved_packs()) {
-        fs::path p = utf8_to_fs_path(pack.path);
-        if (!fs::exists(p, ec)) {
-            fs::path fallback = utf8_to_fs_path(packs_dir_) / p.filename();
-            if (fs::exists(fallback, ec)) p = fallback;
-        }
+    for (const auto& pack : *saved_packs) {
+        const auto saved = utf8_to_fs_path(pack.path);
+        auto p = utf8_to_fs_path(packs_dir_) / saved.filename();
+        if (!fs::is_regular_file(p, ec)) p = saved;
         if (fs::exists(p, ec)) lexicon_.load_pack(pack.id, pack.name, fs_path_to_utf8(p), pack.enabled);
     }
-    if (decoder_) decoder_->invalidate_cache();
 }
 
-void FlowEngine::flush() { user_db_.flush(); }
+bool FlowEngine::flush() { return user_db_.flush(); }
 
 void FlowEngine::load_config_file() {
     std::ifstream ifs(utf8_to_fs_path(user_dir_ + "/config.ini"));
     if (!ifs.is_open()) return;
+    EngineConfig previous = config_;
+    config_ = EngineConfig{};
     std::string line;
     while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string k = line.substr(0, eq);
         std::string v = line.substr(eq + 1);
-        try {
-            if (k == "schema") config_.schema = static_cast<InputSchema>(std::stoul(v));
-            else if (k == "fuzzy_flags") config_.fuzzy_flags = static_cast<uint32_t>(std::stoul(v));
-            else if (k == "page_size") config_.page_size = static_cast<uint32_t>(std::stoul(v));
-            else if (k == "chinese_mode") config_.chinese_mode = (v == "1");
-            else if (k == "auto_space") config_.auto_space = (v == "1");
-            else if (k == "smart_punctuation") config_.smart_punctuation = (v == "1");
-            else if (k == "auto_pair_quotes") config_.auto_pair_quotes = (v == "1");
-            else if (k == "english_mixed") config_.english_mixed = (v == "1");
-            else if (k == "emoji_suggestions") config_.emoji_suggestions = (v == "1");
-            else if (k == "typo_correction") config_.typo_correction = (v == "1");
-            else if (k == "bracket_select") config_.bracket_select = (v == "1");
-            else if (k == "shift_mode") config_.shift_mode = static_cast<uint32_t>(std::stoul(v));
-            else if (k == "clipboard_enabled") config_.clipboard_enabled = (v == "1");
-            else if (k == "reranker_enabled") config_.reranker_enabled = (v == "1");
-            else if (k == "next_word_prediction") config_.next_word_prediction = (v == "1");
-            else if (k == "esc_auto_english") config_.esc_auto_english = (v == "1");
-            else if (k == "aux_code_enabled") config_.aux_code_enabled = (v == "1");
-            else if (k == "comma_period_paging") config_.comma_period_paging = (v == "1");
-            else if (k == "chinese_punctuation") config_.chinese_punctuation = (v == "1");
-            else if (k == "traditional_chinese") config_.traditional_chinese = (v == "1");
-        } catch (...) {}
+        uint32_t number = 0;
+        const auto [ptr, error] = std::from_chars(v.data(), v.data() + v.size(), number);
+        if (error != std::errc{} || ptr != v.data() + v.size()) continue;
+        if (k == "schema") config_.schema = static_cast<InputSchema>(number);
+        else if (k == "fuzzy_flags") config_.fuzzy_flags = number;
+        else if (k == "page_size") config_.page_size = number;
+        else if (k == "shift_mode") config_.shift_mode = number;
+        else if (number <= 1) {
+            if (k == "chinese_mode") config_.chinese_mode = (number == 1);
+            else if (k == "auto_space") config_.auto_space = (number == 1);
+            else if (k == "smart_punctuation") config_.smart_punctuation = (number == 1);
+            else if (k == "auto_pair_quotes") config_.auto_pair_quotes = (number == 1);
+            else if (k == "english_mixed") config_.english_mixed = (number == 1);
+            else if (k == "emoji_suggestions") config_.emoji_suggestions = (number == 1);
+            else if (k == "typo_correction") config_.typo_correction = (number == 1);
+            else if (k == "bracket_select") config_.bracket_select = (number == 1);
+            else if (k == "clipboard_enabled") config_.clipboard_enabled = (number == 1);
+            else if (k == "reranker_enabled") config_.reranker_enabled = (number == 1);
+            else if (k == "next_word_prediction") config_.next_word_prediction = (number == 1);
+            else if (k == "esc_auto_english") config_.esc_auto_english = (number == 1);
+            else if (k == "aux_code_enabled") config_.aux_code_enabled = (number == 1);
+            else if (k == "comma_period_paging") config_.comma_period_paging = (number == 1);
+            else if (k == "chinese_punctuation") config_.chinese_punctuation = (number == 1);
+            else if (k == "traditional_chinese") config_.traditional_chinese = (number == 1);
+        }
     }
+    if (ifs.bad()) config_ = previous;
+    normalize_config(config_);
 }
 
 void FlowEngine::save_config_file() const {
     if (user_dir_.empty()) return;
-    std::ofstream ofs(utf8_to_fs_path(user_dir_ + "/config.ini"), std::ios::trunc);
+    const auto path = utf8_to_fs_path(user_dir_ + "/config.ini");
+    const auto tmp = temporary_sibling(path);
+    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return;
     ofs << "schema=" << static_cast<uint32_t>(config_.schema) << "\n"
         << "fuzzy_flags=" << config_.fuzzy_flags << "\n"
@@ -1485,6 +1566,10 @@ void FlowEngine::save_config_file() const {
         << "comma_period_paging=" << (config_.comma_period_paging ? 1 : 0) << "\n"
         << "chinese_punctuation=" << (config_.chinese_punctuation ? 1 : 0) << "\n"
         << "traditional_chinese=" << (config_.traditional_chinese ? 1 : 0) << "\n";
+    ofs.close();
+    std::error_code ec;
+    if (ofs) fs::rename(tmp, path, ec);
+    if (!ofs || ec) fs::remove(tmp, ec);
 }
 
 } // namespace flowime

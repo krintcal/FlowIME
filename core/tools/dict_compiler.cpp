@@ -323,6 +323,7 @@ int main(int argc, char** argv) {
                     if (cols.size() >= 3 && !cols[2].empty()) {
                         try {
                             double raw_f = std::stod(cols[2]);
+                            if (!std::isfinite(raw_f)) continue;
                             // Rime-Ice ext.dict.yaml assigns flat freq=100 to all 339k modern 3+ char words;
                             // preserve default_weight (-5.4) so real modern words beat noisy char-by-char compositions!
                             weight = (allow_g2p && raw_f <= 100.0) ? default_weight : freq_to_log10(raw_f);
@@ -336,6 +337,7 @@ int main(int argc, char** argv) {
                     if (cols.size() >= 2 && !cols[1].empty()) {
                         try {
                             double raw_f = std::stod(cols[1]);
+                            if (!std::isfinite(raw_f)) continue;
                             weight = (raw_f <= 100.0) ? default_weight : freq_to_log10(raw_f);
                         } catch (...) {}
                     }
@@ -392,6 +394,7 @@ int main(int argc, char** argv) {
                         if (t2 != std::string::npos) {
                             try { rf = std::stod(trim(std::string_view(t).substr(t2 + 1))); } catch (...) {}
                         }
+                        if (!std::isfinite(rf)) continue;
                         std::string pk = word + "\t" + py;
                         auto it = zi_best_freq.find(pk);
                         if (it == zi_best_freq.end() || rf > it->second) zi_best_freq[pk] = rf;
@@ -437,6 +440,7 @@ int main(int argc, char** argv) {
                         if (t2 != std::string::npos) {
                             try { rf = std::stod(trim(std::string_view(t).substr(t2 + 1))); } catch (...) {}
                         }
+                        if (!std::isfinite(rf)) continue;
                         float w = freq_to_log10(std::max(1.0, rf * 25.0));
                         if (nchars == 2 && rf < 15.0) w = std::min(w, -7.15f);
                         w = std::max(min_w, std::min(max_w, w));

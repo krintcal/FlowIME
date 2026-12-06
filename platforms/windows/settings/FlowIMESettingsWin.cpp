@@ -9,9 +9,14 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <WebView2.h>
+#include <shlwapi.h>
+#include <wrl.h>
 
 #include <algorithm>
-#include <atomic>
+#include <charconv>
+#include <climits>
+#include <limits>
+#include <memory>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +29,7 @@
 #include <vector>
 
 #include "flowime_c.h"
+#include "flowime/utf8_path.hpp"
 #include "../common/WinShared.hpp"
 #include "settings_ui_embed.hpp"
 
@@ -58,11 +64,12 @@ struct JsonVal {
         return (v && v->type == Type::Num) ? v->n : def;
     }
     int integer(const std::string& k, int def = 0) const {
-        return static_cast<int>(std::llround(num(k, static_cast<double>(def))));
+        double v = num(k, static_cast<double>(def));
+        return static_cast<int>(std::round(std::clamp(v, static_cast<double>(INT_MIN), static_cast<double>(INT_MAX))));
     }
     uint32_t u32(const std::string& k, uint32_t def = 0) const {
         double v = num(k, static_cast<double>(def));
-        return v < 0.0 ? 0u : static_cast<uint32_t>(std::llround(v));
+        return static_cast<uint32_t>(std::round(std::clamp(v, 0.0, static_cast<double>(UINT32_MAX))));
     }
     bool boolean(const std::string& k, bool def = false) const {
         auto* v = get(k);
@@ -75,7 +82,7 @@ public:
     explicit JsonParser(std::string_view src) : src_(src) {}
     bool parse(JsonVal& out) {
         skip_ws();
-        if (!parse_val(out)) return false;
+        if (!parse_val(out, 0)) return false;
         skip_ws();
         return pos_ == src_.size();
     }
@@ -147,22 +154,25 @@ private:
                         if (cp >= 0xD800 && cp <= 0xDBFF && pos_ + 2 <= src_.size() && src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
                             pos_ += 2;
                             uint32_t lo = 0;
-                            if (!parse_hex4(lo)) return false;
+                            if (!parse_hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return false;
                             cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
                         }
+                        if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
                         append_utf8(out, cp);
                         break;
                     }
-                    default: out.push_back(e); break;
+                    default: return false;
                 }
             } else {
+                if (static_cast<unsigned char>(c) < 0x20) return false;
                 out.push_back(c);
             }
         }
         return false;
     }
 
-    bool parse_val(JsonVal& out) {
+    bool parse_val(JsonVal& out, unsigned depth) {
+        if (depth >= 64) return false;
         skip_ws();
         if (pos_ >= src_.size()) return false;
         char c = src_[pos_];
@@ -183,8 +193,8 @@ private:
                 if (pos_ >= src_.size() || src_[pos_] != ':') return false;
                 ++pos_;
                 JsonVal v;
-                if (!parse_val(v)) return false;
-                out.obj[std::move(k)] = std::move(v);
+                if (!parse_val(v, depth + 1)) return false;
+                if (!out.obj.emplace(std::move(k), std::move(v)).second) return false;
                 skip_ws();
                 if (pos_ < src_.size() && src_[pos_] == ',') { ++pos_; continue; }
                 if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
@@ -199,7 +209,7 @@ private:
             if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
             while (pos_ < src_.size()) {
                 JsonVal v;
-                if (!parse_val(v)) return false;
+                if (!parse_val(v, depth + 1)) return false;
                 out.arr.push_back(std::move(v));
                 skip_ws();
                 if (pos_ < src_.size() && src_[pos_] == ',') { ++pos_; continue; }
@@ -212,21 +222,28 @@ private:
         if (src_.substr(pos_, 5) == "false") { out.type = JsonVal::Type::Bool; out.b = false; pos_ += 5; return true; }
         if (src_.substr(pos_, 4) == "null") { out.type = JsonVal::Type::Null; pos_ += 4; return true; }
         if (c == '-' || (c >= '0' && c <= '9')) {
-            size_t start = pos_;
-            if (src_[pos_] == '-') ++pos_;
-            while (pos_ < src_.size() && ((src_[pos_] >= '0' && src_[pos_] <= '9') ||
-                   src_[pos_] == '.' || src_[pos_] == 'e' || src_[pos_] == 'E' ||
-                   src_[pos_] == '+' || src_[pos_] == '-')) {
+            const size_t start = pos_;
+            auto digit = [&] { return pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9'; };
+            if (c == '-') ++pos_;
+            if (!digit()) return false;
+            if (src_[pos_] == '0') ++pos_;
+            else while (digit()) ++pos_;
+            if (pos_ < src_.size() && src_[pos_] == '.') {
                 ++pos_;
+                if (!digit()) return false;
+                while (digit()) ++pos_;
             }
-            std::string tok(src_.substr(start, pos_ - start));
-            try {
-                out.type = JsonVal::Type::Num;
-                out.n = std::stod(tok);
-                return true;
-            } catch (...) {
-                return false;
+            if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
+                ++pos_;
+                if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
+                if (!digit()) return false;
+                while (digit()) ++pos_;
             }
+            const auto end = src_.data() + pos_;
+            const auto result = std::from_chars(src_.data() + start, end, out.n);
+            if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(out.n)) return false;
+            out.type = JsonVal::Type::Num;
+            return true;
         }
         return false;
     }
@@ -263,6 +280,8 @@ constexpr UINT WM_TRAYICON = WM_APP + 10;
 HWND g_hwnd = nullptr;
 NOTIFYICONDATAW g_nid{};
 bool g_trayAdded = false;
+UINT g_taskbar_created = 0;
+constexpr wchar_t kSettingsUrl[] = L"https://flowime-settings.invalid/index.html";
 FlowEngineHandle* g_engine = nullptr;
 ICoreWebView2Controller* g_webviewController = nullptr;
 ICoreWebView2* g_webview = nullptr;
@@ -352,6 +371,72 @@ void push_full_state(const std::string& user_word_query = "") {
         << ",\"appRules\":" << appRules
         << "}";
     post_json(oss.str());
+}
+
+bool migrate_user_data_dir(const std::string& old_dir, const std::string& new_dir, std::string& error) {
+    namespace fs = std::filesystem;
+    const auto src = utf8_to_fs_path(old_dir);
+    const auto dst = utf8_to_fs_path(new_dir);
+    if (!src.is_absolute() || !dst.is_absolute()) {
+        error = "数据目录必须是绝对路径";
+        return false;
+    }
+    std::error_code ec;
+    fs::create_directories(dst, ec);
+    if (!ec && fs::equivalent(src, dst, ec)) return true;
+    if (ec) { error = ec.message(); return false; }
+
+    const auto probe = flowime::temporary_sibling(dst / L".flowime_write_test");
+    std::ofstream out(probe, std::ios::binary);
+    out << "ok";
+    out.close();
+    fs::remove(probe, ec);
+    if (!out || ec) { error = "目标目录不可写"; return false; }
+
+    constexpr const wchar_t* dirs[] = {L"packs", L"sync", L"backups"};
+    auto overlaps = [&](const fs::path& tree, const fs::path& other) {
+        if (!fs::exists(tree, ec) || ec) return false;
+        for (auto ancestor = other; !ancestor.empty(); ancestor = ancestor.parent_path()) {
+            if (fs::equivalent(tree, ancestor, ec)) return true;
+            if (ec || ancestor == ancestor.parent_path()) break;
+        }
+        return false;
+    };
+    for (const auto* name : dirs) {
+        if (overlaps(src / name, dst) || overlaps(dst / name, src) || ec) {
+            error = "源目录和目标目录的子目录重叠";
+            return false;
+        }
+    }
+
+    for (const auto* name : {L"config.ini", L"appearance.ini"}) {
+        if (fs::exists(src / name, ec)) {
+            fs::copy_file(src / name, dst / name, fs::copy_options::overwrite_existing, ec);
+        }
+        if (ec) { error = ec.message(); return false; }
+    }
+    for (const auto* name : dirs) {
+        if (fs::exists(src / name, ec)) {
+            fs::copy(src / name, dst / name, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        }
+        if (ec) { error = ec.message(); return false; }
+    }
+
+    const auto source_db = src / L"user.db";
+    if (!fs::exists(source_db, ec)) {
+        if (ec) error = ec.message();
+        return !ec;
+    }
+    const auto destination_db = dst / L"user.db";
+    if (fs::exists(destination_db, ec) && fs::equivalent(source_db, destination_db, ec)) {
+        error = "源目录和目标目录指向同一个词库文件";
+        return false;
+    }
+    if (ec) { error = ec.message(); return false; }
+    if (flow_database_backup(flowwin::fs_path_to_utf8(source_db).c_str(),
+                             flowwin::fs_path_to_utf8(destination_db).c_str())) return true;
+    error = "无法创建用户词库快照";
+    return false;
 }
 
 void reinit_engine_for_current_dir() {
@@ -526,7 +611,8 @@ void handle_web_message(const std::string& raw_json) {
             std::ostringstream ss;
             ss << ifs.rdbuf();
             JsonVal skin;
-            JsonParser sp(ss.str());
+            const std::string skin_json = ss.str();
+        JsonParser sp(skin_json);
             if (sp.parse(skin) && skin.type == JsonVal::Type::Obj) {
                 apply_appearance_from_json(skin);
                 push_full_state();
@@ -543,8 +629,10 @@ void handle_web_message(const std::string& raw_json) {
         std::string raw = root.str("text");
         FlowResponseC* r0 = flow_engine_reset(g_engine);
         flow_response_free(r0);
-        flow_engine_set_chinese_mode(g_engine, true, false);
+        const bool saved_mode = flow_engine_get_chinese_mode(g_engine);
+        flow_engine_set_session_chinese_mode(g_engine, true);
         if (raw.empty()) {
+            flow_engine_set_session_chinese_mode(g_engine, saved_mode);
             send_playground_response(nullptr);
             return;
         }
@@ -554,6 +642,7 @@ void handle_web_message(const std::string& raw_json) {
             char s[2] = {c, 0};
             last = flow_engine_handle_key(g_engine, FLOW_KEY_CHAR, 0, s);
         }
+        flow_engine_set_session_chinese_mode(g_engine, saved_mode);
         send_playground_response(last);
         if (last) flow_response_free(last);
         return;
@@ -575,6 +664,9 @@ void handle_web_message(const std::string& raw_json) {
         std::string name = root.str("name");
         namespace fs = std::filesystem;
         std::error_code ec;
+        const auto file_path = utf8_to_fs_path(file);
+        if (file_path.empty() || file_path.has_root_path() || file_path.filename() != file_path ||
+            file_path.extension() != L".txt" || file.find(':') != std::string::npos) return;
         fs::path p1 = utf8_to_fs_path(g_dataDir + "\\packs\\" + file);
         fs::path p2 = utf8_to_fs_path(g_installDir + "\\..\\..\\data\\packs\\" + file);
         fs::path target = fs::exists(p1, ec) ? p1 : p2;
@@ -582,28 +674,30 @@ void handle_web_message(const std::string& raw_json) {
             send_toast("未找到内置词包文件：" + file, true);
             return;
         }
-        // Remove previous pack with the same display name before reinstalling
+        // Remember older packs and remove them after the replacement is installed.
         std::string packsJson = take_c_json(flow_engine_list_packs_json(g_engine), "[]");
         JsonVal arr;
         JsonParser pp(packsJson);
-        if (pp.parse(arr) && arr.type == JsonVal::Type::Arr) {
-            for (const auto& item : arr.arr) {
-                if (!item.boolean("isSystem", false) && item.str("name") == name) {
-                    flow_engine_remove_pack(g_engine, item.str("id").c_str());
-                }
-            }
-        }
         FlowImportResultC* rep = flow_engine_import_lexicon(g_engine, flowwin::fs_path_to_utf8(target).c_str(), name.c_str(), true);
         if (rep) {
             if (rep->success) {
+                bool removed = true;
+                if (pp.parse(arr) && arr.type == JsonVal::Type::Arr) {
+                    for (const auto& item : arr.arr) {
+                        if (!item.boolean("isSystem", false) && item.str("name") == name) {
+                            if (!flow_engine_remove_pack(g_engine, item.str("id").c_str())) removed = false;
+                        }
+                    }
+                }
                 flow_engine_flush(g_engine);
                 push_full_state();
-                send_toast("已安装「" + name + "」：" + std::to_string(rep->imported_count) + " 条词条");
+                if (removed) send_toast("已安装「" + name + "」：" + std::to_string(rep->imported_count) + " 条词条");
+                else send_toast("新词包已安装，旧词包清理失败", true);
             } else {
                 send_toast(std::string("安装失败：") + (rep->error_message ? rep->error_message : "未知错误"), true);
             }
             flow_import_result_free(rep);
-        }
+        } else send_toast("安装词包失败", true);
         return;
     }
 
@@ -767,42 +861,38 @@ void handle_web_message(const std::string& raw_json) {
         return;
     }
 
-    if (action == "changeDataDir") {
-        std::string newDir;
-        if (!pick_folder_dialog(g_hwnd, L"选择新的 FlowIME 用户数据目录（推荐 D 盘或 E 盘）", newDir)) return;
-        std::string oldDir = g_userDir;
-        if (g_engine) {
-            flow_engine_flush(g_engine);
-            flow_engine_destroy(g_engine);
-            g_engine = nullptr;
-        }
-        std::string err;
-        if (!flowwin::migrate_user_data_dir(oldDir, newDir, err)) {
-            reinit_engine_for_current_dir();
-            send_toast("迁移失败：" + err, true);
+    if (action == "changeDataDir" || action == "resetDataDir") {
+        const bool reset = action == "resetDataDir";
+        std::string target;
+        if (reset) target = flowwin::get_default_user_data_dir();
+        else if (!pick_folder_dialog(g_hwnd, L"选择新的 FlowIME 用户数据目录", target)) return;
+        if (!g_hwnd) return;
+        if (g_engine && !flow_engine_flush_checked(g_engine)) {
+            send_toast("无法保存当前用户词库", true);
             return;
         }
-        flowwin::set_custom_data_dir_reg(newDir);
-        reinit_engine_for_current_dir();
-        push_full_state();
-        send_toast("数据目录已迁移并切换至：" + newDir);
-        return;
-    }
-
-    if (action == "resetDataDir") {
-        std::string oldDir = g_userDir;
-        if (g_engine) {
-            flow_engine_flush(g_engine);
-            flow_engine_destroy(g_engine);
-            g_engine = nullptr;
+        std::string error;
+        if (!migrate_user_data_dir(g_userDir, target, error)) {
+            send_toast("迁移失败：" + error, true);
+            return;
         }
-        flowwin::set_custom_data_dir_reg("");
-        std::string defDir = flowwin::get_user_data_dir(nullptr);
-        std::string err;
-        flowwin::migrate_user_data_dir(oldDir, defDir, err);
-        reinit_engine_for_current_dir();
+        auto migrated = std::unique_ptr<FlowEngineHandle, decltype(&flow_engine_destroy)>(
+            flow_engine_create(g_dataDir.c_str(), target.c_str()), flow_engine_destroy);
+        if (!migrated) {
+            send_toast("无法打开迁移后的数据目录：" + target, true);
+            return;
+        }
+        if (!flowwin::set_custom_data_dir_reg(reset ? "" : target)) {
+            send_toast("无法更新数据目录设置", true);
+            return;
+        }
+        flow_engine_destroy(g_engine);
+        g_engine = migrated.release();
+        g_userDir = flowwin::get_user_data_dir();
+        g_syncDir = g_userDir + "\\sync";
+        g_appearance = flowwin::load_appearance(g_userDir);
         push_full_state();
-        send_toast("已恢复默认数据目录：" + g_userDir);
+        send_toast("已切换数据目录：" + g_userDir);
         return;
     }
 
@@ -865,138 +955,162 @@ void handle_web_message(const std::string& raw_json) {
 }
 
 // ---------- Minimal COM Handlers for Edge WebView2 (zero WRL dependency) ----------
-class WebMessageHandler final : public ICoreWebView2WebMessageReceivedEventHandler {
-public:
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2WebMessageReceivedEventHandler)) {
-            *ppv = static_cast<ICoreWebView2WebMessageReceivedEventHandler*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(--ref_);
-        if (r == 0) delete this;
-        return r;
-    }
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
-        LPWSTR raw = nullptr;
-        if (args && SUCCEEDED(args->get_WebMessageAsJson(&raw)) && raw) {
-            std::string utf8 = wide_to_utf8(raw);
-            CoTaskMemFree(raw);
-            handle_web_message(utf8);
-        }
-        return S_OK;
-    }
-private:
-    std::atomic<long> ref_{1};
-};
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
 
-class CtrlCompletedHandler final : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
-public:
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)) {
-            *ppv = static_cast<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
+bool trusted_url(LPCWSTR url) {
+    return url && std::wstring_view(url) == kSettingsUrl;
+}
+
+HRESULT configure_webview(HWND owner, ICoreWebView2Environment* env, ICoreWebView2Controller* controller) {
+    ComPtr<ICoreWebView2> view;
+    HRESULT hr = controller->get_CoreWebView2(view.GetAddressOf());
+    if (FAILED(hr) || !view) return FAILED(hr) ? hr : E_FAIL;
+
+    ComPtr<ICoreWebView2Controller2> background;
+    if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(background.GetAddressOf())))) {
+        bool dark = flowwin::is_windows_dark_theme();
+        background->put_DefaultBackgroundColor(dark ? COREWEBVIEW2_COLOR{255, 21, 22, 24}
+                                                     : COREWEBVIEW2_COLOR{255, 246, 247, 249});
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(--ref_);
-        if (r == 0) delete this;
-        return r;
+    ComPtr<ICoreWebView2Controller4> drop;
+    if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(drop.GetAddressOf())))) {
+        hr = drop->put_AllowExternalDrop(FALSE);
+        if (FAILED(hr)) return hr;
     }
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller* controller) override {
-        if (FAILED(hr) || !controller) {
-            MessageBoxW(g_hwnd, L"无法初始化 Edge WebView2 控制器，请确认系统已安装 Microsoft Edge WebView2 Runtime。", L"FlowIME", MB_ICONERROR);
-            return S_OK;
-        }
-        g_webviewController = controller;
-        g_webviewController->AddRef();
-        g_webviewController->get_CoreWebView2(&g_webview);
 
-        // Match initial WebView2 background to Windows dark/light theme to prevent white flash
-        ICoreWebView2Controller2* ctrl2 = nullptr;
-        if (SUCCEEDED(g_webviewController->QueryInterface(__uuidof(ICoreWebView2Controller2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
-            bool dark = flowwin::is_windows_dark_theme();
-            COREWEBVIEW2_COLOR bg = dark ? COREWEBVIEW2_COLOR{255, 21, 22, 24} : COREWEBVIEW2_COLOR{255, 246, 247, 249};
-            ctrl2->put_DefaultBackgroundColor(bg);
-            ctrl2->Release();
-        }
+    ComPtr<ICoreWebView2Settings> settings;
+    hr = view->get_Settings(settings.GetAddressOf());
+    if (FAILED(hr) || !settings) return FAILED(hr) ? hr : E_FAIL;
+    settings->put_AreDefaultContextMenusEnabled(FALSE);
+    settings->put_AreDevToolsEnabled(FALSE);
+    settings->put_IsStatusBarEnabled(FALSE);
+    settings->put_IsZoomControlEnabled(FALSE);
 
-        RECT bounds{};
-        GetClientRect(g_hwnd, &bounds);
-        g_webviewController->put_Bounds(bounds);
+    EventRegistrationToken token{};
+    auto navigation = Callback<ICoreWebView2NavigationStartingEventHandler>(
+        [owner](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+            LPWSTR uri = nullptr;
+            const bool allowed = g_hwnd == owner && SUCCEEDED(args->get_Uri(&uri)) && trusted_url(uri);
+            CoTaskMemFree(uri);
+            return allowed ? S_OK : args->put_Cancel(TRUE);
+        });
+    auto frames = Callback<ICoreWebView2NavigationStartingEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+            return args->put_Cancel(TRUE);
+        });
+    auto windows = Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+            return args->put_Handled(TRUE);
+        });
+    if (!navigation || !frames || !windows) return E_OUTOFMEMORY;
+    if (FAILED(hr = view->add_NavigationStarting(navigation.Get(), &token)) ||
+        FAILED(hr = view->add_FrameNavigationStarting(frames.Get(), &token)) ||
+        FAILED(hr = view->add_NewWindowRequested(windows.Get(), &token))) return hr;
 
-        if (g_webview) {
-            ICoreWebView2Settings* settings = nullptr;
-            if (SUCCEEDED(g_webview->get_Settings(&settings)) && settings) {
-                settings->put_AreDefaultContextMenusEnabled(FALSE);
-                settings->put_AreDevToolsEnabled(FALSE);
-                settings->put_IsStatusBarEnabled(FALSE);
-                settings->put_IsZoomControlEnabled(FALSE);
-                settings->Release();
+    ComPtr<ICoreWebView2_18> external;
+    if (SUCCEEDED(view.As(&external))) {
+        auto schemes = Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) -> HRESULT {
+                return args->put_Cancel(TRUE);
+            });
+        if (!schemes) return E_OUTOFMEMORY;
+        hr = external->add_LaunchingExternalUriScheme(schemes.Get(), &token);
+        if (FAILED(hr)) return hr;
+    }
+
+    auto resources = Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+        [environment = ComPtr<ICoreWebView2Environment>(env)](
+            ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            ComPtr<ICoreWebView2WebResourceRequest> request;
+            LPWSTR uri = nullptr;
+            if (SUCCEEDED(args->get_Request(request.GetAddressOf())) && request) request->get_Uri(&uri);
+            const bool embedded = trusted_url(uri);
+            CoTaskMemFree(uri);
+
+            ComPtr<IStream> stream;
+            if (embedded) {
+                const auto html = flowwin::get_embedded_settings_html();
+                stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(html.data()),
+                                                static_cast<UINT>(html.size())));
             }
-            EventRegistrationToken tok{};
-            auto* msgHandler = new WebMessageHandler();
-            g_webview->add_WebMessageReceived(msgHandler, &tok);
-            msgHandler->Release();
-
-            std::wstring html = utf8_to_wide(flowwin::get_embedded_settings_html());
-            g_webview->NavigateToString(html.c_str());
-        }
-        return S_OK;
-    }
-private:
-    std::atomic<long> ref_{1};
-};
-
-class EnvCompletedHandler final : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
-public:
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)) {
-            *ppv = static_cast<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*>(this);
-            AddRef();
+            ComPtr<ICoreWebView2WebResourceResponse> response;
+            const bool ok = embedded && stream;
+            HRESULT result = environment->CreateWebResourceResponse(
+                stream.Get(), ok ? 200 : 403, ok ? L"OK" : L"Forbidden",
+                L"Content-Type: text/html; charset=utf-8\r\n"
+                L"Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
+                L"style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\r\n",
+                response.GetAddressOf());
+            return SUCCEEDED(result) ? args->put_Response(response.Get()) : result;
+        });
+    auto messages = Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+        [owner](ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+            if (!g_hwnd || g_hwnd != owner || sender != g_webview) return S_OK;
+            LPWSTR source = nullptr;
+            const bool allowed = SUCCEEDED(args->get_Source(&source)) && trusted_url(source);
+            CoTaskMemFree(source);
+            if (!allowed) return S_OK;
+            LPWSTR raw = nullptr;
+            const HRESULT result = args->get_WebMessageAsJson(&raw);
+            std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> text(raw, CoTaskMemFree);
+            if (SUCCEEDED(result) && raw) {
+                try { handle_web_message(wide_to_utf8(raw)); }
+                catch (...) { return E_FAIL; }
+            }
             return S_OK;
+        });
+    if (!resources || !messages) return E_OUTOFMEMORY;
+    if (FAILED(hr = view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)) ||
+        FAILED(hr = view->add_WebResourceRequested(resources.Get(), &token)) ||
+        FAILED(hr = view->add_WebMessageReceived(messages.Get(), &token))) return hr;
+
+    RECT bounds{};
+    GetClientRect(owner, &bounds);
+    if (FAILED(hr = controller->put_Bounds(bounds)) || FAILED(hr = view->Navigate(kSettingsUrl))) return hr;
+    g_webview = view.Detach();
+    g_webviewController = controller;
+    controller->AddRef();
+    return S_OK;
+}
+
+void start_webview(HWND owner) {
+    auto failure = [owner] {
+        if (g_hwnd == owner) {
+            MessageBoxW(owner, L"无法初始化 FlowIME 设置。请确认已安装 Microsoft Edge WebView2 Runtime。",
+                        L"FlowIME", MB_ICONERROR);
         }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(--ref_);
-        if (r == 0) delete this;
-        return r;
-    }
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Environment* env) override {
-        if (FAILED(hr) || !env) {
-            MessageBoxW(
-                g_hwnd,
-                L"未检测到 Microsoft Edge WebView2 Runtime。\n\n请先安装 WebView2 Runtime（Windows 11 默认自带），然后再打开 FlowIME 设置。",
-                L"FlowIME · 缺少 WebView2 Runtime",
-                MB_ICONWARNING
-            );
+    };
+    auto environment = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+        [owner, failure](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+            if (g_hwnd != owner) return S_OK;
+            if (FAILED(hr) || !env) { failure(); return S_OK; }
+            auto completed = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [owner, failure, environment = ComPtr<ICoreWebView2Environment>(env)](
+                    HRESULT status, ICoreWebView2Controller* controller) -> HRESULT {
+                    if (g_hwnd != owner) {
+                        if (controller) controller->Close();
+                        return S_OK;
+                    }
+                    if (FAILED(status) || !controller || FAILED(configure_webview(owner, environment.Get(), controller))) {
+                        if (controller) controller->Close();
+                        failure();
+                    }
+                    return S_OK;
+                });
+            if (!completed || FAILED(env->CreateCoreWebView2Controller(owner, completed.Get()))) failure();
             return S_OK;
-        }
-        auto* ctrlHandler = new CtrlCompletedHandler();
-        env->CreateCoreWebView2Controller(g_hwnd, ctrlHandler);
-        ctrlHandler->Release();
-        return S_OK;
-    }
-private:
-    std::atomic<long> ref_{1};
-};
+        });
+    const std::wstring cache = utf8_to_wide(g_userDir + "\\webview2_cache");
+    if (!environment || FAILED(CreateCoreWebView2EnvironmentWithOptions(
+            nullptr, cache.c_str(), nullptr, environment.Get()))) failure();
+}
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_taskbar_created && msg == g_taskbar_created) {
+        g_trayAdded = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
+        return 0;
+    }
     switch (msg) {
         case WM_NCCALCSIZE: {
             if (wp == TRUE) {
@@ -1035,6 +1149,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetForegroundWindow(hwnd);
             } else if (lp == WM_RBUTTONUP) {
                 HMENU menu = CreatePopupMenu();
+                if (!menu) return 0;
                 AppendMenuW(menu, MF_STRING, 1, L"打开 FlowIME 设置");
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
                 AppendMenuW(menu, MF_STRING, 2, L"切换中文 / 英文标点");
@@ -1071,6 +1186,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DESTROY:
+            g_hwnd = nullptr;
             if (g_trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_trayAdded = false; }
             if (g_webview) { g_webview->Release(); g_webview = nullptr; }
             if (g_webviewController) { g_webviewController->Close(); g_webviewController->Release(); g_webviewController = nullptr; }
@@ -1084,7 +1200,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
 
     g_installDir = flowwin::get_module_dir(nullptr);
     g_dataDir = g_installDir + "\\data";
@@ -1102,7 +1218,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(dark ? RGB(21, 22, 24) : RGB(246, 247, 249));
     wc.lpszClassName = L"FlowIMESettingsMainWnd";
-    RegisterClassExW(&wc);
+    if (!RegisterClassExW(&wc)) {
+        if (wc.hbrBackground) DeleteObject(wc.hbrBackground);
+        if (hIconBig) DestroyIcon(hIconBig);
+        if (hIconSm) DestroyIcon(hIconSm);
+        flow_engine_destroy(g_engine);
+        CoUninitialize();
+        return 1;
+    }
 
     g_hwnd = CreateWindowExW(
         0,
@@ -1112,9 +1235,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         CW_USEDEFAULT, CW_USEDEFAULT, 1020, 720,
         nullptr, nullptr, hInst, nullptr
     );
+    if (!g_hwnd) {
+        UnregisterClassW(wc.lpszClassName, hInst);
+        if (hIconBig) DestroyIcon(hIconBig);
+        if (hIconSm) DestroyIcon(hIconSm);
+        flow_engine_destroy(g_engine);
+        CoUninitialize();
+        return 1;
+    }
     if (wc.hIcon) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
     if (wc.hIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
 
+    g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     // Add system tray icon for quick access
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = g_hwnd;
@@ -1136,16 +1268,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     ShowWindow(g_hwnd, nCmdShow);
     UpdateWindow(g_hwnd);
 
-    std::wstring wvCacheDir = utf8_to_wide(g_userDir + "\\webview2_cache");
-    auto* envHandler = new EnvCompletedHandler();
-    HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, wvCacheDir.c_str(), nullptr, envHandler);
-    envHandler->Release();
-    if (FAILED(hr)) {
-        MessageBoxW(g_hwnd, L"初始化 WebView2 环境失败，请确认系统已安装 Microsoft Edge WebView2 Runtime。", L"FlowIME", MB_ICONERROR);
-    }
+    start_webview(g_hwnd);
 
     MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -1155,6 +1281,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         flow_engine_destroy(g_engine);
         g_engine = nullptr;
     }
+    UnregisterClassW(wc.lpszClassName, hInst);
+    if (hIconBig) DestroyIcon(hIconBig);
+    if (hIconSm) DestroyIcon(hIconSm);
     CoUninitialize();
     return 0;
 }

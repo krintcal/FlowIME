@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -29,9 +31,8 @@ constexpr uint32_t kVersion = 3;
 constexpr float kQuantScale = 2000.0f;
 
 inline int16_t quantize_f16(float v) {
-    float scaled = std::round(v * kQuantScale);
-    if (scaled < -32767.0f) scaled = -32767.0f;
-    if (scaled > 32767.0f) scaled = 32767.0f;
+    if (!std::isfinite(v)) throw std::invalid_argument("Non-finite dictionary weight");
+    const double scaled = std::round(std::clamp(static_cast<double>(v) * kQuantScale, -32767.0, 32767.0));
     return static_cast<int16_t>(scaled);
 }
 
@@ -113,6 +114,52 @@ static_assert(sizeof(QuantLPBow) == 4);
 static_assert(sizeof(FDictEnglish) == 16);
 static_assert(sizeof(FDictReverse) == 16);
 
+bool validate_fdict(const FDictHeader& h, const uint8_t* base, size_t size) {
+    uint64_t end = sizeof(FDictHeader);
+    auto section = [&](uint64_t offset, uint64_t count, size_t width) {
+        if (offset < end || offset % 8 != 0 || offset > size ||
+            count > (size - offset) / width) return false;
+        end = offset + count * width;
+        return true;
+    };
+    if (h.entry_count > UINT32_MAX || h.string_pool_size > UINT32_MAX ||
+        !section(h.entries_offset, h.entry_count, sizeof(FDictEntry)) ||
+        !section(h.initials_offset, h.initials_count, sizeof(FDictInitialEntry)) ||
+        !section(h.unigram_keys_offset, h.unigram_lm_count, sizeof(uint64_t)) ||
+        !section(h.unigram_vals_offset, h.unigram_lm_count, sizeof(QuantLPBow)) ||
+        !section(h.bigram_keys_offset, h.bigram_count, sizeof(HashPairKey)) ||
+        !section(h.bigram_vals_offset, h.bigram_count, sizeof(QuantLPBow)) ||
+        !section(h.trigram_keys_offset, h.trigram_count, sizeof(HashPairKey)) ||
+        !section(h.trigram_vals_offset, h.trigram_count, sizeof(int16_t)) ||
+        !section(h.english_offset, h.english_count, sizeof(FDictEnglish)) ||
+        !section(h.reverse_offset, h.reverse_count, sizeof(FDictReverse)) ||
+        !section(h.string_pool_offset, h.string_pool_size, 1)) return false;
+
+    auto slice = [&](uint32_t offset, uint16_t length) {
+        return offset <= h.string_pool_size && length <= h.string_pool_size - offset;
+    };
+    const auto* entries = reinterpret_cast<const FDictEntry*>(base + h.entries_offset);
+    for (uint64_t i = 0; i < h.entry_count; ++i) {
+        const auto& e = entries[i];
+        if (!slice(e.pinyin_off, e.pinyin_len) || !slice(e.word_off, e.word_len)) return false;
+    }
+    const auto* initials = reinterpret_cast<const FDictInitialEntry*>(base + h.initials_offset);
+    for (uint64_t i = 0; i < h.initials_count; ++i) {
+        if (initials[i].entry_index >= h.entry_count ||
+            !slice(initials[i].initials_off, initials[i].initials_len)) return false;
+    }
+    const auto* english = reinterpret_cast<const FDictEnglish*>(base + h.english_offset);
+    for (uint64_t i = 0; i < h.english_count; ++i) {
+        const auto& e = english[i];
+        if (!slice(e.lower_off, e.lower_len) || !slice(e.display_off, e.display_len)) return false;
+    }
+    const auto* reverse = reinterpret_cast<const FDictReverse*>(base + h.reverse_offset);
+    for (uint64_t i = 0; i < h.reverse_count; ++i) {
+        if (reverse[i].entry_index >= h.entry_count) return false;
+    }
+    return true;
+}
+
 inline std::string_view pool_sv(const char* pool, uint32_t off, uint16_t len) {
     return std::string_view(pool + off, len);
 }
@@ -189,7 +236,7 @@ std::string utf16le_to_utf8(const uint8_t* data, size_t byte_len) {
                 continue;
             }
         }
-        append_utf8(out, u1);
+        append_utf8(out, u1 >= 0xD800 && u1 <= 0xDFFF ? 0xFFFDu : u1);
     }
     return out;
 }
@@ -206,6 +253,17 @@ float calibrate_raw_weight(float raw_w) {
     if (lp < -4.8) lp = -4.8;
     if (lp > -2.1) lp = -2.1;
     return static_cast<float>(lp);
+}
+
+float parse_text_weight(const std::string& text, float fallback) {
+    try {
+        const float raw = std::stof(text);
+        return std::isfinite(raw) ? calibrate_raw_weight(raw) : raw;
+    } catch (const std::out_of_range&) {
+        return std::numeric_limits<float>::quiet_NaN();
+    } catch (const std::invalid_argument&) {
+        return fallback;
+    }
 }
 
 } // namespace
@@ -248,7 +306,8 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
     HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER fileSize{};
-    if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < static_cast<LONGLONG>(sizeof(FDictHeader))) {
+    if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart < static_cast<LONGLONG>(sizeof(FDictHeader)) ||
+        static_cast<uint64_t>(fileSize.QuadPart) > std::numeric_limits<size_t>::max()) {
         CloseHandle(hFile);
         return false;
     }
@@ -271,7 +330,8 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
     if (fd < 0) return false;
 
     struct stat st{};
-    if (::fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(FDictHeader))) {
+    if (::fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(FDictHeader)) ||
+        static_cast<uint64_t>(st.st_size) > std::numeric_limits<size_t>::max()) {
         ::close(fd);
         return false;
     }
@@ -290,7 +350,7 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
 
     const auto* hdr = reinterpret_cast<const FDictHeader*>(mem);
     if (std::memcmp(hdr->magic, kMagic, 8) != 0 || hdr->version != kVersion ||
-        hdr->string_pool_offset + hdr->string_pool_size > sz) {
+        !validate_fdict(*hdr, static_cast<const uint8_t*>(mem), sz)) {
         mapped_data_ = mem;
         mapped_size_ = sz;
         unload();
@@ -819,11 +879,12 @@ bool BinaryDictionary::compile_to_file(
     std::vector<RawUnigramLM> unigram_lms,
     std::vector<RawTrigramEntry> trigrams,
     CompileOptions opts
-) {
+) try {
     std::unordered_map<std::string, RawDictEntry> dedup;
     dedup.reserve(entries.size());
     for (auto& e : entries) {
         e.pinyin = PinyinProcessor::normalize_pinyin(e.pinyin);
+        if (!std::isfinite(e.weight) || e.word.size() > UINT16_MAX || e.pinyin.size() > UINT16_MAX) return false;
         if (e.word.empty() || e.pinyin.empty()) continue;
         std::string key;
         key.reserve(e.pinyin.size() + 1 + e.word.size());
@@ -849,6 +910,7 @@ bool BinaryDictionary::compile_to_file(
         return a.word < b.word;
     });
 
+    if (clean_entries.size() > UINT32_MAX) return false;
     std::string string_pool;
     string_pool.reserve(clean_entries.size() * 14);
     std::unordered_map<std::string, uint32_t> str_offsets;
@@ -856,6 +918,7 @@ bool BinaryDictionary::compile_to_file(
     auto intern = [&](const std::string& s) -> uint32_t {
         auto it = str_offsets.find(s);
         if (it != str_offsets.end()) return it->second;
+        if (s.size() > UINT32_MAX - string_pool.size()) throw std::length_error("Dictionary string pool exceeds format limits");
         uint32_t off = static_cast<uint32_t>(string_pool.size());
         string_pool.append(s);
         str_offsets.emplace(s, off);
@@ -903,6 +966,7 @@ bool BinaryDictionary::compile_to_file(
     for (uint32_t idx : indices_for_initials) {
         const auto& e = clean_entries[idx];
         std::string ini = PinyinProcessor::to_initials(e.pinyin);
+        if (ini.size() > UINT16_MAX) return false;
         uint32_t ini_off = intern(ini);
         bin_initials.push_back(FDictInitialEntry{
             ini_off, idx, static_cast<uint16_t>(ini.size()), quantize_f16(e.weight)
@@ -999,12 +1063,14 @@ bool BinaryDictionary::compile_to_file(
     en_dedup.reserve(english_words.size());
     for (const auto& [word, w] : english_words) {
         if (word.empty()) continue;
+        if (!std::isfinite(w)) return false;
         std::string lw = to_lower_ascii(word);
         auto it = en_dedup.find(lw);
         if (it == en_dedup.end() || w > it->second.second) en_dedup[lw] = {word, w};
     }
     bin_english.reserve(en_dedup.size());
     for (const auto& [lw, pair] : en_dedup) {
+        if (lw.size() > UINT16_MAX || pair.first.size() > UINT16_MAX) return false;
         bin_english.push_back(FDictEnglish{
             intern(lw), intern(pair.first),
             static_cast<uint16_t>(lw.size()),
@@ -1068,7 +1134,12 @@ bool BinaryDictionary::compile_to_file(
     write_padded(hdr.reverse_offset, bin_reverse.data(), bin_reverse.size() * sizeof(FDictReverse));
     write_padded(hdr.string_pool_offset, string_pool.data(), string_pool.size());
 
-    return ofs.good();
+    ofs.close();
+    return static_cast<bool>(ofs);
+} catch (const std::invalid_argument&) {
+    return false;
+} catch (const std::length_error&) {
+    return false;
 }
 
 // ---------- PinyinAnnotator ----------
@@ -1286,23 +1357,23 @@ bool LexiconImporter::parse_text_or_rime(
             word = cols[0];
             if (is_ascii_pinyin_like(cols[1])) {
                 pinyin = PinyinProcessor::normalize_pinyin(cols[1]);
-                if (cols.size() >= 3) { try { weight = calibrate_raw_weight(std::stof(cols[2])); } catch (...) {} }
+                if (cols.size() >= 3) { weight = parse_text_weight(cols[2], weight); }
             } else {
                 pinyin = annotator.annotate(word);
                 if (pinyin.empty()) { ++out_skipped; continue; }
                 ++out_auto_annotated;
-                try { weight = calibrate_raw_weight(std::stof(cols[1])); } catch (...) {}
+                weight = parse_text_weight(cols[1], weight);
             }
         } else if (is_ascii_pinyin_like(cols[0]) && contains_cjk(cols[1])) {
             pinyin = PinyinProcessor::normalize_pinyin(cols[0]);
             word = cols[1];
-            if (cols.size() >= 3) { try { weight = calibrate_raw_weight(std::stof(cols[2])); } catch (...) {} }
+            if (cols.size() >= 3) { weight = parse_text_weight(cols[2], weight); }
         } else {
             ++out_skipped;
             continue;
         }
 
-        if (!word.empty() && !pinyin.empty()) out_entries.push_back(RawDictEntry{word, pinyin, weight});
+        if (std::isfinite(weight) && !word.empty() && !pinyin.empty()) out_entries.push_back(RawDictEntry{word, pinyin, weight});
         else ++out_skipped;
     }
 

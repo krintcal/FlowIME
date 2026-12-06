@@ -43,13 +43,22 @@ inline std::string fs_path_to_utf8(const std::filesystem::path& p) {
     return wide_to_utf8(p.wstring());
 }
 
+inline std::wstring get_module_path(HMODULE mod) {
+    for (DWORD capacity = MAX_PATH; capacity <= 32768; capacity = std::min(capacity * 2, 32768ul)) {
+        std::wstring path(capacity, L'\0');
+        DWORD count = GetModuleFileNameW(mod, path.data(), capacity);
+        if (!count) return {};
+        if (count < capacity) {
+            path.resize(count);
+            return path;
+        }
+        if (capacity == 32768) break;
+    }
+    return {};
+}
+
 inline std::string get_module_dir(HMODULE mod = nullptr) {
-    wchar_t buf[MAX_PATH] = {};
-    DWORD len = GetModuleFileNameW(mod, buf, MAX_PATH);
-    std::wstring ws(buf, len);
-    auto slash = ws.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) ws.resize(slash);
-    return wide_to_utf8(ws);
+    return fs_path_to_utf8(std::filesystem::path(get_module_path(mod)).parent_path());
 }
 
 inline std::string get_default_appdata_dir(HMODULE mod = nullptr) {
@@ -62,22 +71,30 @@ inline std::string get_default_appdata_dir(HMODULE mod = nullptr) {
     return get_module_dir(mod) + "\\user_data";
 }
 
+inline void trim_directory(std::wstring& path) {
+    const auto root_length = std::filesystem::path(path).root_path().native().size();
+    while (path.size() > root_length && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+}
+
 inline std::string get_custom_data_dir_reg() {
-    wchar_t buf[1024] = {};
-    DWORD sz = sizeof(buf);
-    if (RegGetValueW(
-            HKEY_CURRENT_USER,
-            L"Software\\FlowIME",
-            L"DataDir",
-            RRF_RT_REG_SZ,
-            nullptr,
-            buf,
-            &sz) == ERROR_SUCCESS) {
-        std::wstring ws(buf);
-        while (!ws.empty() && (ws.back() == L'\\' || ws.back() == L'/')) ws.pop_back();
-        if (!ws.empty()) return wide_to_utf8(ws);
+    DWORD bytes = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\FlowIME", L"DataDir",
+                     RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS) return {};
+    while (bytes >= sizeof(wchar_t) && bytes <= 32768 * sizeof(wchar_t)) {
+        std::wstring path(bytes / sizeof(wchar_t) + 1, L'\0');
+        bytes = static_cast<DWORD>(path.size() * sizeof(wchar_t));
+        const LSTATUS result = RegGetValueW(HKEY_CURRENT_USER, L"Software\\FlowIME", L"DataDir",
+                                            RRF_RT_REG_SZ, nullptr, path.data(), &bytes);
+        if (result == ERROR_MORE_DATA) continue;
+        if (result != ERROR_SUCCESS) break;
+        const auto terminator = path.find(L'\0');
+        if (terminator == std::wstring::npos) break;
+        path.resize(terminator);
+        trim_directory(path);
+        if (std::filesystem::path(path).is_absolute()) return wide_to_utf8(path);
+        break;
     }
-    return "";
+    return {};
 }
 
 inline bool set_custom_data_dir_reg(const std::string& utf8_dir) {
@@ -95,8 +112,8 @@ inline bool set_custom_data_dir_reg(const std::string& utf8_dir) {
         ok = (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND);
     } else {
         std::wstring w = utf8_to_wide(utf8_dir);
-        while (!w.empty() && (w.back() == L'\\' || w.back() == L'/')) w.pop_back();
-        ok = (RegSetValueExW(
+        trim_directory(w);
+        ok = std::filesystem::path(w).is_absolute() && (RegSetValueExW(
                   hKey, L"DataDir", 0, REG_SZ,
                   reinterpret_cast<const BYTE*>(w.c_str()),
                   static_cast<DWORD>((w.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS);
@@ -112,68 +129,16 @@ inline bool is_portable_mode(HMODULE mod = nullptr) {
            std::filesystem::is_directory(mod_dir / L"user_data", ec);
 }
 
+inline std::string get_default_user_data_dir(HMODULE mod = nullptr) {
+    return is_portable_mode(mod) ? get_module_dir(mod) + "\\user_data" : get_default_appdata_dir(mod);
+}
+
 inline std::string get_user_data_dir(HMODULE mod = nullptr) {
     std::string dir = get_custom_data_dir_reg();
-    if (dir.empty()) {
-        if (is_portable_mode(mod)) {
-            dir = get_module_dir(mod) + "\\user_data";
-        } else {
-            dir = get_default_appdata_dir(mod);
-        }
-    }
+    if (dir.empty()) dir = get_default_user_data_dir(mod);
     std::error_code ec;
     std::filesystem::create_directories(utf8_to_fs_path(dir), ec);
     return dir;
-}
-
-inline bool migrate_user_data_dir(const std::string& old_dir, const std::string& new_dir, std::string& out_err) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path src = utf8_to_fs_path(old_dir);
-    fs::path dst = utf8_to_fs_path(new_dir);
-    if (dst.empty()) {
-        out_err = "目标目录不能为空";
-        return false;
-    }
-    fs::create_directories(dst, ec);
-    if (ec) {
-        out_err = "无法创建目标目录：" + ec.message();
-        return false;
-    }
-    // Verify write permission in dst
-    {
-        fs::path probe = dst / L".flowime_write_test";
-        std::ofstream ofs(probe, std::ios::trunc);
-        if (!ofs.is_open()) {
-            out_err = "目标目录不可写，请更换目录或检查权限";
-            return false;
-        }
-        ofs << "ok";
-        ofs.close();
-        fs::remove(probe, ec);
-    }
-
-    if (fs::exists(src, ec) && !fs::equivalent(src, dst, ec)) {
-        const wchar_t* files[] = {L"config.ini", L"appearance.ini", L"user.db", L"user.db-wal", L"user.db-shm"};
-        for (const wchar_t* f : files) {
-            fs::path sf = src / f;
-            if (fs::exists(sf, ec)) {
-                fs::copy_file(sf, dst / f, fs::copy_options::overwrite_existing, ec);
-                ec.clear();
-            }
-        }
-        const wchar_t* dirs[] = {L"packs", L"sync", L"backups"};
-        for (const wchar_t* d : dirs) {
-            fs::path sd = src / d;
-            if (fs::is_directory(sd, ec)) {
-                fs::create_directories(dst / d, ec);
-                fs::copy(sd, dst / d,
-                         fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-                ec.clear();
-            }
-        }
-    }
-    return true;
 }
 
 inline bool is_windows_dark_theme() {
@@ -274,18 +239,22 @@ inline WinAppearance load_appearance(const std::string& user_dir) {
         std::string v = line.substr(eq + 1);
         while (!v.empty() && (v.back() == '\r' || v.back() == '\n')) v.pop_back();
         try {
+            auto clamped = [&](double low, double high, double fallback) {
+                double value = std::stod(v);
+                return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+            };
             if (k == "visualStyle") a.visual_style = std::clamp(std::stoi(v), 0, 5);
             else if (k == "theme") a.theme = std::clamp(std::stoi(v), 0, 5);
             else if (k == "useCustomAccent") a.use_custom_accent = (v == "1" || v == "true");
-            else if (k == "customR") a.custom_r = std::clamp(std::stod(v), 0.0, 1.0);
-            else if (k == "customG") a.custom_g = std::clamp(std::stod(v), 0.0, 1.0);
-            else if (k == "customB") a.custom_b = std::clamp(std::stod(v), 0.0, 1.0);
+            else if (k == "customR") a.custom_r = clamped(0.0, 1.0, a.custom_r);
+            else if (k == "customG") a.custom_g = clamped(0.0, 1.0, a.custom_g);
+            else if (k == "customB") a.custom_b = clamped(0.0, 1.0, a.custom_b);
             else if (k == "appearanceMode") a.appearance_mode = std::clamp(std::stoi(v), 0, 2);
             else if (k == "layout") a.layout = std::clamp(std::stoi(v), 0, 1);
             else if (k == "numberStyle") a.number_style = std::clamp(std::stoi(v), 0, 3);
-            else if (k == "fontSize") a.font_size = std::clamp(std::stod(v), 12.0, 24.0);
-            else if (k == "cornerRadius") a.corner_radius = std::clamp(std::stod(v), 4.0, 20.0);
-            else if (k == "panelOpacity") a.panel_opacity = std::clamp(std::stod(v), 0.65, 1.0);
+            else if (k == "fontSize") a.font_size = clamped(12.0, 24.0, a.font_size);
+            else if (k == "cornerRadius") a.corner_radius = clamped(4.0, 20.0, a.corner_radius);
+            else if (k == "panelOpacity") a.panel_opacity = clamped(0.65, 1.0, a.panel_opacity);
             else if (k == "showPreeditInPanel") a.show_preedit_in_panel = (v == "1" || v == "true");
         } catch (...) {}
     }

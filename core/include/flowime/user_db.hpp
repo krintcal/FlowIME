@@ -42,6 +42,8 @@ struct CrdtOp {
     bool b1 = false;
 };
 
+bool valid_crdt_op(const CrdtOp& op);
+
 class UserDatabase {
 public:
     UserDatabase();
@@ -51,6 +53,7 @@ public:
     UserDatabase& operator=(const UserDatabase&) = delete;
 
     bool open(const std::string& db_path);
+    static bool backup_file(const std::string& source, const std::string& destination);
     void close();
 
     // Fast in-memory lookups (zero disk I/O on keystroke path)
@@ -86,14 +89,14 @@ public:
 
     // App-specific mode memory
     std::optional<bool> get_app_chinese_mode(const std::string& bundle_id) const;
-    void set_app_chinese_mode(const std::string& bundle_id, bool chinese_mode);
+    bool set_app_chinese_mode(const std::string& bundle_id, bool chinese_mode);
     void delete_app_chinese_mode(const std::string& bundle_id);
     std::vector<std::pair<std::string, bool>> list_app_modes() const;
 
     // Pack metadata persistence
-    void save_pack_state(const PackInfo& info);
-    void delete_pack_state(const std::string& pack_id);
-    std::vector<PackInfo> load_saved_packs() const;
+    bool save_pack_state(const PackInfo& info);
+    bool delete_pack_state(const std::string& pack_id);
+    std::optional<std::vector<PackInfo>> load_saved_packs() const;
 
     // Local privacy-preserving aggregate typing stats (no raw text ever stored)
     void record_typing_stat(uint64_t chars_delta, bool auto_phrase_created, bool typo_rescued);
@@ -103,10 +106,11 @@ public:
     // CRDT Sync primitives
     const std::string& device_id() const { return device_id_; }
     std::vector<CrdtOp> snapshot_all_crdt_ops() const;
-    uint64_t apply_crdt_ops(const std::vector<CrdtOp>& ops);
+    std::optional<uint64_t> apply_crdt_ops(const std::vector<CrdtOp>& ops);
 
-    void reload_from_disk();
-    void flush();
+    bool reload_from_disk();
+    bool has_external_changes();
+    bool flush();
 
 private:
     struct WriteTask {
@@ -118,6 +122,8 @@ private:
             BlockWord,
             UnblockWord,
             RecordBigram,
+            MergeBigram,
+            MergeWord,
             UpsertSnippet,
             DeleteSnippet,
             SetAppMode,
@@ -162,17 +168,22 @@ private:
     std::condition_variable queue_cv_;
     std::condition_variable flush_cv_;
     std::queue<WriteTask> write_queue_;
+    std::atomic<bool> ready_{false};
+    std::mutex mutation_mu_;
+    bool write_failed_ = false;
+    std::atomic<bool> cache_needs_reload_{false};
+    int data_version_ = 0;
     bool stop_worker_ = false;
     bool worker_busy_ = false;
     std::thread worker_;
 
-    void init_schema();
-    void init_device_id();
-    void load_caches_from_db();
-    void seed_default_snippets();
+    bool init_schema();
+    bool init_device_id();
+    bool load_caches_from_db();
+    bool seed_default_snippets();
     void enqueue(WriteTask task);
     void worker_loop();
-    void execute_task(const WriteTask& task);
+    bool execute_task(const WriteTask& task, bool* changed = nullptr);
     void upsert_memory_word(const UserWordEntry& entry);
     void remove_memory_word(const std::string& pinyin, const std::string& word);
     static uint64_t bigram_key(std::string_view prev, std::string_view curr);

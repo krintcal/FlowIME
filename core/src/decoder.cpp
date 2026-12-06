@@ -634,29 +634,76 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     std::vector<BinaryDictionary::PrecompNodeLM> node_lms;
     node_lms.reserve(64);
 
+    auto extend_beam = [&](const BeamState& st, const auto& node, size_t pos,
+                           NgramScoreResult ng, double user_bg) {
+        double boundary_pen = (st.word_count > 0) ? -0.55 : 0.0;
+        double hit_bonus = 0.0;
+        if (st.word_count == 0 && init_ctx != "<s>") {
+            // Stronger cross-commit context continuity before punctuation
+            hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 1.15
+                      : (ng.level == NgramHitLevel::Bigram ? 0.75 : 0.0);
+        } else {
+            hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.50
+                      : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
+        }
+
+        double pack_cont = (st.last_from_pack && node.source == CandidateSource::UserPack && node.word.size() >= 9) ? 0.75 : 0.0;
+        // Penalize splitting a valid syllable across a medial vowel without an explicit apostrophe
+        // (e.g. splitting "xia" into "xi" + "a" -> 细啊 inside "xiazai")
+        double vowel_split_pen = 0.0;
+        if (pos > 0 && st.word_count > 0 && !node.pinyin_key.empty()) {
+            char prev_ch = dag.normalized_input[pos - 1];
+            char curr_ch = node.pinyin_key[0];
+            if ((prev_ch == 'i' || prev_ch == 'u' || prev_ch == 'a' || prev_ch == 'o' || prev_ch == 'e') &&
+                (curr_ch == 'a' || curr_ch == 'o' || curr_ch == 'e')) {
+                vowel_split_pen = -1.8;
+            }
+        }
+
+        BeamState next;
+        next.pos = node.end;
+        next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus + pack_cont + vowel_split_pen;
+        next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
+        next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key
+                                                : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
+        next.prev2_word = st.last_word;
+        next.last_word = node.word;
+        next.word_count = st.word_count + 1;
+        next.last_from_pack = (node.source == CandidateSource::UserPack && node.word.size() >= 9);
+        return next;
+    };
+
     if (reuse_beam_until > 0 && cache_.beams.size() > reuse_beam_until) {
         for (size_t i = 0; i <= reuse_beam_until; ++i) {
             beams[i] = cache_.beams[i];
         }
-        // Re-propagate cached lattice nodes crossing reuse_beam_until boundary
-        size_t back_start = (reuse_beam_until > 16) ? (reuse_beam_until - 16) : 0;
-        for (size_t pos = back_start; pos < reuse_beam_until; ++pos) {
+        // Replay every edge crossing the cutoff with the same scoring as the main beam.
+        for (size_t pos = 0; pos < reuse_beam_until; ++pos) {
+            const auto& nodes = lattice_from[pos];
+            if (beams[pos].empty() || dag.normalized_input[pos] == '\'' ||
+                std::none_of(nodes.begin(), nodes.end(), [&](const auto& node) {
+                    return node.end > reuse_beam_until;
+                })) continue;
+            node_lms.resize(nodes.size());
+            if (sys_dict) {
+                for (size_t j = 0; j < nodes.size(); ++j) {
+                    if (nodes[j].end > reuse_beam_until) {
+                        node_lms[j] = sys_dict->prepare_node_lm(nodes[j].word, static_cast<float>(nodes[j].unigram_score));
+                    }
+                }
+            }
             for (const auto& st : beams[pos]) {
-                for (const auto& node : lattice_from[pos]) {
-                    if (node.end <= reuse_beam_until) continue;
-                    NgramScoreResult ng = lexicon_.score_ngram(st.prev2_word, st.last_word, node.word, static_cast<float>(node.unigram_score));
-                    double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
-                    double boundary_pen = (st.word_count > 0) ? -0.40 : 0.0;
-                    double hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.50 : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
-                    BeamState next;
-                    next.pos = node.end;
-                    next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus;
-                    next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
-                    next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
-                    next.prev2_word = st.last_word;
-                    next.last_word = node.word;
-                    next.word_count = st.word_count + 1;
-                    beams[node.end].push_back(std::move(next));
+                const auto ctx = sys_dict ? sys_dict->prepare_ngram_context(st.prev2_word, st.last_word)
+                                          : BinaryDictionary::NgramContextSlice{};
+                size_t full_span_count = 0;
+                for (size_t j = 0; j < nodes.size(); ++j) {
+                    const auto& node = nodes[j];
+                    if (node.end <= reuse_beam_until || (pos == 0 && node.end == n && ++full_span_count > 12)) continue;
+                    const auto ng = sys_dict
+                        ? sys_dict->score_ngram_sliced(ctx, node_lms[j])
+                        : NgramScoreResult{static_cast<float>(node.unigram_score), NgramHitLevel::Fallback};
+                    const double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
+                    beams[node.end].push_back(extend_beam(st, node, pos, ng, user_bg));
                 }
             }
         }
@@ -718,41 +765,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     ? sys_dict->score_ngram_sliced(ctx_slice, node_lms[j])
                     : NgramScoreResult{static_cast<float>(node.unigram_score), NgramHitLevel::Fallback};
                 double user_bg = user_db_.lookup_user_bigram_boost(st.last_word, node.word, now_sec);
-                double boundary_pen = (st.word_count > 0) ? -0.55 : 0.0;
-                double hit_bonus = 0.0;
-                if (st.word_count == 0 && init_ctx != "<s>") {
-                    // Stronger cross-commit context continuity before punctuation
-                    hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 1.15
-                              : (ng.level == NgramHitLevel::Bigram ? 0.75 : 0.0);
-                } else {
-                    hit_bonus = (ng.level == NgramHitLevel::Trigram) ? 0.50
-                              : (ng.level == NgramHitLevel::Bigram ? 0.30 : 0.0);
-                }
-
-                double pack_cont = (st.last_from_pack && node.source == CandidateSource::UserPack && node.word.size() >= 9) ? 0.75 : 0.0;
-                // Penalize splitting a valid syllable across a medial vowel without an explicit apostrophe
-                // (e.g. splitting "xia" into "xi" + "a" -> 细啊 inside "xiazai")
-                double vowel_split_pen = 0.0;
-                if (pos > 0 && st.word_count > 0 && !node.pinyin_key.empty()) {
-                    char prev_ch = dag.normalized_input[pos - 1];
-                    char curr_ch = node.pinyin_key[0];
-                    if ((prev_ch == 'i' || prev_ch == 'u' || prev_ch == 'a' || prev_ch == 'o' || prev_ch == 'e') &&
-                        (curr_ch == 'a' || curr_ch == 'o' || curr_ch == 'e')) {
-                        vowel_split_pen = -1.8;
-                    }
-                }
-
-                BeamState next;
-                next.pos = node.end;
-                next.score = st.score + static_cast<double>(ng.log_prob) + node.extra_bonus + user_bg + boundary_pen + hit_bonus + pack_cont + vowel_split_pen;
-                next.text = concat_with_optional_space(st.text, node.word, config.auto_space);
-                next.pinyin_key = st.pinyin_key.empty() ? node.pinyin_key
-                                                        : (node.pinyin_key.empty() ? st.pinyin_key : (st.pinyin_key + " " + node.pinyin_key));
-                next.prev2_word = st.last_word;
-                next.last_word = node.word;
-                next.word_count = st.word_count + 1;
-                next.last_from_pack = (node.source == CandidateSource::UserPack && node.word.size() >= 9);
-                beams[node.end].push_back(std::move(next));
+                beams[node.end].push_back(extend_beam(st, node, pos, ng, user_bg));
             }
         }
     }
@@ -963,7 +976,10 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                               std::chrono::steady_clock::now() - t0)
                               .count();
         if (elapsed_us <= 4000 && deltas.size() == k) {
-            for (size_t i = 0; i < k; ++i) dedup_full[i].score += deltas[i];
+            for (size_t i = 0; i < k; ++i) {
+                    const double score = dedup_full[i].score + deltas[i];
+                    if (std::isfinite(score)) dedup_full[i].score = score;
+                }
             std::sort(dedup_full.begin(), dedup_full.begin() + static_cast<ptrdiff_t>(k),
                       [](const CandidateItem& a, const CandidateItem& b) { return a.score > b.score; });
         }

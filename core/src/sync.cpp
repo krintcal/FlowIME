@@ -1,6 +1,9 @@
 #include "flowime/sync.hpp"
 #include "flowime/utf8_path.hpp"
 #include <filesystem>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -42,10 +45,11 @@ std::string unescape_field(std::string_view s) {
 }
 
 bool parse_sync_file(const fs::path& path, std::vector<CrdtOp>& out) {
-    std::ifstream ifs(path);
+    std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) return false;
     std::string line;
     while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> cols;
         size_t pos = 0;
@@ -58,20 +62,25 @@ bool parse_sync_file(const fs::path& path, std::vector<CrdtOp>& out) {
             cols.push_back(line.substr(pos, tab - pos));
             pos = tab + 1;
         }
-        if (cols.size() < 7) continue;
+        if (cols.size() != 7) continue;
         try {
             CrdtOp op;
             op.device_id = unescape_field(cols[0]);
-            op.ts = std::stoll(cols[1]);
+            size_t used = 0;
+            op.ts = std::stoll(cols[1], &used);
+            if (used != cols[1].size() || cols[1].empty() || cols[1].find_first_not_of("0123456789") != std::string::npos) continue;
             op.op = unescape_field(cols[2]);
             op.k1 = unescape_field(cols[3]);
             op.k2 = unescape_field(cols[4]);
-            op.d1 = std::stod(cols[5]);
+            std::istringstream number(cols[5]);
+            number.imbue(std::locale::classic());
+            if (!(number >> std::noskipws >> op.d1) || !number.eof() ||
+                (cols[6] != "0" && cols[6] != "1")) continue;
             op.b1 = (cols[6] == "1");
-            out.push_back(std::move(op));
+            if (valid_crdt_op(op)) out.push_back(std::move(op));
         } catch (...) {}
     }
-    return true;
+    return ifs.eof() && !ifs.bad();
 }
 
 } // namespace
@@ -93,27 +102,46 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
         return report;
     }
 
-    db.flush();
+    if (!db.flush()) {
+        report.message = "Cannot flush the user database";
+        return report;
+    }
 
     // 1. Pull & CRDT-merge all peer device snapshots in sync_dir
     std::vector<CrdtOp> remote_ops;
-    for (const auto& entry : fs::directory_iterator(sync_root, ec)) {
-        if (!entry.is_regular_file()) continue;
+    for (fs::directory_iterator it(sync_root, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& entry = *it;
+        if (!entry.is_regular_file(ec)) continue;
         std::string fname = fs_path_to_utf8(entry.path().filename());
         if (fname.size() > 13 && fname.compare(fname.size() - 13, 13, ".flowsync.tsv") == 0) {
-            parse_sync_file(entry.path(), remote_ops);
+            if (!parse_sync_file(entry.path(), remote_ops)) {
+                report.message = "Cannot read sync snapshot: " + fname;
+                return report;
+            }
         }
     }
-    report.imported_ops = db.apply_crdt_ops(remote_ops);
+    if (ec) {
+        report.message = ec.message();
+        return report;
+    }
+    const auto imported = db.apply_crdt_ops(remote_ops);
+    if (!imported) {
+        report.message = "Cannot merge the sync snapshot into the user database";
+        return report;
+    }
+    report.imported_ops = *imported;
 
     // 2. Atomically export local merged CRDT snapshot for this device
     auto local_ops = db.snapshot_all_crdt_ops();
     fs::path final_path = sync_root / utf8_to_fs_path(db.device_id() + ".flowsync.tsv");
-    fs::path tmp_path = sync_root / utf8_to_fs_path(db.device_id() + ".flowsync.tmp");
+    fs::path tmp_path = temporary_sibling(final_path);
 
     {
-        std::ofstream ofs(tmp_path, std::ios::trunc);
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        ofs.imbue(std::locale::classic());
+        ofs << std::setprecision(std::numeric_limits<double>::max_digits10);
         if (!ofs.is_open()) {
+            fs::remove(tmp_path, ec);
             report.success = false;
             report.message = "无法写入同步文件: " + fs_path_to_utf8(tmp_path);
             return report;
@@ -128,7 +156,9 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
                 << op.d1 << "\t"
                 << (op.b1 ? 1 : 0) << "\n";
         }
-        if (!ofs.good()) {
+        ofs.close();
+        if (!ofs) {
+            fs::remove(tmp_path, ec);
             report.success = false;
             report.message = "写入同步数据失败";
             return report;
@@ -137,6 +167,8 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
 
     fs::rename(tmp_path, final_path, ec);
     if (ec) {
+        std::error_code cleanup;
+        fs::remove(tmp_path, cleanup);
         report.success = false;
         report.message = "原子提交同步文件失败: " + ec.message();
         return report;

@@ -14,10 +14,17 @@
 #include <msctf.h>
 #include <olectl.h>
 #include <shlobj.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <climits>
 #include <functional>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <utility>
 #include <string>
 #include <vector>
 #include "flowime_c.h"
@@ -54,13 +61,100 @@ inline D2D1_COLOR_F rgba_f(uint8_t r, uint8_t g, uint8_t b, float a = 1.0f) {
     return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
 }
 
-inline float get_window_dpi_scale(HWND hwnd) {
-    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
-    static auto fn = reinterpret_cast<GetDpiForWindowFn>(
+class PopupDpiContext {
+public:
+    PopupDpiContext() {
+        if (set_context_) previous_ = set_context_(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    ~PopupDpiContext() { if (previous_) set_context_(previous_); }
+
+private:
+    using SetContext = DPI_AWARENESS_CONTEXT (WINAPI*)(DPI_AWARENESS_CONTEXT);
+    inline static const auto set_context_ = reinterpret_cast<SetContext>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+    DPI_AWARENESS_CONTEXT previous_ = nullptr;
+};
+
+float target_scale(HWND hwnd, POINT anchor, HMONITOR monitor) {
+    const PopupDpiContext dpi;
+    if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor) {
+        SetWindowPos(hwnd, nullptr, anchor.x, anchor.y, 1, 1,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+    using GetDpi = UINT (WINAPI*)(HWND);
+    static const auto get_dpi = reinterpret_cast<GetDpi>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    UINT dpi = (fn && hwnd) ? fn(hwnd) : 96u;
-    return std::clamp(static_cast<float>(dpi) / 96.0f, 1.0f, 2.5f);
+    const UINT value = get_dpi ? get_dpi(hwnd) : 0;
+    if (value) return static_cast<float>(value) / 96.0f;
+    HDC screen = GetDC(nullptr);
+    if (!screen) return 1.0f;
+    const int system_dpi = GetDeviceCaps(screen, LOGPIXELSX);
+    ReleaseDC(nullptr, screen);
+    return system_dpi > 0 ? static_cast<float>(system_dpi) / 96.0f : 1.0f;
 }
+
+class WindowClass {
+public:
+    explicit WindowClass(const wchar_t* name) : name_(name) {}
+
+    bool acquire(WNDPROC proc) {
+        std::lock_guard lock(mutex_);
+        if (!users_) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = proc;
+            wc.hInstance = g_hInst;
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.lpszClassName = name_;
+            if (!RegisterClassExW(&wc)) return false;
+        }
+        ++users_;
+        return true;
+    }
+    void release() {
+        std::lock_guard lock(mutex_);
+        if (--users_ == 0) UnregisterClassW(name_, g_hInst);
+    }
+
+private:
+    const wchar_t* name_;
+    std::mutex mutex_;
+    unsigned users_ = 0;
+};
+
+class LayeredSurface {
+public:
+    LayeredSurface(int width, int height) {
+        screen = GetDC(nullptr);
+        if (!screen) return;
+        memory = CreateCompatibleDC(screen);
+        if (!memory) return;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = width;
+        bmi.bmiHeader.biHeight = -height;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        bitmap_ = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bitmap_ && bits) old_ = SelectObject(memory, bitmap_);
+    }
+    ~LayeredSurface() {
+        if (*this) SelectObject(memory, old_);
+        if (memory) DeleteDC(memory);
+        if (bitmap_) DeleteObject(bitmap_);
+        if (screen) ReleaseDC(nullptr, screen);
+    }
+    explicit operator bool() const { return old_ && old_ != HGDI_ERROR; }
+
+    HDC screen = nullptr;
+    HDC memory = nullptr;
+
+private:
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ old_ = nullptr;
+};
 
 inline bool pt_in_rectf(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -69,13 +163,7 @@ inline bool pt_in_rectf(const D2D1_RECT_F& r, float x, float y) {
 // ---------- Floating Mode Indicator Pill (replica of macOS ModeIndicatorWindow) ----------
 class WinModeIndicator {
 public:
-    WinModeIndicator() = default;
-    ~WinModeIndicator() {
-        destroy();
-        safe_release(dc_rt_);
-        safe_release(dwrite_);
-        safe_release(d2d_);
-    }
+    ~WinModeIndicator() { destroy(); }
 
     void flash(const std::wstring& badge, const RECT& caret_rc, const WinAppearance& app) {
         if (badge.empty()) return;
@@ -83,7 +171,9 @@ public:
 
         badge_ = badge;
         app_ = app;
-        scale_ = get_window_dpi_scale(hwnd_);
+        POINT anchor{caret_rc.left, caret_rc.top};
+        const auto monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+        scale_ = target_scale(hwnd_, anchor, monitor);
 
         float font_px = 13.0f * scale_;
         IDWriteTextFormat* fmt = nullptr;
@@ -110,9 +200,8 @@ public:
 
         int px = caret_rc.left;
         int py = caret_rc.top - static_cast<int>(std::ceil(pill_h_ + 8.0f * scale_));
-        POINT anchor{caret_rc.left, caret_rc.top};
         MONITORINFO mi{sizeof(mi)};
-        if (GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mi)) {
+        if (GetMonitorInfoW(monitor, &mi)) {
             if (py < mi.rcWork.top + 6) py = caret_rc.bottom + static_cast<int>(6.0f * scale_);
             if (px + static_cast<int>(pill_w_) > mi.rcWork.right - 8) px = mi.rcWork.right - static_cast<int>(pill_w_) - 8;
             if (px < mi.rcWork.left + 8) px = mi.rcWork.left + 8;
@@ -121,8 +210,17 @@ public:
         win_y_ = py - static_cast<int>(std::lround(pad_));
 
         start_ms_ = GetTickCount64();
+        if (!SetTimer(hwnd_, kTimerId, 16, nullptr)) {
+            ShowWindow(hwnd_, SW_HIDE);
+            return;
+        }
         render(1.0f);
-        SetTimer(hwnd_, kTimerId, 16, nullptr);
+    }
+
+    void hide() {
+        if (!hwnd_) return;
+        KillTimer(hwnd_, kTimerId);
+        ShowWindow(hwnd_, SW_HIDE);
     }
 
     void destroy() {
@@ -130,10 +228,15 @@ public:
             KillTimer(hwnd_, kTimerId);
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
+            window_class_.release();
         }
+        safe_release(dc_rt_);
+        safe_release(dwrite_);
+        safe_release(d2d_);
     }
 
 private:
+    inline static WindowClass window_class_{L"FlowIMEModeIndicatorD2D"};
     static constexpr UINT_PTR kTimerId = 41;
     HWND hwnd_ = nullptr;
     ID2D1Factory* d2d_ = nullptr;
@@ -147,46 +250,39 @@ private:
 
     bool ensure_resources() {
         if (!hwnd_) {
-            WNDCLASSEXW wc{};
-            wc.cbSize = sizeof(wc);
-            wc.lpfnWndProc = wnd_proc;
-            wc.hInstance = g_hInst;
-            wc.lpszClassName = L"FlowIMEModeIndicatorD2D";
-            RegisterClassExW(&wc);
+            if (!window_class_.acquire(wnd_proc)) return false;
+            const PopupDpiContext dpi;
             hwnd_ = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
                 L"FlowIMEModeIndicatorD2D", L"", WS_POPUP, 0, 0, 10, 10,
                 nullptr, nullptr, g_hInst, this);
-            if (!hwnd_) return false;
+            if (!hwnd_) {
+                window_class_.release();
+                return false;
+            }
         }
-        if (!d2d_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_))) return false;
-        if (!dwrite_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
+        if (!d2d_ && (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_)) || !d2d_)) return false;
+        if (!dwrite_ && (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite_))) || !dwrite_)) return false;
         if (!dc_rt_) {
             D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
                 D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
                 96.0f, 96.0f);
-            if (FAILED(d2d_->CreateDCRenderTarget(&props, &dc_rt_))) return false;
+            if (FAILED(d2d_->CreateDCRenderTarget(&props, &dc_rt_)) || !dc_rt_) return false;
         }
-        return true;
+        return d2d_ && dwrite_ && dc_rt_;
     }
 
+    void lose_render_target() { safe_release(dc_rt_); }
+
     void render(float alpha_mul) {
-        HDC screenDC = GetDC(nullptr);
-        HDC memDC = CreateCompatibleDC(screenDC);
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = win_w_;
-        bmi.bmiHeader.biHeight = -win_h_;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void* bits = nullptr;
-        HBITMAP dib = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        HGDIOBJ oldBmp = SelectObject(memDC, dib);
+        if (!ensure_resources()) return;
+        LayeredSurface surface(win_w_, win_h_);
+        if (!surface) return;
 
         RECT bindRc{0, 0, win_w_, win_h_};
-        if (SUCCEEDED(dc_rt_->BindDC(memDC, &bindRc))) {
+        HRESULT hr = dc_rt_->BindDC(surface.memory, &bindRc);
+        if (SUCCEEDED(hr)) {
             const bool dark = flowwin::resolve_is_dark(app_);
             const Rgb8 acc = flowwin::resolve_accent_rgb(app_);
             const float ox = pad_, oy = pad_;
@@ -198,7 +294,13 @@ private:
             dc_rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
 
             ID2D1SolidColorBrush* br = nullptr;
-            dc_rt_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.14f), &br);
+            hr = dc_rt_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.14f), &br);
+            if (FAILED(hr) || !br) {
+                const HRESULT draw = dc_rt_->EndDraw();
+                safe_release(br);
+                if (hr == D2DERR_RECREATE_TARGET || draw == D2DERR_RECREATE_TARGET) lose_render_target();
+                return;
+            }
 
             // Soft shadow
             for (int i = 0; i < 3; ++i) {
@@ -231,24 +333,23 @@ private:
                 fmt->Release();
             }
             safe_release(br);
-            dc_rt_->EndDraw();
+            hr = dc_rt_->EndDraw();
         }
 
+        if (hr == D2DERR_RECREATE_TARGET) lose_render_target();
+        if (FAILED(hr)) return;
+        const PopupDpiContext dpi;
         POINT ptDst{win_x_, win_y_};
         SIZE szWnd{win_w_, win_h_};
         POINT ptSrc{0, 0};
         BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(alpha_mul * 255.0f), 0L, 255L));
         BLENDFUNCTION bf{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd_, screenDC, &ptDst, &szWnd, memDC, &ptSrc, 0, &bf, ULW_ALPHA);
-        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-
-        SelectObject(memDC, oldBmp);
-        DeleteObject(dib);
-        DeleteDC(memDC);
-        ReleaseDC(nullptr, screenDC);
+        if (UpdateLayeredWindow(hwnd_, surface.screen, &ptDst, &szWnd, surface.memory, &ptSrc, 0, &bf, ULW_ALPHA)) {
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        }
     }
 
-    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) try {
         if (msg == WM_NCCREATE) {
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
@@ -258,6 +359,7 @@ private:
         if (msg == WM_TIMER && wp == kTimerId && self) {
             uint64_t elapsed = GetTickCount64() - self->start_ms_;
             if (elapsed < 620) {
+                if (!self->dc_rt_ || !IsWindowVisible(hwnd)) self->render(1.0f);
                 return 0;
             }
             if (elapsed >= 820) {
@@ -269,6 +371,8 @@ private:
             self->render(1.0f - t);
             return 0;
         }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    } catch (...) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 };
@@ -283,18 +387,16 @@ public:
     std::function<void(size_t)> on_block_candidate;
 
     WinCandidateWindow() = default;
-    ~WinCandidateWindow() {
-        destroy();
-        safe_release(dc_rt_);
-        safe_release(dwrite_factory_);
-        safe_release(d2d_factory_);
-    }
+    uint64_t generation() const { return generation_; }
+    IUnknown* owner = nullptr;
+    ~WinCandidateWindow() { destroy(); }
 
     void set_appearance(const WinAppearance& a) {
         appearance_ = a;
     }
 
     void show(const FlowResponseC* resp, const RECT& caret_rc) {
+        ++generation_;
         if (!resp) return;
         if (!ensure_resources()) return;
 
@@ -311,31 +413,33 @@ public:
         hovered_idx_ = -1;
         hovered_ctrl_ = 0;
 
-        POINT anchor{caret_rc.left, caret_rc.bottom};
-        HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-        float scale = get_window_dpi_scale(hwnd_);
-
-        Layout next_lo = compute_layout(scale);
-        int win_w = static_cast<int>(std::ceil(next_lo.panel_w + next_lo.shadow_pad * 2.0f));
-        int win_h = static_cast<int>(std::ceil(next_lo.panel_h + next_lo.shadow_pad * 2.0f));
-
-        int panel_x = caret_rc.left;
-        int panel_y = caret_rc.bottom + static_cast<int>(std::lround(6.0f * scale));
-        int panel_iw = static_cast<int>(std::ceil(next_lo.panel_w));
-        int panel_ih = static_cast<int>(std::ceil(next_lo.panel_h));
-
+        const POINT anchor{caret_rc.left, caret_rc.top};
+        const HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{sizeof(mi)};
-        if (GetMonitorInfoW(mon, &mi)) {
-            if (panel_x + panel_iw > mi.rcWork.right - 8) panel_x = mi.rcWork.right - panel_iw - 8;
-            if (panel_x < mi.rcWork.left + 8) panel_x = mi.rcWork.left + 8;
-            if (panel_y + panel_ih > mi.rcWork.bottom - 8) {
-                panel_y = caret_rc.top - panel_ih - static_cast<int>(std::lround(6.0f * scale));
-            }
-            if (panel_y < mi.rcWork.top + 8) panel_y = mi.rcWork.top + 8;
-        }
+        const bool have_work_area = GetMonitorInfoW(mon, &mi) != FALSE;
+        const float available_w = have_work_area ? static_cast<float>(mi.rcWork.right - mi.rcWork.left) : 1920.0f;
+        const float available_h = have_work_area ? static_cast<float>(mi.rcWork.bottom - mi.rcWork.top) : 1080.0f;
+        float scale = std::min(target_scale(hwnd_, anchor, mon), available_w / 220.0f);
+        if (scale <= 0.0f || available_h <= 0.0f) { hide(); return; }
 
-        win_x_ = panel_x - static_cast<int>(std::lround(next_lo.shadow_pad));
-        win_y_ = panel_y - static_cast<int>(std::lround(next_lo.shadow_pad));
+        Layout next_lo = compute_layout(scale, available_w);
+        const float needed_h = next_lo.panel_h + next_lo.shadow_pad * 2.0f;
+        if (needed_h > available_h) {
+            scale *= available_h / (needed_h + 1.0f);
+            next_lo = compute_layout(scale, available_w);
+        }
+        const int win_w = static_cast<int>(std::ceil(next_lo.panel_w + next_lo.shadow_pad * 2.0f));
+        const int win_h = static_cast<int>(std::ceil(next_lo.panel_h + next_lo.shadow_pad * 2.0f));
+        const int pad = static_cast<int>(std::lround(next_lo.shadow_pad));
+        win_x_ = caret_rc.left - pad;
+        win_y_ = caret_rc.bottom + static_cast<int>(6.0f * scale) - pad;
+        if (have_work_area) {
+            if (win_y_ + win_h > mi.rcWork.bottom) win_y_ = caret_rc.top - win_h;
+            win_x_ = std::clamp(win_x_, static_cast<int>(mi.rcWork.left),
+                                std::max(static_cast<int>(mi.rcWork.left), static_cast<int>(mi.rcWork.right) - win_w));
+            win_y_ = std::clamp(win_y_, static_cast<int>(mi.rcWork.top),
+                                std::max(static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom) - win_h));
+        }
         win_w_ = win_w;
         win_h_ = win_h;
 
@@ -350,8 +454,8 @@ public:
                 anim_start_rect_ = anim_curr_rect_;
                 anim_target_rect_ = target;
                 anim_start_ms_ = GetTickCount64();
-                animating_ = true;
-                SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
+                animating_ = SetTimer(hwnd_, kAnimTimerId, 16, nullptr) != 0;
+                if (!animating_) anim_curr_rect_ = target;
             } else {
                 anim_curr_rect_ = target;
                 anim_target_rect_ = target;
@@ -364,10 +468,13 @@ public:
             animating_ = false;
         }
 
+        wanted_ = true;
         render_layered();
     }
 
     void hide() {
+        ++generation_;
+        wanted_ = false;
         if (hwnd_) {
             KillTimer(hwnd_, kAnimTimerId);
             animating_ = false;
@@ -381,16 +488,24 @@ public:
             KillTimer(hwnd_, kAnimTimerId);
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
+            window_class_.release();
         }
+        safe_release(dc_rt_);
+        safe_release(dwrite_factory_);
+        safe_release(d2d_factory_);
     }
 
 private:
+    inline static WindowClass window_class_{L"FlowIMECandidateWindowD2D"};
     static constexpr UINT_PTR kAnimTimerId = 42;
     HWND hwnd_ = nullptr;
     ID2D1Factory* d2d_factory_ = nullptr;
     IDWriteFactory* dwrite_factory_ = nullptr;
     ID2D1DCRenderTarget* dc_rt_ = nullptr;
 
+    bool wanted_ = false;
+    uint64_t generation_ = 0;
+    uint64_t rendered_generation_ = 0;
     WinAppearance appearance_{};
     std::wstring preedit_;
     std::wstring aux_hint_;
@@ -472,13 +587,7 @@ private:
 
     bool ensure_resources() {
         if (!hwnd_) {
-            WNDCLASSEXW wc{};
-            wc.cbSize = sizeof(wc);
-            wc.lpfnWndProc = wnd_proc;
-            wc.hInstance = g_hInst;
-            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-            wc.lpszClassName = L"FlowIMECandidateWindowD2D";
-            RegisterClassExW(&wc);
+            if (!window_class_.acquire(wnd_proc)) return false;
 
             hwnd_ = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -488,17 +597,21 @@ private:
                 0, 0, 10, 10,
                 nullptr, nullptr, g_hInst, this
             );
-            if (!hwnd_) return false;
+            if (!hwnd_) {
+                window_class_.release();
+                return false;
+            }
         }
-        if (!d2d_factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_factory_))) return false;
-        if (!dwrite_factory_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite_factory_)))) return false;
+        if (!d2d_factory_ && (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_factory_)) || !d2d_factory_)) return false;
+        if (!dwrite_factory_ && (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite_factory_))) || !dwrite_factory_)) return false;
         if (!dc_rt_) {
             D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
                 D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
                 96.0f, 96.0f);
-            if (FAILED(d2d_factory_->CreateDCRenderTarget(&props, &dc_rt_))) return false;
+            if (FAILED(d2d_factory_->CreateDCRenderTarget(&props, &dc_rt_)) || !dc_rt_) return false;
         }
+        if (!d2d_factory_ || !dwrite_factory_ || !dc_rt_) return false;
         if (!fonts_probed_ && dwrite_factory_) {
             fonts_probed_ = true;
             IDWriteFontCollection* coll = nullptr;
@@ -624,7 +737,7 @@ private:
         return w;
     }
 
-    Layout compute_layout(float scale) const {
+    Layout compute_layout(float scale, float available_w) const {
         const auto& app = appearance_;
         const bool is_geek = (app.visual_style == 4);
         const bool is_keycap = (app.visual_style == 2);
@@ -660,7 +773,9 @@ private:
         const float item_gap = (is_geek ? 3.5f : (is_keycap ? 6.0f : 5.0f)) * scale;
         const float max_word_w = (is_vertical ? 300.0f : 220.0f) * scale;
 
-        float pre_w = show_pre ? measure_text_w(preedit_, preFmt) : 0.0f;
+        const float max_panel_w = std::max(100.0f * scale, available_w - 2.0f * lo.shadow_pad - 2.0f);
+        float pre_w = show_pre ? std::min(measure_text_w(preedit_, preFmt), max_panel_w - 36.0f * scale) : 0.0f;
+        if (is_inline_pill) pre_w = std::min(pre_w, max_panel_w * 0.25f);
         float pre_h = lo.pre_px + 5.0f * scale;
         float row_y = lo.pad_y;
 
@@ -681,7 +796,8 @@ private:
                 float ww = std::min(measure_text_w(items_[i], candFmt), 120.0f * scale);
                 cell_w = std::max(cell_w, ww + item_pad_x * 2.0f + 16.0f * scale);
             }
-            cell_w = std::min(cell_w, 148.0f * scale);
+            cell_w = std::min({cell_w, 148.0f * scale,
+                               (max_panel_w - lo.pad_x * 2.0f - static_cast<float>(kCols - 1) * item_gap) / kCols});
             float grid_w = static_cast<float>(kCols) * cell_w + static_cast<float>(kCols - 1) * item_gap;
             for (size_t i = 0; i < items_.size(); ++i) {
                 size_t r = i / kCols;
@@ -698,7 +814,7 @@ private:
                     ir.num_rect = D2D1::RectF(tx, y, tx + nw + 2.0f * scale, y + lo.item_h);
                     tx += nw + 4.5f * scale;
                 }
-                ir.text_rect = D2D1::RectF(tx, y, x + cell_w - 6.0f * scale, y + lo.item_h);
+                ir.text_rect = D2D1::RectF(tx, y, std::max(tx, x + cell_w - 6.0f * scale), y + lo.item_h);
                 lo.items.push_back(std::move(ir));
             }
             float bottom_y = row_y + static_cast<float>(rows) * (lo.item_h + 4.0f * scale);
@@ -720,7 +836,7 @@ private:
                 float iw = item_pad_x * 2.0f + (nw > 0 ? (nw + num_gap) : 0.0f) + ww + 8.0f * scale;
                 max_item_w = std::max(max_item_w, iw);
             }
-            float content_w = std::min(max_item_w, 380.0f * scale);
+            float content_w = std::min({max_item_w, 380.0f * scale, max_panel_w - lo.pad_x * 2.0f});
             float cy = row_y;
             for (size_t i = 0; i < items_.size(); ++i) {
                 std::wstring num = flowwin::format_cand_index(app.number_style, i);
@@ -786,7 +902,18 @@ private:
                 cx = bx + btn_s;
             }
             float min_pre_w = (show_pre && !is_inline_pill) ? (pre_w + lo.pad_x * 2.0f + 16.0f * scale) : 0.0f;
-            lo.panel_w = std::clamp(std::max(cx + lo.pad_x, min_pre_w), 120.0f * scale, 880.0f * scale);
+            const float natural_w = std::max({cx + lo.pad_x, min_pre_w, 120.0f * scale});
+            lo.panel_w = std::min(natural_w, max_panel_w);
+            if (natural_w > lo.panel_w) {
+                const float ratio = lo.panel_w / natural_w;
+                auto fit = [ratio](D2D1_RECT_F& r) { r.left *= ratio; r.right *= ratio; };
+                fit(lo.pre_rect);
+                fit(lo.prev_btn);
+                fit(lo.next_btn);
+                fit(lo.expand_btn);
+                lo.ctrl_div_x *= ratio;
+                for (auto& item : lo.items) { fit(item.box); fit(item.num_rect); fit(item.text_rect); }
+            }
             lo.panel_h = row_y + lo.item_h + lo.pad_y + (is_keycap ? 2.5f * scale : 0.0f);
         }
 
@@ -824,36 +951,33 @@ private:
             sink->AddLine(p1);
             sink->AddLine(p2);
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            sink->Close();
+            HRESULT shape = sink->Close();
             sink->Release();
             ID2D1StrokeStyle* ss = nullptr;
             D2D1_STROKE_STYLE_PROPERTIES ssp = D2D1::StrokeStyleProperties(
                 D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-            d2d_factory_->CreateStrokeStyle(&ssp, nullptr, 0, &ss);
-            dc_rt_->DrawGeometry(geo, brush, stroke, ss);
+            if (SUCCEEDED(shape) && SUCCEEDED(d2d_factory_->CreateStrokeStyle(&ssp, nullptr, 0, &ss)) && ss) {
+                dc_rt_->DrawGeometry(geo, brush, stroke, ss);
+            }
             safe_release(ss);
         }
         geo->Release();
     }
 
-    void render_layered() {
-        if (!hwnd_ || !dc_rt_ || win_w_ <= 0 || win_h_ <= 0) return;
+    void lose_render_target() {
+        safe_release(dc_rt_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 
-        HDC screenDC = GetDC(nullptr);
-        HDC memDC = CreateCompatibleDC(screenDC);
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = win_w_;
-        bmi.bmiHeader.biHeight = -win_h_;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void* bits = nullptr;
-        HBITMAP dib = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        HGDIOBJ oldBmp = SelectObject(memDC, dib);
+    void render_layered() {
+        if (!wanted_ || !hwnd_ || win_w_ <= 0 || win_h_ <= 0 || !ensure_resources()) return;
+
+        LayeredSurface surface(win_w_, win_h_);
+        if (!surface) return;
 
         RECT bindRc{0, 0, win_w_, win_h_};
-        if (SUCCEEDED(dc_rt_->BindDC(memDC, &bindRc))) {
+        HRESULT hr = dc_rt_->BindDC(surface.memory, &bindRc);
+        if (SUCCEEDED(hr)) {
             const auto& app = appearance_;
             const Palette pal = resolve_palette(app);
             const auto& lo = layout_;
@@ -870,7 +994,13 @@ private:
             dc_rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
 
             ID2D1SolidColorBrush* br = nullptr;
-            dc_rt_->CreateSolidColorBrush(pal.bg, &br);
+            hr = dc_rt_->CreateSolidColorBrush(pal.bg, &br);
+            if (FAILED(hr) || !br) {
+                const HRESULT draw = dc_rt_->EndDraw();
+                safe_release(br);
+                if (hr == D2DERR_RECREATE_TARGET || draw == D2DERR_RECREATE_TARGET) lose_render_target();
+                return;
+            }
 
             // 1. Multi-layer soft ambient drop shadow
             const float shadow_layers[][4] = {
@@ -1010,21 +1140,19 @@ private:
             safe_release(actFmt);
             safe_release(br);
 
-            HRESULT hr = dc_rt_->EndDraw();
-            if (hr == D2DERR_RECREATE_TARGET) safe_release(dc_rt_);
+            hr = dc_rt_->EndDraw();
         }
 
+        if (hr == D2DERR_RECREATE_TARGET) lose_render_target();
+        if (FAILED(hr)) return;
         POINT ptDst{win_x_, win_y_};
         SIZE szWnd{win_w_, win_h_};
         POINT ptSrc{0, 0};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd_, screenDC, &ptDst, &szWnd, memDC, &ptSrc, 0, &bf, ULW_ALPHA);
-        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-
-        SelectObject(memDC, oldBmp);
-        DeleteObject(dib);
-        DeleteDC(memDC);
-        ReleaseDC(nullptr, screenDC);
+        if (UpdateLayeredWindow(hwnd_, surface.screen, &ptDst, &szWnd, surface.memory, &ptSrc, 0, &bf, ULW_ALPHA)) {
+            rendered_generation_ = generation_;
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        }
     }
 
     int hit_test_item(float x, float y) const {
@@ -1058,6 +1186,13 @@ private:
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
         switch (msg) {
+            case WM_PAINT: {
+                PAINTSTRUCT paint{};
+                BeginPaint(hwnd, &paint);
+                EndPaint(hwnd, &paint);
+                if (!self->dc_rt_) self->render_layered();
+                return 0;
+            }
             case WM_TIMER:
                 if (wp == kAnimTimerId && self->animating_) {
                     uint64_t dt = GetTickCount64() - self->anim_start_ms_;
@@ -1105,6 +1240,7 @@ private:
                 return 0;
 
             case WM_LBUTTONDOWN: {
+                if (!self->wanted_ || self->rendered_generation_ != self->generation_) return 0;
                 float mx = static_cast<float>(static_cast<short>(LOWORD(lp)));
                 float my = static_cast<float>(static_cast<short>(HIWORD(lp)));
                 int hi = self->hit_test_item(mx, my);
@@ -1120,11 +1256,15 @@ private:
             }
 
             case WM_RBUTTONUP: {
+                if (!self->wanted_ || self->rendered_generation_ != self->generation_) return 0;
+                Microsoft::WRL::ComPtr<IUnknown> keep_alive(self->owner);
+                const auto generation = self->generation_;
                 float mx = static_cast<float>(static_cast<short>(LOWORD(lp)));
                 float my = static_cast<float>(static_cast<short>(HIWORD(lp)));
                 int hi = self->hit_test_item(mx, my);
                 if (hi >= 0) {
                     HMENU menu = CreatePopupMenu();
+                    if (!menu) return 0;
                     AppendMenuW(menu, MF_STRING, 1, L"置顶该候选词");
                     AppendMenuW(menu, MF_STRING, 2, L"屏蔽该候选词");
                     POINT pt{};
@@ -1132,6 +1272,7 @@ private:
                     UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
                                                 pt.x, pt.y, hwnd, nullptr);
                     DestroyMenu(menu);
+                    if (generation != self->generation_ || !self->wanted_) return 0;
                     if (cmd == 1 && self->on_pin_candidate) self->on_pin_candidate(static_cast<size_t>(hi));
                     else if (cmd == 2 && self->on_block_candidate) self->on_block_candidate(static_cast<size_t>(hi));
                 }
@@ -1139,453 +1280,539 @@ private:
             }
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
+    } catch (...) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 };
 
-// EditSession that commits UTF-16 text into the active Windows TSF context
-class CommitTextEditSession : public ITfEditSession {
+using Microsoft::WRL::ComPtr;
+
+class EditSession final : public ITfEditSession {
 public:
-    CommitTextEditSession(ITfContext* ctx, std::wstring text)
-        : ctx_(ctx), text_(std::move(text)), ref_(1) {
-        if (ctx_) ctx_->AddRef();
-    }
-    ~CommitTextEditSession() { if (ctx_) ctx_->Release(); }
+    explicit EditSession(std::function<HRESULT(TfEditCookie)> action)
+        : action_(std::move(action)) { ++g_dllRefCount; }
+    ~EditSession() { --g_dllRefCount; }
 
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_INVALIDARG;
-        *ppv = nullptr;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
-            *ppv = static_cast<ITfEditSession*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(++ref_); }
-    STDMETHODIMP_(ULONG) Release() override {
-        long r = --ref_;
-        if (r == 0) delete this;
-        return static_cast<ULONG>(r);
-    }
-
-    STDMETHODIMP DoEditSession(TfEditCookie ec) override {
-        ITfInsertAtSelection* inserter = nullptr;
-        if (SUCCEEDED(ctx_->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&inserter))) && inserter) {
-            ITfRange* range = nullptr;
-            inserter->InsertTextAtSelection(ec, 0, text_.c_str(), static_cast<LONG>(text_.size()), &range);
-            if (range) range->Release();
-            inserter->Release();
-        }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_ITfEditSession) return E_NOINTERFACE;
+        *out = static_cast<ITfEditSession*>(this);
+        AddRef();
         return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG count = --refs_;
+        if (!count) delete this;
+        return count;
+    }
+    STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
+        try { return action_(cookie); }
+        catch (...) { return E_FAIL; }
     }
 
 private:
-    ITfContext* ctx_;
-    std::wstring text_;
-    std::atomic<long> ref_;
+    std::atomic<ULONG> refs_{1};
+    std::function<HRESULT(TfEditCookie)> action_;
 };
 
-// Synchronous read-only EditSession to obtain the real screen caret rectangle from TSF
-class GetCaretRectEditSession : public ITfEditSession {
+HRESULT edit_text(ITfContext* ctx, TfEditCookie cookie, const std::wstring& text, bool undo) {
+    if (text.empty()) return S_OK;
+    if (text.size() > static_cast<size_t>(LONG_MAX)) return E_INVALIDARG;
+    const LONG size = static_cast<LONG>(text.size());
+    if (!undo) {
+        ComPtr<ITfInsertAtSelection> insert;
+        HRESULT hr = ctx->QueryInterface(IID_PPV_ARGS(insert.GetAddressOf()));
+        if (FAILED(hr)) return hr;
+        return insert->InsertTextAtSelection(cookie, TF_IAS_NOQUERY, text.data(), size, nullptr);
+    }
+
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    HRESULT hr = ctx->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+    ComPtr<ITfRange> range;
+    range.Attach(selection.range);
+    if (FAILED(hr) || fetched != 1 || !range) return FAILED(hr) ? hr : E_FAIL;
+    BOOL empty = FALSE;
+    hr = range->IsEmpty(cookie, &empty);
+    if (FAILED(hr) || !empty) return FAILED(hr) ? hr : E_FAIL;
+    LONG moved = 0;
+    hr = range->ShiftStart(cookie, -size, &moved, nullptr);
+    if (FAILED(hr) || moved != -size) return FAILED(hr) ? hr : E_FAIL;
+    std::wstring before(text.size(), L'\0');
+    ULONG actual = 0;
+    hr = range->GetText(cookie, 0, before.data(), static_cast<ULONG>(size), &actual);
+    if (FAILED(hr) || actual != static_cast<ULONG>(size) || before != text) return FAILED(hr) ? hr : E_FAIL;
+    return range->SetText(cookie, 0, L"", 0);
+}
+
+bool get_caret_rect(ITfContext* ctx, TfEditCookie cookie, RECT& rc) {
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    HRESULT hr = ctx->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+    ComPtr<ITfRange> range;
+    range.Attach(selection.range);
+    ComPtr<ITfContextView> view;
+    if (FAILED(hr) || fetched != 1 || !range ||
+        FAILED(ctx->GetActiveView(view.GetAddressOf())) || !view) return false;
+
+    BOOL clipped = FALSE;
+    if (FAILED(view->GetTextExt(cookie, range.Get(), &rc, &clipped))) return false;
+    if (clipped) {
+        RECT visible{};
+        if (FAILED(view->GetScreenExt(&visible)) || IsRectEmpty(&visible)) return false;
+        if (rc.left == 0 && rc.right == 0 && rc.top == 0 && rc.bottom == 0) return false;
+        rc.left = std::clamp(rc.left, visible.left, visible.right - 1);
+        rc.right = std::clamp(rc.right, rc.left, visible.right);
+        rc.top = std::clamp(rc.top, visible.top, visible.bottom - 1);
+        rc.bottom = std::clamp(rc.bottom, rc.top + 1, visible.bottom);
+    }
+    return rc.left || rc.right || rc.top || rc.bottom;
+}
+
+class FlowTextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
+                              public ITfThreadMgrEventSink, public ITfThreadFocusSink {
 public:
-    GetCaretRectEditSession(ITfContext* ctx, RECT* out_rc, bool* out_ok)
-        : ctx_(ctx), out_rc_(out_rc), out_ok_(out_ok), ref_(1) {
-        if (ctx_) ctx_->AddRef();
+    FlowTextService() {
+        ++g_dllRefCount;
+        cand_win_.owner = static_cast<ITfTextInputProcessorEx*>(this);
     }
-    ~GetCaretRectEditSession() { if (ctx_) ctx_->Release(); }
-
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_INVALIDARG;
-        *ppv = nullptr;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
-            *ppv = static_cast<ITfEditSession*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(++ref_); }
-    STDMETHODIMP_(ULONG) Release() override {
-        long r = --ref_;
-        if (r == 0) delete this;
-        return static_cast<ULONG>(r);
-    }
-
-    STDMETHODIMP DoEditSession(TfEditCookie ec) override {
-        if (!ctx_ || !out_rc_ || !out_ok_) return S_OK;
-        TF_SELECTION sel{};
-        ULONG fetched = 0;
-        if (SUCCEEDED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched > 0 && sel.range) {
-            ITfContextView* view = nullptr;
-            if (SUCCEEDED(ctx_->GetActiveView(&view)) && view) {
-                RECT rc{};
-                BOOL clipped = FALSE;
-                if (SUCCEEDED(view->GetTextExt(ec, sel.range, &rc, &clipped))) {
-                    if (rc.left != 0 || rc.top != 0 || rc.right != 0 || rc.bottom != 0) {
-                        *out_rc_ = rc;
-                        *out_ok_ = true;
-                    }
-                }
-                view->Release();
-            }
-            sel.range->Release();
-        }
-        return S_OK;
-    }
-
-private:
-    ITfContext* ctx_;
-    RECT* out_rc_;
-    bool* out_ok_;
-    std::atomic<long> ref_;
-};
-
-class FlowTextService : public ITfTextInputProcessorEx, public ITfKeyEventSink {
-public:
-    FlowTextService() : ref_(1) { ++g_dllRefCount; }
     ~FlowTextService() {
-        safe_release(active_ctx_);
-        if (engine_) flow_engine_destroy(engine_);
         cand_win_.destroy();
         mode_win_.destroy();
+        flow_engine_destroy(engine_);
         --g_dllRefCount;
     }
 
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_INVALIDARG;
-        *ppv = nullptr;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfTextInputProcessor) || IsEqualIID(riid, IID_ITfTextInputProcessorEx)) {
-            *ppv = static_cast<ITfTextInputProcessorEx*>(this);
-        } else if (IsEqualIID(riid, IID_ITfKeyEventSink)) {
-            *ppv = static_cast<ITfKeyEventSink*>(this);
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == IID_IUnknown || iid == IID_ITfTextInputProcessor || iid == IID_ITfTextInputProcessorEx) {
+            *out = static_cast<ITfTextInputProcessorEx*>(this);
+        } else if (iid == IID_ITfKeyEventSink) {
+            *out = static_cast<ITfKeyEventSink*>(this);
+        } else if (iid == IID_ITfThreadMgrEventSink) {
+            *out = static_cast<ITfThreadMgrEventSink*>(this);
+        } else if (iid == IID_ITfThreadFocusSink) {
+            *out = static_cast<ITfThreadFocusSink*>(this);
         }
-        if (*ppv) { AddRef(); return S_OK; }
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(++ref_); }
-    STDMETHODIMP_(ULONG) Release() override {
-        long r = --ref_;
-        if (r == 0) delete this;
-        return static_cast<ULONG>(r);
-    }
-
-    STDMETHODIMP Activate(ITfThreadMgr* ptim, TfClientId tid) override {
-        return ActivateEx(ptim, tid, 0);
-    }
-
-    STDMETHODIMP ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD) override {
-        thread_mgr_ = ptim;
-        if (thread_mgr_) thread_mgr_->AddRef();
-        client_id_ = tid;
-
-        init_engine();
-
-        cand_win_.on_select_candidate = [this](size_t idx) {
-            if (!engine_) return;
-            FlowResponseC* r = flow_engine_select_candidate(engine_, idx);
-            apply_response(active_ctx_, r);
-            if (r) flow_response_free(r);
-        };
-        cand_win_.on_page_delta = [this](int32_t delta) {
-            if (!engine_) return;
-            FlowResponseC* r = flow_engine_page_delta(engine_, delta);
-            apply_response(active_ctx_, r);
-            if (r) flow_response_free(r);
-        };
-        cand_win_.on_toggle_expand = [this]() {
-            if (!engine_) return;
-            FlowResponseC* r = flow_engine_toggle_expand_grid(engine_);
-            apply_response(active_ctx_, r);
-            if (r) flow_response_free(r);
-        };
-        cand_win_.on_pin_candidate = [this](size_t idx) {
-            if (!engine_) return;
-            flow_engine_pin_candidate(engine_, idx);
-            flow_engine_flush(engine_);
-            FlowResponseC* r = flow_engine_page_delta(engine_, 0);
-            apply_response(active_ctx_, r);
-            if (r) flow_response_free(r);
-        };
-        cand_win_.on_block_candidate = [this](size_t idx) {
-            if (!engine_) return;
-            flow_engine_delete_candidate(engine_, idx);
-            flow_engine_flush(engine_);
-            FlowResponseC* r = flow_engine_page_delta(engine_, 0);
-            apply_response(active_ctx_, r);
-            if (r) flow_response_free(r);
-        };
-
-        ITfKeystrokeMgr* km = nullptr;
-        if (thread_mgr_ && SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&km))) && km) {
-            km->AdviseKeyEventSink(client_id_, static_cast<ITfKeyEventSink*>(this), TRUE);
-            km->Release();
-        }
+        if (!*out) return E_NOINTERFACE;
+        AddRef();
         return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG count = --refs_;
+        if (!count) delete this;
+        return count;
+    }
+
+    STDMETHODIMP Activate(ITfThreadMgr* mgr, TfClientId tid) override { return ActivateEx(mgr, tid, 0); }
+
+    STDMETHODIMP ActivateEx(ITfThreadMgr* mgr, TfClientId tid, DWORD) override {
+        if (!mgr || thread_mgr_ || engine_busy_) return E_INVALIDARG;
+        thread_mgr_ = mgr;
+        client_id_ = tid;
+        key_foreground_ = thread_foreground_ = true;
+        try {
+            init_engine();
+            cand_win_.on_select_candidate = [this](size_t idx) { select_from_window(idx); };
+            cand_win_.on_page_delta = [this](int32_t delta) {
+                if (focused_context(active_ctx_.Get())) {
+                    run_engine(active_ctx_.Get(), [&] { return flow_engine_page_delta(engine_, delta); });
+                }
+            };
+            cand_win_.on_toggle_expand = [this] {
+                if (focused_context(active_ctx_.Get())) {
+                    run_engine(active_ctx_.Get(), [&] { return flow_engine_toggle_expand_grid(engine_); });
+                }
+            };
+            cand_win_.on_pin_candidate = [this](size_t idx) { edit_candidate(idx, true); };
+            cand_win_.on_block_candidate = [this](size_t idx) { edit_candidate(idx, false); };
+
+            HRESULT hr = engine_ ? thread_mgr_.As(&source_) : E_FAIL;
+            if (SUCCEEDED(hr)) {
+                hr = source_->AdviseSink(IID_ITfThreadMgrEventSink,
+                                         static_cast<ITfThreadMgrEventSink*>(this), &thread_cookie_);
+            }
+            if (SUCCEEDED(hr)) {
+                hr = source_->AdviseSink(IID_ITfThreadFocusSink,
+                                         static_cast<ITfThreadFocusSink*>(this), &focus_cookie_);
+            }
+            ComPtr<ITfKeystrokeMgr> keys;
+            if (SUCCEEDED(hr)) hr = thread_mgr_.As(&keys);
+            if (SUCCEEDED(hr)) {
+                hr = keys->AdviseKeyEventSink(client_id_, static_cast<ITfKeyEventSink*>(this), TRUE);
+                keys_advised_ = SUCCEEDED(hr);
+            }
+            if (FAILED(hr)) Deactivate();
+            return hr;
+        } catch (...) {
+            Deactivate();
+            return E_FAIL;
+        }
     }
 
     STDMETHODIMP Deactivate() override {
-        ITfKeystrokeMgr* km = nullptr;
-        if (thread_mgr_ && SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&km))) && km) {
-            km->UnadviseKeyEventSink(client_id_);
-            km->Release();
+        clear_focus();
+        ComPtr<ITfKeystrokeMgr> keys;
+        if (keys_advised_ && thread_mgr_ && SUCCEEDED(thread_mgr_.As(&keys))) {
+            keys_advised_ = false;
+            keys->UnadviseKeyEventSink(client_id_);
         }
-        cand_win_.hide();
+        if (source_ && thread_cookie_ != TF_INVALID_COOKIE) {
+            source_->UnadviseSink(std::exchange(thread_cookie_, TF_INVALID_COOKIE));
+        }
+        if (source_ && focus_cookie_ != TF_INVALID_COOKIE) {
+            source_->UnadviseSink(std::exchange(focus_cookie_, TF_INVALID_COOKIE));
+        }
+        source_.Reset();
+        thread_mgr_.Reset();
+        client_id_ = TF_CLIENTID_NULL;
+        cand_win_.destroy();
         mode_win_.destroy();
-        safe_release(active_ctx_);
-        if (engine_) { flow_engine_destroy(engine_); engine_ = nullptr; }
-        if (thread_mgr_) { thread_mgr_->Release(); thread_mgr_ = nullptr; }
+        if (engine_busy_) retire_engine_ = true;
+        else flow_engine_destroy(std::exchange(engine_, nullptr));
         return S_OK;
     }
 
-    STDMETHODIMP OnSetFocus(BOOL fForeground) override {
-        if (fForeground) maybe_hot_reload();
+    STDMETHODIMP OnSetFocus(BOOL foreground) override {
+        key_foreground_ = foreground != FALSE;
+        if (!key_foreground_) clear_focus();
+        return S_OK;
+    }
+    STDMETHODIMP OnSetThreadFocus() override { thread_foreground_ = true; return S_OK; }
+    STDMETHODIMP OnKillThreadFocus() override { thread_foreground_ = false; clear_focus(); return S_OK; }
+    STDMETHODIMP OnSetFocus(ITfDocumentMgr* next, ITfDocumentMgr* previous) override {
+        if (next != previous) clear_focus();
+        return S_OK;
+    }
+    STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
+    STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr* mgr) override {
+        ComPtr<ITfDocumentMgr> current;
+        if (active_ctx_ && SUCCEEDED(active_ctx_->GetDocumentMgr(current.GetAddressOf())) &&
+            current.Get() == mgr) clear_focus();
+        return S_OK;
+    }
+    STDMETHODIMP OnPushContext(ITfContext* ctx) override {
+        ComPtr<ITfDocumentMgr> pushed;
+        ComPtr<ITfDocumentMgr> focused;
+        if (ctx && active_ctx_ && ctx != active_ctx_.Get() && thread_mgr_ &&
+            SUCCEEDED(ctx->GetDocumentMgr(pushed.GetAddressOf())) &&
+            SUCCEEDED(thread_mgr_->GetFocus(focused.GetAddressOf())) &&
+            pushed && pushed.Get() == focused.Get()) clear_focus();
+        return S_OK;
+    }
+    STDMETHODIMP OnPopContext(ITfContext* ctx) override {
+        if (ctx == active_ctx_.Get()) clear_focus();
         return S_OK;
     }
 
-    STDMETHODIMP OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
-        if (wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) {
-            *pfEaten = FALSE;
+    STDMETHODIMP OnTestKeyDown(ITfContext* ctx, WPARAM vk, LPARAM lp, BOOL* eaten) override {
+        *eaten = FALSE;
+        try {
+            if (prepare_key(ctx)) *eaten = key_down(vk, lp).handle ? TRUE : FALSE;
             return S_OK;
-        }
-        *pfEaten = should_handle_vk(wParam) ? TRUE : FALSE;
-        return S_OK;
+        } catch (...) { return E_FAIL; }
     }
-
-    STDMETHODIMP OnTestKeyUp(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
-        if ((wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) && shift_down_alone_) {
-            *pfEaten = TRUE;
+    STDMETHODIMP OnKeyDown(ITfContext* ctx, WPARAM vk, LPARAM lp, BOOL* eaten) override {
+        *eaten = FALSE;
+        try {
+            if (!prepare_key(ctx)) return S_OK;
+            const auto key = key_down(vk, lp);
+            if (!key.handle) return S_OK;
+            const char text[] = {key.text, '\0'};
+            *eaten = run_engine(ctx, [&] {
+                return flow_engine_handle_key(engine_, key.code, key.modifiers, key.text ? text : nullptr);
+            }) ? TRUE : FALSE;
             return S_OK;
-        }
-        *pfEaten = FALSE;
+        } catch (...) { return E_FAIL; }
+    }
+    STDMETHODIMP OnTestKeyUp(ITfContext* ctx, WPARAM vk, LPARAM lp, BOOL* eaten) override {
+        *eaten = shift_up(ctx, vk, lp) ? TRUE : FALSE;
         return S_OK;
     }
-
-    STDMETHODIMP OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) override {
-        *pfEaten = FALSE;
-        maybe_hot_reload();
-        if (!engine_) return S_OK;
-        set_active_ctx(pic);
-
-        // Track standalone Shift tap for CN/EN switching
-        if (wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) {
-            UINT sc = (static_cast<UINT>(lParam) >> 16) & 0xFFu;
-            UINT vkMapped = MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX);
-            shift_down_alone_ = true;
-            shift_was_right_ = (vkMapped == VK_RSHIFT || wParam == VK_RSHIFT);
+    STDMETHODIMP OnKeyUp(ITfContext* ctx, WPARAM vk, LPARAM lp, BOOL* eaten) override {
+        *eaten = FALSE;
+        if (!shift_up(ctx, vk, lp)) return S_OK;
+        shift_pending_ = 0;
+        try {
+            run_engine(ctx, [&] { return flow_engine_handle_key(engine_, FLOW_KEY_SHIFT_TOGGLE, 0, nullptr); });
+            *eaten = TRUE;
             return S_OK;
-        }
-        shift_down_alone_ = false;
-
-        // Caps Lock native uppercase passthrough
-        if ((GetKeyState(VK_CAPITAL) & 0x0001) != 0) {
-            cand_win_.hide();
-            return S_OK;
-        }
-
-        uint32_t mods = 0;
-        if (GetKeyState(VK_SHIFT) & 0x8000) mods |= (1u << 0);
-        if (GetKeyState(VK_CONTROL) & 0x8000) mods |= (1u << 1);
-        if (GetKeyState(VK_MENU) & 0x8000) mods |= (1u << 2);
-
-        FlowKeyCode kc = map_vk(wParam);
-        char ch_buf[2] = {0, 0};
-        const char* txt = nullptr;
-
-        if ((mods & (1u << 1)) != 0 && wParam == VK_OEM_PERIOD) {
-            kc = FLOW_KEY_TOGGLE_PUNCTUATION;
-        } else if ((mods & (1u << 1)) != 0 && (mods & (1u << 0)) != 0 && wParam == 'F') {
-            kc = FLOW_KEY_TOGGLE_TRADITIONAL;
-        } else if ((mods & (1u << 1)) != 0 && wParam == 'Z') {
-            kc = FLOW_KEY_UNDO_COMMIT;
-        } else if ((mods & (1u << 0)) != 0 && wParam == VK_LEFT) {
-            kc = FLOW_KEY_SEGMENT_LEFT;
-        } else if ((mods & (1u << 0)) != 0 && wParam == VK_RIGHT) {
-            kc = FLOW_KEY_SEGMENT_RIGHT;
-        } else if ((mods & (1u << 2)) != 0 && wParam == VK_DOWN) {
-            kc = FLOW_KEY_TOGGLE_EXPAND_GRID;
-        } else if (kc == FLOW_KEY_CHAR) {
-            BYTE ks[256] = {};
-            GetKeyboardState(ks);
-            WCHAR wch[4] = {};
-            if (ToUnicode(static_cast<UINT>(wParam), 0, ks, wch, 4, 0) == 1 && wch[0] >= 0x20 && wch[0] < 0x7F) {
-                ch_buf[0] = static_cast<char>(wch[0]);
-                txt = ch_buf;
-            } else {
-                return S_OK;
-            }
-        }
-
-        FlowResponseC* resp = flow_engine_handle_key(engine_, kc, mods, txt);
-        if (!resp) return S_OK;
-
-        *pfEaten = resp->consumed ? TRUE : FALSE;
-        apply_response(pic, resp);
-        flow_response_free(resp);
-        return S_OK;
+        } catch (...) { return E_FAIL; }
     }
-
-    STDMETHODIMP OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
-        *pfEaten = FALSE;
-        if ((wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) && shift_down_alone_ && engine_) {
-            shift_down_alone_ = false;
-            FlowConfigC cfg = flow_engine_get_config(engine_);
-            bool allowed = (cfg.shift_mode == 0) ||
-                           (cfg.shift_mode == 1 && !shift_was_right_) ||
-                           (cfg.shift_mode == 2 && shift_was_right_);
-            if (allowed) {
-                set_active_ctx(pic);
-                FlowResponseC* resp = flow_engine_handle_key(engine_, FLOW_KEY_SHIFT_TOGGLE, 0, nullptr);
-                if (resp) {
-                    apply_response(pic, resp);
-                    flow_response_free(resp);
-                }
-                *pfEaten = TRUE;
-            }
-        }
-        return S_OK;
-    }
-
-    STDMETHODIMP OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) override { *pfEaten = FALSE; return S_OK; }
+    STDMETHODIMP OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) override { *eaten = FALSE; return S_OK; }
 
 private:
-    std::atomic<long> ref_;
-    ITfThreadMgr* thread_mgr_ = nullptr;
-    ITfContext* active_ctx_ = nullptr;
+    struct Key {
+        bool handle = false;
+        FlowKeyCode code = FLOW_KEY_CHAR;
+        uint32_t modifiers = 0;
+        char text = 0;
+    };
+
+    std::atomic<ULONG> refs_{1};
+    ComPtr<ITfThreadMgr> thread_mgr_;
+    ComPtr<ITfSource> source_;
+    ComPtr<ITfContext> active_ctx_;
+    DWORD thread_cookie_ = TF_INVALID_COOKIE, focus_cookie_ = TF_INVALID_COOKIE;
     TfClientId client_id_ = TF_CLIENTID_NULL;
+    bool keys_advised_ = false, key_foreground_ = true, thread_foreground_ = true;
     FlowEngineHandle* engine_ = nullptr;
     WinCandidateWindow cand_win_;
     WinModeIndicator mode_win_;
     WinAppearance appearance_{};
     std::string user_dir_;
-    RECT last_caret_rc_{100, 100, 102, 120};
-    bool shift_down_alone_ = false;
-    bool shift_was_right_ = false;
-    uint64_t last_reload_check_ms_ = 0;
-    uint64_t last_config_mtime_ = 0;
-    uint64_t last_appearance_mtime_ = 0;
-    uint64_t last_db_mtime_ = 0;
+    RECT last_caret_{100, 100, 102, 120};
+    uint64_t focus_generation_ = 0;
+    uint64_t last_reload_check_ms_ = 0, last_config_mtime_ = 0, last_appearance_mtime_ = 0;
+    UINT shift_pending_ = 0;
+    bool composing_ = false, predicting_ = false;
+    bool engine_busy_ = false, retire_engine_ = false;
+    const TfEditCookie* current_cookie_ = nullptr;
 
-    void set_active_ctx(ITfContext* pic) {
-        if (active_ctx_ == pic) return;
-        safe_release(active_ctx_);
-        active_ctx_ = pic;
-        if (active_ctx_) active_ctx_->AddRef();
+    void clear_focus() {
+        active_ctx_.Reset();
+        ++focus_generation_;
+        shift_pending_ = 0;
+        composing_ = predicting_ = false;
+        cand_win_.hide();
+        mode_win_.hide();
+        last_caret_ = RECT{100, 100, 102, 120};
+        if (engine_ && !engine_busy_) flow_engine_reset_host_context(engine_);
     }
 
-    void apply_response(ITfContext* pic, const FlowResponseC* resp) {
-        if (!resp) return;
-        if (resp->commit_text && *resp->commit_text && pic) {
-            auto* es = new CommitTextEditSession(pic, utf8_to_wide(resp->commit_text));
-            HRESULT hrSession = S_OK;
-            pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
-            es->Release();
+    bool focused_context(ITfContext* ctx) const {
+        if (!engine_ || !key_foreground_ || !thread_foreground_ || !ctx || !thread_mgr_) return false;
+        ComPtr<ITfDocumentMgr> doc;
+        ComPtr<ITfContext> top;
+        return SUCCEEDED(thread_mgr_->GetFocus(doc.GetAddressOf())) && doc &&
+            SUCCEEDED(doc->GetTop(top.GetAddressOf())) && top.Get() == ctx;
+    }
+
+    bool prepare_key(ITfContext* ctx) {
+        if (engine_busy_ || !thread_mgr_ || !key_foreground_ || !thread_foreground_ || !ctx) return false;
+        if (active_ctx_.Get() != ctx) {
+            clear_focus();
+            active_ctx_ = ctx;
         }
-        if (resp->mode_badge && *resp->mode_badge) {
-            RECT rc = resolve_caret_rect(pic);
-            mode_win_.flash(utf8_to_wide(resp->mode_badge), rc, appearance_);
+        maybe_hot_reload();
+        if (engine_ && !active_ctx_) active_ctx_ = ctx;
+        return engine_ != nullptr;
+    }
+
+    template<class Action>
+    bool run_engine(ITfContext* ctx, Action action, const TfEditCookie* cookie = nullptr) {
+        if (!ctx || !engine_ || engine_busy_ || active_ctx_.Get() != ctx) return false;
+        const uint64_t generation = focus_generation_;
+        ComPtr<ITfTextInputProcessorEx> self(this);
+        ComPtr<ITfContext> context(ctx);
+        engine_busy_ = true;
+        current_cookie_ = cookie;
+        std::unique_ptr<FlowResponseC, decltype(&flow_response_free)> response(action(), flow_response_free);
+        current_cookie_ = nullptr;
+        engine_busy_ = false;
+        if (std::exchange(retire_engine_, false)) flow_engine_destroy(std::exchange(engine_, nullptr));
+        if (generation != focus_generation_) {
+            if (engine_) flow_engine_reset_host_context(engine_);
+            return response && response->consumed;
         }
-        if (resp->composing) {
-            RECT caret_rc = resolve_caret_rect(pic);
-            last_caret_rc_ = caret_rc;
-            cand_win_.show(resp, caret_rc);
+        if (!response) return false;
+        apply_response(context.Get(), *response, cookie);
+        return response->consumed;
+    }
+
+    bool write_host_text(const char* utf8, bool undo) {
+        const std::wstring text = utf8_to_wide(utf8);
+        if (*utf8 && text.empty()) return false;
+        auto ctx = active_ctx_;
+        if (!focused_context(ctx.Get())) return false;
+        if (current_cookie_) return edit_text(ctx.Get(), *current_cookie_, text, undo) == S_OK;
+
+        const auto generation = focus_generation_;
+        ComPtr<ITfEditSession> session;
+        session.Attach(new EditSession([&, generation](TfEditCookie cookie) -> HRESULT {
+            if (generation != focus_generation_ || !focused_context(ctx.Get())) return TF_E_DISCONNECTED;
+            return edit_text(ctx.Get(), cookie, text, undo);
+        }));
+        HRESULT result = E_FAIL;
+        const HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READWRITE, &result);
+        return requested == S_OK && result == S_OK;
+    }
+
+    void select_from_window(size_t index) {
+        auto ctx = active_ctx_;
+        if (!focused_context(ctx.Get())) return;
+        const auto focus = focus_generation_;
+        const auto candidates = cand_win_.generation();
+        ComPtr<ITfEditSession> session;
+        session.Attach(new EditSession(
+            [this, self = ComPtr<ITfTextInputProcessorEx>(this), ctx, focus, candidates, index](TfEditCookie cookie) -> HRESULT {
+                if (focus != focus_generation_ || candidates != cand_win_.generation() ||
+                    active_ctx_.Get() != ctx.Get() || !focused_context(ctx.Get())) return TF_E_DISCONNECTED;
+                return run_engine(ctx.Get(), [&] { return flow_engine_select_candidate(engine_, index); }, &cookie)
+                    ? S_OK : S_FALSE;
+            }));
+        HRESULT result = E_FAIL;
+        const HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(),
+                                                           TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
+        if (FAILED(requested) || FAILED(result)) {
+            // Leave the existing composition available after rejection.
+            return;
+        }
+    }
+
+    void edit_candidate(size_t index, bool pin) {
+        if (!focused_context(active_ctx_.Get())) return;
+        const bool ok = pin ? flow_engine_pin_candidate(engine_, index) : flow_engine_delete_candidate(engine_, index);
+        if (ok) run_engine(active_ctx_.Get(), [&] { return flow_engine_page_delta(engine_, 0); });
+    }
+
+    static bool is_shift(WPARAM vk) { return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT; }
+
+    static UINT shift_side(WPARAM vk, LPARAM lp) {
+        if (vk == VK_RSHIFT || vk == VK_LSHIFT) return static_cast<UINT>(vk);
+        const UINT scan = (static_cast<UINT>(lp) >> 16) & 0xffu;
+        return MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? VK_RSHIFT : VK_LSHIFT;
+    }
+
+    bool shift_up(ITfContext* ctx, WPARAM vk, LPARAM lp) const {
+        return engine_ && key_foreground_ && thread_foreground_ && ctx && ctx == active_ctx_.Get() && is_shift(vk) &&
+            shift_pending_ == shift_side(vk, lp);
+    }
+
+    Key key_down(WPARAM vk, LPARAM lp) {
+        constexpr uint32_t shift = 1u, ctrl = 2u, alt = 4u;
+        uint32_t mods = 0;
+        if (GetKeyState(VK_SHIFT) & 0x8000) mods |= shift;
+        if (GetKeyState(VK_CONTROL) & 0x8000) mods |= ctrl;
+        if (GetKeyState(VK_MENU) & 0x8000) mods |= alt;
+        if (is_shift(vk)) {
+            const UINT side = shift_side(vk, lp);
+            const auto mode = flow_engine_get_config(engine_).shift_mode;
+            const bool allowed = mode == 0 || (mode == 1 && side == VK_LSHIFT) || (mode == 2 && side == VK_RSHIFT);
+            const bool other_shift = GetKeyState(side == VK_LSHIFT ? VK_RSHIFT : VK_LSHIFT) & 0x8000;
+            if (!(static_cast<UINT_PTR>(lp) & (UINT_PTR{1} << 30))) {
+                shift_pending_ = allowed && !other_shift && !(mods & (ctrl | alt)) ? side : 0;
+            }
+            return {};
+        }
+        shift_pending_ = 0;
+        if (mods == ctrl && vk == VK_OEM_PERIOD) return {true, FLOW_KEY_TOGGLE_PUNCTUATION, mods};
+        if (mods == (ctrl | shift) && vk == 'F') return {true, FLOW_KEY_TOGGLE_TRADITIONAL, mods};
+        if (mods == ctrl && vk == 'Z' && flow_engine_can_undo(engine_)) return {true, FLOW_KEY_UNDO_COMMIT, mods};
+        if (mods == alt && vk == VK_DOWN && composing_) return {true, FLOW_KEY_TOGGLE_EXPAND_GRID, mods};
+        if ((vk == VK_CAPITAL || (GetKeyState(VK_CAPITAL) & 1)) && (composing_ || predicting_)) clear_focus();
+        if (vk == VK_CAPITAL || (mods & (ctrl | alt)) || (GetKeyState(VK_CAPITAL) & 1) ||
+            !flow_engine_get_chinese_mode(engine_)) return {};
+        if (composing_ && mods == shift && vk == VK_LEFT) return {true, FLOW_KEY_SEGMENT_LEFT, mods};
+        if (composing_ && mods == shift && vk == VK_RIGHT) return {true, FLOW_KEY_SEGMENT_RIGHT, mods};
+
+        const bool panel = composing_ || predicting_;
+        switch (vk) {
+            case VK_BACK: return {panel, FLOW_KEY_BACKSPACE, mods};
+            case VK_DELETE: return {panel, FLOW_KEY_DELETE, mods};
+            case VK_RETURN: return {panel, FLOW_KEY_ENTER, mods};
+            case VK_SPACE: return {panel, FLOW_KEY_SPACE, mods};
+            case VK_ESCAPE: return {panel, FLOW_KEY_ESCAPE, mods};
+            case VK_TAB: return {panel, FLOW_KEY_TAB, mods};
+            case VK_LEFT: return {panel, FLOW_KEY_LEFT, mods};
+            case VK_RIGHT: return {panel, FLOW_KEY_RIGHT, mods};
+            case VK_UP: return {panel, FLOW_KEY_UP, mods};
+            case VK_DOWN: return {panel, FLOW_KEY_DOWN, mods};
+            case VK_PRIOR: return {panel, FLOW_KEY_PAGE_UP, mods};
+            case VK_NEXT: return {panel, FLOW_KEY_PAGE_DOWN, mods};
+            default: break;
+        }
+        BYTE state[256]{};
+        WCHAR chars[4]{};
+        const UINT scan = (static_cast<UINT>(lp) >> 16) & 0xffu;
+        if (GetKeyboardState(state) &&
+            ToUnicode(static_cast<UINT>(vk), scan, state, chars, 4, 4) == 1 &&
+            chars[0] >= 0x20 && chars[0] < 0x7f) {
+            return {true, FLOW_KEY_CHAR, mods, static_cast<char>(chars[0])};
+        }
+        return {};
+    }
+
+    void apply_response(ITfContext* ctx, const FlowResponseC& response, const TfEditCookie* cookie) {
+        const auto generation = focus_generation_;
+        composing_ = response.composing;
+        predicting_ = response.prediction_mode;
+        if ((!composing_ && !predicting_) || !response.candidate_count) cand_win_.hide();
+        if ((!response.mode_badge || !*response.mode_badge) && !composing_ && !predicting_) return;
+        const RECT caret = resolve_caret_rect(ctx, cookie);
+        if (generation != focus_generation_) return;
+        last_caret_ = caret;
+        if (response.mode_badge && *response.mode_badge) mode_win_.flash(utf8_to_wide(response.mode_badge), caret, appearance_);
+        if (composing_ || predicting_) cand_win_.show(&response, caret);
+    }
+
+    RECT resolve_caret_rect(ITfContext* ctx, const TfEditCookie* cookie) {
+        RECT rc{};
+        if (cookie) {
+            if (get_caret_rect(ctx, *cookie, rc)) return rc;
         } else {
-            cand_win_.hide();
-        }
-    }
-
-    RECT resolve_caret_rect(ITfContext* pic) {
-        if (pic) {
-            RECT rc{};
-            bool ok = false;
-            auto* es = new GetCaretRectEditSession(pic, &rc, &ok);
-            HRESULT hrSession = S_OK;
-            pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READ, &hrSession);
-            es->Release();
-            if (ok) {
+            ComPtr<ITfEditSession> session;
+            session.Attach(new EditSession([&](TfEditCookie ec) -> HRESULT {
+                return get_caret_rect(ctx, ec, rc) ? S_OK : S_FALSE;
+            }));
+            HRESULT result = E_FAIL;
+            const HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READ, &result);
+            if (requested == S_OK && result == S_OK) {
                 if (rc.bottom <= rc.top) rc.bottom = rc.top + 20;
                 return rc;
             }
         }
-        GUITHREADINFO gti{sizeof(gti)};
-        if (GetGUIThreadInfo(0, &gti) && gti.hwndCaret &&
-            (gti.rcCaret.right > gti.rcCaret.left || gti.rcCaret.bottom > gti.rcCaret.top)) {
-            POINT tl{gti.rcCaret.left, gti.rcCaret.top};
-            POINT br{gti.rcCaret.right, gti.rcCaret.bottom};
-            ClientToScreen(gti.hwndCaret, &tl);
-            ClientToScreen(gti.hwndCaret, &br);
-            if (br.y <= tl.y) br.y = tl.y + 20;
-            return RECT{tl.x, tl.y, br.x, br.y};
+        GUITHREADINFO info{sizeof(info)};
+        if (GetGUIThreadInfo(0, &info) && info.hwndCaret &&
+            (info.rcCaret.right > info.rcCaret.left || info.rcCaret.bottom > info.rcCaret.top)) {
+            POINT tl{info.rcCaret.left, info.rcCaret.top}, br{info.rcCaret.right, info.rcCaret.bottom};
+            if (ClientToScreen(info.hwndCaret, &tl) && ClientToScreen(info.hwndCaret, &br)) {
+                return RECT{tl.x, tl.y, br.x, std::max(br.y, tl.y + 1)};
+            }
         }
-        return last_caret_rc_;
+        return last_caret_;
     }
 
     void init_engine() {
-        if (engine_) { flow_engine_destroy(engine_); engine_ = nullptr; }
-        std::string data_dir = flowwin::get_module_dir(g_hInst) + "\\data";
+        flow_engine_destroy(std::exchange(engine_, nullptr));
+        const auto data_dir = flowwin::get_module_dir(g_hInst) + "\\data";
         user_dir_ = flowwin::get_user_data_dir(g_hInst);
         engine_ = flow_engine_create(data_dir.c_str(), user_dir_.c_str());
+        if (engine_ && !flow_engine_set_host_edit(engine_, [](void* service, const char* text, bool undo) {
+                return static_cast<FlowTextService*>(service)->write_host_text(text, undo);
+            }, this)) flow_engine_destroy(std::exchange(engine_, nullptr));
         appearance_ = flowwin::load_appearance(user_dir_);
         cand_win_.set_appearance(appearance_);
         last_config_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
         last_appearance_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
-        last_db_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\user.db");
         last_reload_check_ms_ = GetTickCount64();
     }
 
     void maybe_hot_reload() {
-        uint64_t now = GetTickCount64();
+        const auto now = GetTickCount64();
         if (now - last_reload_check_ms_ < 600) return;
         last_reload_check_ms_ = now;
-
-        std::string cur_dir = flowwin::get_user_data_dir(g_hInst);
-        if (cur_dir != user_dir_) {
+        if (!engine_ || flowwin::get_user_data_dir(g_hInst) != user_dir_) {
+            clear_focus();
             init_engine();
             return;
         }
-        uint64_t cm = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
-        uint64_t am = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
-        uint64_t dm = flowwin::get_file_mtime_u64(user_dir_ + "\\user.db");
-        if (am != last_appearance_mtime_) {
-            last_appearance_mtime_ = am;
+        const auto config = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
+        const auto appearance = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
+        if (appearance != last_appearance_mtime_) {
+            last_appearance_mtime_ = appearance;
             appearance_ = flowwin::load_appearance(user_dir_);
             cand_win_.set_appearance(appearance_);
         }
-        if (cm != last_config_mtime_ || dm != last_db_mtime_) {
-            last_config_mtime_ = cm;
-            last_db_mtime_ = dm;
-            if (engine_) flow_engine_reload_from_disk(engine_);
+        if (!composing_ && !predicting_ &&
+            (config != last_config_mtime_ || flow_engine_has_external_db_changes(engine_))) {
+            last_config_mtime_ = config;
+            flow_engine_reload_from_disk(engine_);
         }
-    }
-
-    static FlowKeyCode map_vk(WPARAM vk) {
-        switch (vk) {
-            case VK_BACK: return FLOW_KEY_BACKSPACE;
-            case VK_DELETE: return FLOW_KEY_DELETE;
-            case VK_RETURN: return FLOW_KEY_ENTER;
-            case VK_SPACE: return FLOW_KEY_SPACE;
-            case VK_ESCAPE: return FLOW_KEY_ESCAPE;
-            case VK_TAB: return FLOW_KEY_TAB;
-            case VK_LEFT: return FLOW_KEY_LEFT;
-            case VK_RIGHT: return FLOW_KEY_RIGHT;
-            case VK_UP: return FLOW_KEY_UP;
-            case VK_DOWN: return FLOW_KEY_DOWN;
-            case VK_PRIOR: return FLOW_KEY_PAGE_UP;
-            case VK_NEXT: return FLOW_KEY_PAGE_DOWN;
-            default: return FLOW_KEY_CHAR;
-        }
-    }
-
-    bool should_handle_vk(WPARAM vk) const {
-        if (!engine_ || !flow_engine_get_chinese_mode(engine_)) return false;
-        if (vk >= 'A' && vk <= 'Z') return true;
-        if (vk == VK_BACK || vk == VK_SPACE || vk == VK_RETURN || vk == VK_ESCAPE ||
-            vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN ||
-            (vk >= '1' && vk <= '9') || vk == VK_OEM_MINUS || vk == VK_OEM_PLUS ||
-            vk == VK_OEM_COMMA || vk == VK_OEM_PERIOD || vk == VK_OEM_1 ||
-            vk == VK_OEM_4 || vk == VK_OEM_6) {
-            return true;
-        }
-        return false;
     }
 };
 
@@ -1605,7 +1832,8 @@ public:
     STDMETHODIMP_(ULONG) Release() override { return static_cast<ULONG>(--g_dllRefCount); }
     STDMETHODIMP CreateInstance(IUnknown* pOuter, REFIID riid, void** ppv) override {
         if (pOuter) return CLASS_E_NOAGGREGATION;
-        auto* svc = new FlowTextService();
+        auto* svc = new (std::nothrow) FlowTextService();
+        if (!svc) return E_OUTOFMEMORY;
         HRESULT hr = svc->QueryInterface(riid, ppv);
         svc->Release();
         return hr;
@@ -1637,61 +1865,132 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv) {
     return g_factory.QueryInterface(riid, ppv);
 }
 
-STDAPI DllRegisterServer(void) {
-    wchar_t clsidStr[64] = {};
-    StringFromGUID2(CLSID_FlowIMETextService, clsidStr, 64);
+namespace {
 
-    wchar_t dllPath[MAX_PATH] = {};
-    GetModuleFileNameW(g_hInst, dllPath, MAX_PATH);
+constexpr LANGID kProfileLanguage = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+const GUID* const kCategories[] = {&GUID_TFCAT_TIP_KEYBOARD, &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+                                  &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT};
 
-    std::wstring keyPath = std::wstring(L"CLSID\\") + clsidStr;
-    HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CLASSES_ROOT, keyPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-        const wchar_t* desc = L"FlowIME 流光拼音";
-        RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(desc), static_cast<DWORD>((wcslen(desc) + 1) * sizeof(wchar_t)));
-        HKEY hInproc = nullptr;
-        if (RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hInproc, nullptr) == ERROR_SUCCESS) {
-            RegSetValueExW(hInproc, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(dllPath), static_cast<DWORD>((wcslen(dllPath) + 1) * sizeof(wchar_t)));
-            const wchar_t* model = L"Apartment";
-            RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(model), static_cast<DWORD>((wcslen(model) + 1) * sizeof(wchar_t)));
-            RegCloseKey(hInproc);
-        }
-        RegCloseKey(hKey);
-    }
+class ComInitialization {
+public:
+    ComInitialization() : result(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+    ~ComInitialization() { if (SUCCEEDED(result)) CoUninitialize(); }
+    const HRESULT result;
+    bool usable() const { return SUCCEEDED(result) || result == RPC_E_CHANGED_MODE; }
+};
 
-    CoInitialize(nullptr);
-    ITfInputProcessorProfileMgr* profMgr = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profMgr))) && profMgr) {
-        const wchar_t* name = L"FlowIME 流光拼音";
-        profMgr->RegisterProfile(
-            CLSID_FlowIMETextService,
-            MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED),
-            GUID_FlowIMEProfile,
-            name, static_cast<ULONG>(wcslen(name)),
-            dllPath, static_cast<ULONG>(wcslen(dllPath)),
-            0, nullptr, 0, TRUE, 0
-        );
-        profMgr->Release();
-    }
-
-    ITfCategoryMgr* catMgr = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr, reinterpret_cast<void**>(&catMgr))) && catMgr) {
-        catMgr->RegisterCategory(CLSID_FlowIMETextService, GUID_TFCAT_TIP_KEYBOARD, CLSID_FlowIMETextService);
-        catMgr->RegisterCategory(CLSID_FlowIMETextService, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, CLSID_FlowIMETextService);
-        catMgr->RegisterCategory(CLSID_FlowIMETextService, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, CLSID_FlowIMETextService);
-        catMgr->Release();
-    }
-    CoUninitialize();
-    return S_OK;
+std::wstring server_registry_path() {
+    wchar_t clsid[39]{};
+    return StringFromGUID2(CLSID_FlowIMETextService, clsid, 39)
+        ? std::wstring(L"CLSID\\") + clsid : std::wstring{};
 }
 
-STDAPI DllUnregisterServer(void) {
-    CoInitialize(nullptr);
-    ITfInputProcessorProfileMgr* profMgr = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profMgr))) && profMgr) {
-        profMgr->UnregisterProfile(CLSID_FlowIMETextService, MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED), GUID_FlowIMEProfile, 0);
-        profMgr->Release();
+LSTATUS write_server_registry(const std::wstring& key, const std::wstring& path) {
+    constexpr wchar_t name[] = L"FlowIME 流光拼音";
+    constexpr wchar_t model[] = L"Apartment";
+    HKEY clsid = nullptr, server = nullptr;
+    LSTATUS status = RegCreateKeyExW(HKEY_CLASSES_ROOT, key.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                                    KEY_WRITE, nullptr, &clsid, nullptr);
+    if (status == ERROR_SUCCESS) {
+        status = RegSetValueExW(clsid, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(name), sizeof(name));
     }
-    CoUninitialize();
-    return S_OK;
+    if (status == ERROR_SUCCESS) {
+        status = RegCreateKeyExW(clsid, L"InprocServer32", 0, nullptr, REG_OPTION_NON_VOLATILE,
+                                 KEY_WRITE, nullptr, &server, nullptr);
+    }
+    if (status == ERROR_SUCCESS) {
+        status = RegSetValueExW(server, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(path.c_str()),
+                                static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t)));
+    }
+    if (status == ERROR_SUCCESS) {
+        status = RegSetValueExW(server, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(model), sizeof(model));
+    }
+    if (server) RegCloseKey(server);
+    if (clsid) RegCloseKey(clsid);
+    return status;
+}
+
+} // namespace
+
+STDAPI DllRegisterServer(void) try {
+    const std::wstring path = flowwin::get_module_path(g_hInst);
+    const std::wstring key = server_registry_path();
+    if (path.empty() || key.empty()) return E_FAIL;
+
+    ComInitialization com;
+    if (!com.usable()) return com.result;
+    ComPtr<ITfInputProcessorProfileMgr> profiles;
+    HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(profiles.GetAddressOf()));
+    if (FAILED(hr)) return hr;
+    ComPtr<ITfCategoryMgr> categories;
+    hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                          IID_PPV_ARGS(categories.GetAddressOf()));
+    if (FAILED(hr)) return hr;
+
+    const LSTATUS status = write_server_registry(key, path);
+    if (status != ERROR_SUCCESS) {
+        RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());
+        return HRESULT_FROM_WIN32(status);
+    }
+
+    constexpr wchar_t name[] = L"FlowIME 流光拼音";
+    hr = profiles->RegisterProfile(CLSID_FlowIMETextService, kProfileLanguage, GUID_FlowIMEProfile, name,
+                                    static_cast<ULONG>(std::size(name) - 1), path.c_str(),
+                                    static_cast<ULONG>(path.size()), 0, nullptr, 0, TRUE, 0);
+    const bool profile_registered = SUCCEEDED(hr);
+    size_t registered = 0;
+    if (profile_registered) {
+        for (const auto* category : kCategories) {
+            hr = categories->RegisterCategory(CLSID_FlowIMETextService, *category, CLSID_FlowIMETextService);
+            if (FAILED(hr)) break;
+            ++registered;
+        }
+    }
+    if (FAILED(hr)) {
+        while (registered) {
+            categories->UnregisterCategory(CLSID_FlowIMETextService, *kCategories[--registered], CLSID_FlowIMETextService);
+        }
+        if (profile_registered) profiles->UnregisterProfile(CLSID_FlowIMETextService, kProfileLanguage, GUID_FlowIMEProfile, 0);
+        RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());
+    }
+    return hr;
+} catch (...) {
+    return E_FAIL;
+}
+
+STDAPI DllUnregisterServer(void) try {
+    ComInitialization com;
+    HRESULT result = S_OK;
+    auto check = [&result](HRESULT hr) { if (FAILED(hr) && SUCCEEDED(result)) result = hr; };
+    if (com.usable()) {
+        ComPtr<ITfCategoryMgr> categories;
+        HRESULT hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(categories.GetAddressOf()));
+        check(hr);
+        if (SUCCEEDED(hr)) {
+            for (const auto* category : kCategories) {
+                check(categories->UnregisterCategory(CLSID_FlowIMETextService, *category, CLSID_FlowIMETextService));
+            }
+        }
+        ComPtr<ITfInputProcessorProfileMgr> profiles;
+        hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(profiles.GetAddressOf()));
+        check(hr);
+        if (SUCCEEDED(hr)) {
+            check(profiles->UnregisterProfile(CLSID_FlowIMETextService, kProfileLanguage, GUID_FlowIMEProfile, 0));
+        }
+    } else check(com.result);
+
+    const auto key = server_registry_path();
+    if (key.empty()) check(E_FAIL);
+    else {
+        LSTATUS deleted = RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());
+        if (deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND && deleted != ERROR_PATH_NOT_FOUND) {
+            check(HRESULT_FROM_WIN32(deleted));
+        }
+    }
+    return result;
+} catch (...) {
+    return E_FAIL;
 }

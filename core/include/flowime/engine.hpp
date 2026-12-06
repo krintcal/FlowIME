@@ -9,6 +9,8 @@
 #include "flowime/sync.hpp"
 #include "flowime/types.hpp"
 #include "flowime/user_db.hpp"
+#include <functional>
+#include <utility>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,7 +74,12 @@ public:
     void set_clipboard_history(std::vector<std::string> items);
     void set_reranker(std::shared_ptr<IReranker> reranker);
     void reload_from_disk();
-    void flush();
+    bool has_external_db_changes() { return user_db_.has_external_changes(); }
+    void set_session_chinese_mode(bool chinese) { config_.chinese_mode = chinese; }
+    void set_host_edit(std::function<bool(const std::string&, bool)> edit) { host_edit_ = std::move(edit); }
+    void reset_host_context();
+    bool can_undo() const;
+    bool flush();
 
 private:
     std::string data_dir_;
@@ -80,6 +87,7 @@ private:
     std::string packs_dir_;
 
     EngineConfig config_;
+    std::function<bool(const std::string&, bool)> host_edit_;
     PinyinProcessor pinyin_;
     CompositeLexicon lexicon_;
     UserDatabase user_db_;
@@ -128,16 +136,18 @@ private:
     // In-memory clipboard history (supplied by platform when clipboard_enabled == true)
     std::vector<std::string> clipboard_items_;
 
-    size_t effective_page_size() const { return grid_expanded_ ? 25 : config_.page_size; }
+    size_t effective_page_size() const { return grid_expanded_ ? 25 : (config_.page_size == 0 ? 1 : config_.page_size); }
     void recompute_candidates();
     void populate_predictions(const std::string& prev_word);
     EngineResponse build_composing_response(bool consumed = true) const;
     EngineResponse build_prediction_response(bool consumed = true) const;
-    EngineResponse finalize_commit(const std::string& text, const std::string& learn_pinyin, const std::string& learn_word, bool apply_spacing = true, bool typo_rescued = false);
+    EngineResponse finalize_commit(const std::string& text, const std::string& learn_pinyin, const std::string& learn_word, bool apply_spacing = true, bool typo_rescued = false, char punctuation = 0);
     EngineResponse handle_bracket_select(bool select_first_char);
     EngineResponse handle_undo_commit();
     EngineResponse handle_segment_step(int delta);
     void clear_session();
+    EngineResponse select_candidate_impl(size_t index, char punctuation);
+    EngineResponse commit_raw_impl(char punctuation);
     void load_config_file();
     void save_config_file() const;
     static std::string first_utf8_char(std::string_view s);
