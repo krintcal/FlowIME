@@ -110,6 +110,9 @@ bool backup_database(sqlite3* source, const std::string& path) {
             rc = sqlite3_backup_step(backup, -1);
             int finish = sqlite3_backup_finish(backup);
             if (rc == SQLITE_DONE) rc = finish;
+            if (rc == SQLITE_OK) {
+                rc = sqlite3_exec(dst, "PRAGMA journal_mode=DELETE;", nullptr, nullptr, nullptr);
+            }
         } else rc = sqlite3_errcode(dst);
     }
     int closed = sqlite3_close(dst);
