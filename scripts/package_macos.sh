@@ -7,8 +7,8 @@ DIST_DIR="$ROOT_DIR/dist"
 STAGE_DIR="$BUILD_DIR/pkg_stage"
 SCRIPTS_STAGE="$BUILD_DIR/pkg_scripts"
 DMG_STAGE="$BUILD_DIR/dmg_stage"
-VERSION="0.12.0"
-PKG_VERSION="0.12.0"
+VERSION="0.13.0"
+PKG_VERSION="0.13.0"
 ARCH="$(uname -m)"
 
 if [ ! -d "$BUILD_DIR/FlowIME.app" ] || [ ! -d "$BUILD_DIR/app/FlowIME.app" ]; then
@@ -96,7 +96,7 @@ echo "==> [4/4] Building macOS Disk Image FlowIME-macOS-${ARCH}.dmg..."
 cp "$FINAL_PKG" "$DMG_STAGE/Install FlowIME.pkg"
 cp -R "$BUILD_DIR/app/FlowIME.app" "$DMG_STAGE/FlowIME.app"
 cat > "$DMG_STAGE/README.txt" <<'TXT'
-FlowIME v0.12.0 (macOS)
+FlowIME v0.13.0 (macOS)
 
 【一键安装（免注销自动注册）】
 1. 双击「Install FlowIME.pkg」，按向导完成安装：
