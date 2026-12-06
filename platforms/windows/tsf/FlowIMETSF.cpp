@@ -1,7 +1,10 @@
 // FlowIME Windows Text Services Framework (TSF) COM Input Method DLL
-// Bridges Windows TSF key events & composition to the cross-platform C++20 FlowIME Core (flowime.dll),
-// with Direct2D + DirectWrite 32-bit ARGB per-pixel layered candidate rendering, true caret tracking,
-// custom data directory support, and automatic config/theme hot-reload.
+// Direct2D + DirectWrite 32-bit ARGB per-pixel layered candidate rendering with:
+// - True caret tracking (ITfContextView::GetTextExt + GetGUIThreadInfo fallback)
+// - Mouse hover, click-to-select, click-to-page, 5x5 expandable grid, right-click pin/block menu
+// - 120ms smooth sliding highlight capsule animation
+// - Floating ModeIndicatorWindow ("中" / "EN" / "繁") on Shift / Ctrl+. / Ctrl+Shift+F
+// - Custom data directory support & automatic config/theme hot-reload
 
 #define NOMINMAX
 #include <windows.h>
@@ -14,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 #include "flowime_c.h"
@@ -50,11 +54,234 @@ inline D2D1_COLOR_F rgba_f(uint8_t r, uint8_t g, uint8_t b, float a = 1.0f) {
     return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
 }
 
-// Hardware-quality Direct2D + DirectWrite + 32-bit ARGB UpdateLayeredWindow Candidate Panel
-// Renders true arbitrary corner radii (including full capsule pill), soft multi-layer ambient shadows,
-// subtle top glass specular rim, and 100% opaque crisp DirectWrite typography on semi-transparent backdrops.
+inline float get_window_dpi_scale(HWND hwnd) {
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    static auto fn = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    UINT dpi = (fn && hwnd) ? fn(hwnd) : 96u;
+    return std::clamp(static_cast<float>(dpi) / 96.0f, 1.0f, 2.5f);
+}
+
+inline bool pt_in_rectf(const D2D1_RECT_F& r, float x, float y) {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+// ---------- Floating Mode Indicator Pill (replica of macOS ModeIndicatorWindow) ----------
+class WinModeIndicator {
+public:
+    WinModeIndicator() = default;
+    ~WinModeIndicator() {
+        destroy();
+        safe_release(dc_rt_);
+        safe_release(dwrite_);
+        safe_release(d2d_);
+    }
+
+    void flash(const std::wstring& badge, const RECT& caret_rc, const WinAppearance& app) {
+        if (badge.empty()) return;
+        if (!ensure_resources()) return;
+
+        badge_ = badge;
+        app_ = app;
+        scale_ = get_window_dpi_scale(hwnd_);
+
+        float font_px = 13.0f * scale_;
+        IDWriteTextFormat* fmt = nullptr;
+        dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px, L"zh-CN", &fmt);
+        float text_w = 24.0f * scale_;
+        if (fmt) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            IDWriteTextLayout* lay = nullptr;
+            if (SUCCEEDED(dwrite_->CreateTextLayout(badge.c_str(), static_cast<UINT32>(badge.size()), fmt, 200.0f, 40.0f, &lay)) && lay) {
+                DWRITE_TEXT_METRICS m{};
+                if (SUCCEEDED(lay->GetMetrics(&m))) text_w = m.widthIncludingTrailingWhitespace;
+                lay->Release();
+            }
+            fmt->Release();
+        }
+
+        pad_ = 10.0f * scale_;
+        pill_w_ = std::max(34.0f * scale_, text_w + 18.0f * scale_);
+        pill_h_ = 26.0f * scale_;
+        win_w_ = static_cast<int>(std::ceil(pill_w_ + pad_ * 2.0f));
+        win_h_ = static_cast<int>(std::ceil(pill_h_ + pad_ * 2.0f));
+
+        int px = caret_rc.left;
+        int py = caret_rc.top - static_cast<int>(std::ceil(pill_h_ + 8.0f * scale_));
+        POINT anchor{caret_rc.left, caret_rc.top};
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mi)) {
+            if (py < mi.rcWork.top + 6) py = caret_rc.bottom + static_cast<int>(6.0f * scale_);
+            if (px + static_cast<int>(pill_w_) > mi.rcWork.right - 8) px = mi.rcWork.right - static_cast<int>(pill_w_) - 8;
+            if (px < mi.rcWork.left + 8) px = mi.rcWork.left + 8;
+        }
+        win_x_ = px - static_cast<int>(std::lround(pad_));
+        win_y_ = py - static_cast<int>(std::lround(pad_));
+
+        start_ms_ = GetTickCount64();
+        render(1.0f);
+        SetTimer(hwnd_, kTimerId, 16, nullptr);
+    }
+
+    void destroy() {
+        if (hwnd_) {
+            KillTimer(hwnd_, kTimerId);
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+        }
+    }
+
+private:
+    static constexpr UINT_PTR kTimerId = 41;
+    HWND hwnd_ = nullptr;
+    ID2D1Factory* d2d_ = nullptr;
+    IDWriteFactory* dwrite_ = nullptr;
+    ID2D1DCRenderTarget* dc_rt_ = nullptr;
+    std::wstring badge_;
+    WinAppearance app_{};
+    float scale_ = 1.0f, pad_ = 10.0f, pill_w_ = 36.0f, pill_h_ = 26.0f;
+    int win_x_ = 0, win_y_ = 0, win_w_ = 56, win_h_ = 46;
+    uint64_t start_ms_ = 0;
+
+    bool ensure_resources() {
+        if (!hwnd_) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = wnd_proc;
+            wc.hInstance = g_hInst;
+            wc.lpszClassName = L"FlowIMEModeIndicatorD2D";
+            RegisterClassExW(&wc);
+            hwnd_ = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+                L"FlowIMEModeIndicatorD2D", L"", WS_POPUP, 0, 0, 10, 10,
+                nullptr, nullptr, g_hInst, this);
+            if (!hwnd_) return false;
+        }
+        if (!d2d_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_))) return false;
+        if (!dwrite_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite_)))) return false;
+        if (!dc_rt_) {
+            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.0f, 96.0f);
+            if (FAILED(d2d_->CreateDCRenderTarget(&props, &dc_rt_))) return false;
+        }
+        return true;
+    }
+
+    void render(float alpha_mul) {
+        HDC screenDC = GetDC(nullptr);
+        HDC memDC = CreateCompatibleDC(screenDC);
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = win_w_;
+        bmi.bmiHeader.biHeight = -win_h_;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP dib = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        HGDIOBJ oldBmp = SelectObject(memDC, dib);
+
+        RECT bindRc{0, 0, win_w_, win_h_};
+        if (SUCCEEDED(dc_rt_->BindDC(memDC, &bindRc))) {
+            const bool dark = flowwin::resolve_is_dark(app_);
+            const Rgb8 acc = flowwin::resolve_accent_rgb(app_);
+            const float ox = pad_, oy = pad_;
+            const float r = 8.5f * scale_;
+
+            dc_rt_->BeginDraw();
+            dc_rt_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc_rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc_rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+            ID2D1SolidColorBrush* br = nullptr;
+            dc_rt_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.14f), &br);
+
+            // Soft shadow
+            for (int i = 0; i < 3; ++i) {
+                float sp = (5.0f - i * 1.6f) * scale_;
+                br->SetColor(D2D1::ColorF(0, 0, 0, (dark ? 0.12f : 0.05f) * (i + 1) * 0.5f));
+                dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(
+                    D2D1::RectF(ox - sp * 0.4f, oy + 2.0f * scale_ - sp * 0.2f, ox + pill_w_ + sp * 0.4f, oy + pill_h_ + 2.0f * scale_ + sp * 0.4f),
+                    r + sp * 0.3f, r + sp * 0.3f), br);
+            }
+
+            // Pill fill & border
+            br->SetColor(dark ? rgba_f(28, 30, 35, 0.92f) : rgba_f(255, 255, 255, 0.94f));
+            D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(ox, oy, ox + pill_w_, oy + pill_h_), r, r);
+            dc_rt_->FillRoundedRectangle(rr, br);
+            br->SetColor(dark ? rgba_f(255, 255, 255, 0.15f) : rgba_f(0, 0, 0, 0.10f));
+            dc_rt_->DrawRoundedRectangle(rr, br, 1.0f);
+
+            // Badge text
+            IDWriteTextFormat* fmt = nullptr;
+            dwrite_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0f * scale_, L"zh-CN", &fmt);
+            if (fmt) {
+                fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                bool accent_badge = (badge_ == L"中" || badge_ == L"繁" || badge_ == L"简");
+                br->SetColor(accent_badge ? rgba_f(acc.r, acc.g, acc.b, 1.0f)
+                                          : (dark ? rgba_f(240, 242, 246, 0.92f) : rgba_f(32, 34, 38, 0.88f)));
+                dc_rt_->DrawText(badge_.c_str(), static_cast<UINT32>(badge_.size()), fmt,
+                                 D2D1::RectF(ox, oy, ox + pill_w_, oy + pill_h_), br);
+                fmt->Release();
+            }
+            safe_release(br);
+            dc_rt_->EndDraw();
+        }
+
+        POINT ptDst{win_x_, win_y_};
+        SIZE szWnd{win_w_, win_h_};
+        POINT ptSrc{0, 0};
+        BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(alpha_mul * 255.0f), 0L, 255L));
+        BLENDFUNCTION bf{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+        UpdateLayeredWindow(hwnd_, screenDC, &ptDst, &szWnd, memDC, &ptSrc, 0, &bf, ULW_ALPHA);
+        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+
+        SelectObject(memDC, oldBmp);
+        DeleteObject(dib);
+        DeleteDC(memDC);
+        ReleaseDC(nullptr, screenDC);
+    }
+
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        auto* self = reinterpret_cast<WinModeIndicator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_TIMER && wp == kTimerId && self) {
+            uint64_t elapsed = GetTickCount64() - self->start_ms_;
+            if (elapsed < 620) {
+                return 0;
+            }
+            if (elapsed >= 820) {
+                KillTimer(hwnd, kTimerId);
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+            float t = static_cast<float>(elapsed - 620) / 200.0f;
+            self->render(1.0f - t);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+};
+
+// ---------- Interactive Direct2D + DirectWrite + 32-bit ARGB Candidate Panel ----------
 class WinCandidateWindow {
 public:
+    std::function<void(size_t)> on_select_candidate;
+    std::function<void(int32_t)> on_page_delta;
+    std::function<void()> on_toggle_expand;
+    std::function<void(size_t)> on_pin_candidate;
+    std::function<void(size_t)> on_block_candidate;
+
     WinCandidateWindow() = default;
     ~WinCandidateWindow() {
         destroy();
@@ -80,20 +307,22 @@ public:
         highlighted_ = resp->highlighted_index;
         has_prev_ = resp->has_prev_page;
         has_next_ = resp->has_next_page;
+        expanded_grid_ = resp->expanded_grid;
+        hovered_idx_ = -1;
+        hovered_ctrl_ = 0;
 
         POINT anchor{caret_rc.left, caret_rc.bottom};
         HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-        float scale = get_dpi_scale(hwnd_);
+        float scale = get_window_dpi_scale(hwnd_);
 
-        Layout lo = compute_layout(scale);
-        int win_w = static_cast<int>(std::ceil(lo.panel_w + lo.shadow_pad * 2.0f));
-        int win_h = static_cast<int>(std::ceil(lo.panel_h + lo.shadow_pad * 2.0f));
+        Layout next_lo = compute_layout(scale);
+        int win_w = static_cast<int>(std::ceil(next_lo.panel_w + next_lo.shadow_pad * 2.0f));
+        int win_h = static_cast<int>(std::ceil(next_lo.panel_h + next_lo.shadow_pad * 2.0f));
 
-        // Anchor the visible panel cleanly below (or above) the real text caret
         int panel_x = caret_rc.left;
         int panel_y = caret_rc.bottom + static_cast<int>(std::lround(6.0f * scale));
-        int panel_iw = static_cast<int>(std::ceil(lo.panel_w));
-        int panel_ih = static_cast<int>(std::ceil(lo.panel_h));
+        int panel_iw = static_cast<int>(std::ceil(next_lo.panel_w));
+        int panel_ih = static_cast<int>(std::ceil(next_lo.panel_h));
 
         MONITORINFO mi{sizeof(mi)};
         if (GetMonitorInfoW(mon, &mi)) {
@@ -105,24 +334,58 @@ public:
             if (panel_y < mi.rcWork.top + 8) panel_y = mi.rcWork.top + 8;
         }
 
-        int win_x = panel_x - static_cast<int>(std::lround(lo.shadow_pad));
-        int win_y = panel_y - static_cast<int>(std::lround(lo.shadow_pad));
+        win_x_ = panel_x - static_cast<int>(std::lround(next_lo.shadow_pad));
+        win_y_ = panel_y - static_cast<int>(std::lround(next_lo.shadow_pad));
+        win_w_ = win_w;
+        win_h_ = win_h;
 
-        render_layered(lo, win_x, win_y, win_w, win_h);
+        bool was_visible = IsWindowVisible(hwnd_) != FALSE;
+        bool same_shape = was_visible && (std::abs(next_lo.panel_w - layout_.panel_w) < 2.0f) &&
+                          (std::abs(next_lo.panel_h - layout_.panel_h) < 2.0f);
+        layout_ = std::move(next_lo);
+
+        if (highlighted_ < layout_.items.size()) {
+            D2D1_RECT_F target = layout_.items[highlighted_].box;
+            if (same_shape && has_anim_rect_) {
+                anim_start_rect_ = anim_curr_rect_;
+                anim_target_rect_ = target;
+                anim_start_ms_ = GetTickCount64();
+                animating_ = true;
+                SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
+            } else {
+                anim_curr_rect_ = target;
+                anim_target_rect_ = target;
+                has_anim_rect_ = true;
+                animating_ = false;
+                KillTimer(hwnd_, kAnimTimerId);
+            }
+        } else {
+            has_anim_rect_ = false;
+            animating_ = false;
+        }
+
+        render_layered();
     }
 
     void hide() {
-        if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+        if (hwnd_) {
+            KillTimer(hwnd_, kAnimTimerId);
+            animating_ = false;
+            has_anim_rect_ = false;
+            ShowWindow(hwnd_, SW_HIDE);
+        }
     }
 
     void destroy() {
         if (hwnd_) {
+            KillTimer(hwnd_, kAnimTimerId);
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
         }
     }
 
 private:
+    static constexpr UINT_PTR kAnimTimerId = 42;
     HWND hwnd_ = nullptr;
     ID2D1Factory* d2d_factory_ = nullptr;
     IDWriteFactory* dwrite_factory_ = nullptr;
@@ -135,6 +398,19 @@ private:
     size_t highlighted_ = 0;
     bool has_prev_ = false;
     bool has_next_ = false;
+    bool expanded_grid_ = false;
+
+    int win_x_ = 0, win_y_ = 0, win_w_ = 200, win_h_ = 60;
+    int hovered_idx_ = -1;
+    int hovered_ctrl_ = 0; // 0=none, 1=prev, 2=next, 3=expand
+    bool tracking_mouse_ = false;
+
+    bool has_anim_rect_ = false;
+    bool animating_ = false;
+    D2D1_RECT_F anim_start_rect_{};
+    D2D1_RECT_F anim_curr_rect_{};
+    D2D1_RECT_F anim_target_rect_{};
+    uint64_t anim_start_ms_ = 0;
 
     std::wstring font_serif_;
     std::wstring font_sans_;
@@ -150,6 +426,7 @@ private:
         D2D1_COLOR_F pre_text;
         D2D1_COLOR_F sep;
         D2D1_COLOR_F accent;
+        D2D1_COLOR_F hover_bg;
         D2D1_COLOR_F keycap_bg;
         D2D1_COLOR_F keycap_border;
         D2D1_COLOR_F keycap_lip;
@@ -166,7 +443,7 @@ private:
 
     struct Layout {
         float scale = 1.0f;
-        float shadow_pad = 18.0f;
+        float shadow_pad = 16.0f;
         float panel_w = 180.0f;
         float panel_h = 48.0f;
         float panel_radius = 12.0f;
@@ -180,29 +457,26 @@ private:
         bool show_pre = false;
         bool is_inline_pill = false;
         bool is_vertical = false;
+        bool is_grid = false;
         D2D1_RECT_F pre_rect{};
         float sep_y = 0.0f;
         std::vector<ItemLayout> items;
-        bool show_pager = false;
-        float pager_x = 0.0f;
-        float pager_y = 0.0f;
-        float pager_h = 0.0f;
+        bool show_controls = false;
+        float ctrl_div_x = 0.0f;
+        D2D1_RECT_F prev_btn{};
+        D2D1_RECT_F next_btn{};
+        D2D1_RECT_F expand_btn{};
     };
 
-    static float get_dpi_scale(HWND hwnd) {
-        using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
-        static auto fn = reinterpret_cast<GetDpiForWindowFn>(
-            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-        UINT dpi = (fn && hwnd) ? fn(hwnd) : 96u;
-        return std::clamp(static_cast<float>(dpi) / 96.0f, 1.0f, 2.5f);
-    }
+    Layout layout_{};
 
     bool ensure_resources() {
         if (!hwnd_) {
             WNDCLASSEXW wc{};
             wc.cbSize = sizeof(wc);
-            wc.lpfnWndProc = DefWindowProcW;
+            wc.lpfnWndProc = wnd_proc;
             wc.hInstance = g_hInst;
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = L"FlowIMECandidateWindowD2D";
             RegisterClassExW(&wc);
 
@@ -212,29 +486,17 @@ private:
                 L"",
                 WS_POPUP,
                 0, 0, 10, 10,
-                nullptr, nullptr, g_hInst, nullptr
+                nullptr, nullptr, g_hInst, this
             );
             if (!hwnd_) return false;
         }
-        if (!d2d_factory_) {
-            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_factory_))) return false;
-        }
-        if (!dwrite_factory_) {
-            if (FAILED(DWriteCreateFactory(
-                    DWRITE_FACTORY_TYPE_SHARED,
-                    __uuidof(IDWriteFactory),
-                    reinterpret_cast<IUnknown**>(&dwrite_factory_)))) {
-                return false;
-            }
-        }
+        if (!d2d_factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_factory_))) return false;
+        if (!dwrite_factory_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite_factory_)))) return false;
         if (!dc_rt_) {
             D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
                 D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.0f, 96.0f,
-                D2D1_RENDER_TARGET_USAGE_NONE,
-                D2D1_FEATURE_LEVEL_DEFAULT
-            );
+                96.0f, 96.0f);
             if (FAILED(d2d_factory_->CreateDCRenderTarget(&props, &dc_rt_))) return false;
         }
         if (!fonts_probed_ && dwrite_factory_) {
@@ -269,13 +531,14 @@ private:
         Palette p{};
         p.dark = dark;
         p.accent = rgba_f(acc.r, acc.g, acc.b, 1.0f);
+        p.hover_bg = dark ? rgba_f(255, 255, 255, 0.085f) : rgba_f(0, 0, 0, 0.055f);
         p.top_rim = dark ? rgba_f(255, 255, 255, 0.12f) : rgba_f(255, 255, 255, 0.78f);
         p.keycap_bg = dark ? rgba_f(46, 48, 56, 1.0f) : rgba_f(254, 254, 254, 1.0f);
         p.keycap_border = dark ? rgba_f(255, 255, 255, 0.11f) : rgba_f(0, 0, 0, 0.08f);
         p.keycap_lip = dark ? rgba_f(0, 0, 0, 0.78f) : rgba_f(184, 190, 200, 1.0f);
 
         switch (app.visual_style) {
-            case 1: // wechatFresh / Super-Pill
+            case 1:
                 p.bg = dark ? rgba_f(24, 26, 31, std::min(1.0f, op * 0.95f)) : rgba_f(255, 255, 255, std::min(1.0f, op * 0.96f));
                 p.border = dark ? rgba_f(255, 255, 255, 0.14f) : rgba_f(0, 0, 0, 0.085f);
                 p.text = dark ? rgba_f(255, 255, 255, 0.94f) : rgba_f(20, 22, 26, 0.90f);
@@ -283,7 +546,7 @@ private:
                 p.pre_text = dark ? rgba_f(255, 255, 255, 0.80f) : rgba_f(0, 0, 0, 0.70f);
                 p.sep = dark ? rgba_f(255, 255, 255, 0.10f) : rgba_f(0, 0, 0, 0.07f);
                 break;
-            case 2: // minimalFlat / 3D Keycaps
+            case 2:
                 p.bg = dark ? rgba_f(25, 26, 30, op) : rgba_f(229, 232, 237, op);
                 p.border = dark ? rgba_f(255, 255, 255, 0.14f) : rgba_f(0, 0, 0, 0.12f);
                 p.text = dark ? rgba_f(255, 255, 255, 0.94f) : rgba_f(24, 26, 30, 0.90f);
@@ -291,7 +554,7 @@ private:
                 p.pre_text = dark ? rgba_f(255, 255, 255, 0.78f) : rgba_f(0, 0, 0, 0.68f);
                 p.sep = dark ? rgba_f(255, 255, 255, 0.10f) : rgba_f(0, 0, 0, 0.08f);
                 break;
-            case 3: // warmPaper
+            case 3:
                 p.bg = dark ? rgba_f(34, 29, 23, op) : rgba_f(247, 241, 227, op);
                 p.border = dark ? rgba_f(92, 77, 59, 0.95f) : rgba_f(214, 199, 173, 0.95f);
                 p.top_rim = dark ? rgba_f(255, 238, 214, 0.08f) : rgba_f(255, 255, 255, 0.65f);
@@ -300,7 +563,7 @@ private:
                 p.pre_text = dark ? rgba_f(223, 208, 186, 0.92f) : rgba_f(91, 72, 52, 0.88f);
                 p.sep = dark ? rgba_f(214, 199, 173, 0.16f) : rgba_f(140, 118, 86, 0.18f);
                 break;
-            case 4: // compactGeek
+            case 4:
                 p.bg = dark ? rgba_f(22, 25, 30, op) : rgba_f(246, 248, 250, op);
                 p.border = dark ? rgba_f(255, 255, 255, 0.15f) : rgba_f(0, 0, 0, 0.11f);
                 p.text = dark ? rgba_f(255, 255, 255, 0.94f) : rgba_f(20, 24, 30, 0.90f);
@@ -308,7 +571,7 @@ private:
                 p.pre_text = dark ? rgba_f(255, 255, 255, 0.78f) : rgba_f(0, 0, 0, 0.68f);
                 p.sep = dark ? rgba_f(255, 255, 255, 0.10f) : rgba_f(0, 0, 0, 0.075f);
                 break;
-            case 5: // claudeEditorial
+            case 5:
                 p.bg = dark ? rgba_f(24, 23, 21, op) : rgba_f(250, 249, 245, op);
                 p.border = dark ? rgba_f(49, 47, 43, 1.0f) : rgba_f(230, 223, 216, 1.0f);
                 p.top_rim = dark ? rgba_f(255, 250, 242, 0.07f) : rgba_f(255, 255, 255, 0.85f);
@@ -318,7 +581,7 @@ private:
                 p.sep = dark ? rgba_f(255, 255, 255, 0.10f) : rgba_f(20, 20, 19, 0.08f);
                 break;
             case 0:
-            default: // macOSNative
+            default:
                 p.bg = dark ? rgba_f(30, 32, 37, std::min(0.96f, op * 0.90f)) : rgba_f(252, 253, 255, std::min(0.97f, op * 0.92f));
                 p.border = dark ? rgba_f(255, 255, 255, 0.16f) : rgba_f(0, 0, 0, 0.09f);
                 p.text = dark ? rgba_f(255, 255, 255, 0.94f) : rgba_f(20, 22, 26, 0.89f);
@@ -355,9 +618,7 @@ private:
         if (SUCCEEDED(dwrite_factory_->CreateTextLayout(
                 text.c_str(), static_cast<UINT32>(text.size()), fmt, max_w, 100.0f, &layout)) && layout) {
             DWRITE_TEXT_METRICS m{};
-            if (SUCCEEDED(layout->GetMetrics(&m))) {
-                w = m.widthIncludingTrailingWhitespace;
-            }
+            if (SUCCEEDED(layout->GetMetrics(&m))) w = m.widthIncludingTrailingWhitespace;
             layout->Release();
         }
         return w;
@@ -368,8 +629,9 @@ private:
         const bool is_geek = (app.visual_style == 4);
         const bool is_keycap = (app.visual_style == 2);
         const bool is_serif = (app.visual_style == 3 || app.visual_style == 5);
-        const bool is_vertical = (app.layout == 1);
-        const bool is_inline_pill = (app.visual_style == 1 && !is_vertical);
+        const bool is_grid = expanded_grid_ && items_.size() > 1;
+        const bool is_vertical = !is_grid && (app.layout == 1);
+        const bool is_inline_pill = !is_grid && !is_vertical && (app.visual_style == 1);
         const bool show_pre = app.show_preedit_in_panel && !preedit_.empty();
 
         Layout lo{};
@@ -378,6 +640,7 @@ private:
         lo.show_pre = show_pre;
         lo.is_inline_pill = is_inline_pill;
         lo.is_vertical = is_vertical;
+        lo.is_grid = is_grid;
         lo.font_px = static_cast<float>(std::clamp(app.font_size, 13.0, 22.0)) * scale;
         lo.pre_px = std::max(11.5f * scale, lo.font_px - 2.3f * scale);
         lo.num_px = std::max(10.8f * scale, lo.font_px - 3.0f * scale);
@@ -388,7 +651,7 @@ private:
         IDWriteTextFormat* candFmt = make_format(cand_fam, lo.font_px, DWRITE_FONT_WEIGHT_REGULAR);
         IDWriteTextFormat* actFmt = make_format(cand_fam, lo.font_px, DWRITE_FONT_WEIGHT_MEDIUM);
 
-        lo.pad_x = (is_geek ? 7.0f : (is_inline_pill ? 10.0f : 10.0f)) * scale;
+        lo.pad_x = (is_geek ? 7.0f : 10.0f) * scale;
         lo.pad_y = (is_geek ? 6.0f : 8.0f) * scale;
         lo.item_h = lo.font_px + (is_geek ? 10.0f : 13.0f) * scale;
 
@@ -407,11 +670,47 @@ private:
             row_y = lo.sep_y + 6.0f * scale;
         }
 
-        lo.show_pager = (has_prev_ || has_next_);
-        const float pager_w = 34.0f * scale;
+        lo.show_controls = (has_prev_ || has_next_ || expanded_grid_ || items_.size() >= 3);
+        const float btn_s = 20.0f * scale;
 
-        if (is_vertical) {
-            float max_item_w = std::max(pre_w + 20.0f * scale, 176.0f * scale);
+        if (is_grid) {
+            constexpr size_t kCols = 5;
+            const size_t rows = (items_.size() + kCols - 1) / kCols;
+            float cell_w = 78.0f * scale;
+            for (size_t i = 0; i < items_.size(); ++i) {
+                float ww = std::min(measure_text_w(items_[i], candFmt), 120.0f * scale);
+                cell_w = std::max(cell_w, ww + item_pad_x * 2.0f + 16.0f * scale);
+            }
+            cell_w = std::min(cell_w, 148.0f * scale);
+            float grid_w = static_cast<float>(kCols) * cell_w + static_cast<float>(kCols - 1) * item_gap;
+            for (size_t i = 0; i < items_.size(); ++i) {
+                size_t r = i / kCols;
+                size_t c = i % kCols;
+                float x = lo.pad_x + static_cast<float>(c) * (cell_w + item_gap);
+                float y = row_y + static_cast<float>(r) * (lo.item_h + 4.0f * scale);
+                ItemLayout ir{};
+                ir.num = (i < 9) ? flowwin::format_cand_index(app.number_style, i) : L"";
+                ir.text = items_[i];
+                ir.box = D2D1::RectF(x, y, x + cell_w, y + lo.item_h);
+                float tx = x + 8.0f * scale;
+                if (!ir.num.empty()) {
+                    float nw = measure_text_w(ir.num, numFmt);
+                    ir.num_rect = D2D1::RectF(tx, y, tx + nw + 2.0f * scale, y + lo.item_h);
+                    tx += nw + 4.5f * scale;
+                }
+                ir.text_rect = D2D1::RectF(tx, y, x + cell_w - 6.0f * scale, y + lo.item_h);
+                lo.items.push_back(std::move(ir));
+            }
+            float bottom_y = row_y + static_cast<float>(rows) * (lo.item_h + 4.0f * scale);
+            float ctrl_y = bottom_y + 2.0f * scale;
+            float rx = lo.pad_x + grid_w;
+            lo.expand_btn = D2D1::RectF(rx - btn_s, ctrl_y, rx, ctrl_y + btn_s);
+            lo.next_btn = D2D1::RectF(rx - btn_s * 2.0f - 2.0f * scale, ctrl_y, rx - btn_s - 2.0f * scale, ctrl_y + btn_s);
+            lo.prev_btn = D2D1::RectF(rx - btn_s * 3.0f - 4.0f * scale, ctrl_y, rx - btn_s * 2.0f - 4.0f * scale, ctrl_y + btn_s);
+            lo.panel_w = grid_w + lo.pad_x * 2.0f;
+            lo.panel_h = ctrl_y + btn_s + lo.pad_y;
+        } else if (is_vertical) {
+            float max_item_w = std::max(pre_w + 20.0f * scale, 180.0f * scale);
             std::vector<float> num_ws(items_.size(), 0.0f);
             for (size_t i = 0; i < items_.size(); ++i) {
                 std::wstring num = flowwin::format_cand_index(app.number_style, i);
@@ -439,14 +738,15 @@ private:
                 lo.items.push_back(std::move(ir));
                 cy += lo.item_h + 3.0f * scale;
             }
-            if (lo.show_pager) {
-                lo.pager_x = lo.pad_x + content_w - pager_w;
-                lo.pager_y = cy + 2.0f * scale;
-                lo.pager_h = 18.0f * scale;
-                cy += 20.0f * scale;
+            if (lo.show_controls) {
+                float rx = lo.pad_x + content_w;
+                lo.expand_btn = D2D1::RectF(rx - btn_s, cy + 2.0f * scale, rx, cy + 2.0f * scale + btn_s);
+                lo.next_btn = D2D1::RectF(rx - btn_s * 2.0f - 2.0f * scale, cy + 2.0f * scale, rx - btn_s - 2.0f * scale, cy + 2.0f * scale + btn_s);
+                lo.prev_btn = D2D1::RectF(rx - btn_s * 3.0f - 4.0f * scale, cy + 2.0f * scale, rx - btn_s * 2.0f - 4.0f * scale, cy + 2.0f * scale + btn_s);
+                cy += btn_s + 4.0f * scale;
             }
             lo.panel_w = content_w + lo.pad_x * 2.0f;
-            lo.panel_h = cy - 3.0f * scale + lo.pad_y + (is_keycap ? 2.5f * scale : 0.0f);
+            lo.panel_h = cy - 2.0f * scale + lo.pad_y + (is_keycap ? 2.5f * scale : 0.0f);
         } else {
             float cx = lo.pad_x;
             if (is_inline_pill && show_pre) {
@@ -474,14 +774,19 @@ private:
                 cx += item_w + item_gap;
             }
             if (!items_.empty()) cx -= item_gap;
-            if (lo.show_pager) {
-                lo.pager_x = cx + 6.0f * scale;
-                lo.pager_y = row_y;
-                lo.pager_h = lo.item_h;
-                cx = lo.pager_x + pager_w;
+            if (lo.show_controls) {
+                lo.ctrl_div_x = cx + 6.0f * scale;
+                float bx = lo.ctrl_div_x + 5.0f * scale;
+                float by = row_y + (lo.item_h - btn_s) * 0.5f;
+                lo.prev_btn = D2D1::RectF(bx, by, bx + btn_s, by + btn_s);
+                bx += btn_s;
+                lo.next_btn = D2D1::RectF(bx, by, bx + btn_s, by + btn_s);
+                bx += btn_s;
+                lo.expand_btn = D2D1::RectF(bx, by, bx + btn_s, by + btn_s);
+                cx = bx + btn_s;
             }
             float min_pre_w = (show_pre && !is_inline_pill) ? (pre_w + lo.pad_x * 2.0f + 16.0f * scale) : 0.0f;
-            lo.panel_w = std::clamp(std::max(cx + lo.pad_x, min_pre_w), 116.0f * scale, 860.0f * scale);
+            lo.panel_w = std::clamp(std::max(cx + lo.pad_x, min_pre_w), 120.0f * scale, 880.0f * scale);
             lo.panel_h = row_y + lo.item_h + lo.pad_y + (is_keycap ? 2.5f * scale : 0.0f);
         }
 
@@ -499,15 +804,25 @@ private:
         return lo;
     }
 
-    void draw_chevron(float cx, float cy, float size, bool right, ID2D1SolidColorBrush* brush, float stroke) {
+    void draw_chevron(float cx, float cy, float size, int dir, ID2D1SolidColorBrush* brush, float stroke) {
+        // dir: 0=left, 1=right, 2=down, 3=up
         ID2D1PathGeometry* geo = nullptr;
         ID2D1GeometrySink* sink = nullptr;
         if (FAILED(d2d_factory_->CreatePathGeometry(&geo)) || !geo) return;
         if (SUCCEEDED(geo->Open(&sink)) && sink) {
-            float dx = right ? size * 0.45f : -size * 0.45f;
-            sink->BeginFigure(D2D1::Point2F(cx - dx, cy - size * 0.72f), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddLine(D2D1::Point2F(cx + dx, cy));
-            sink->AddLine(D2D1::Point2F(cx - dx, cy + size * 0.72f));
+            D2D1_POINT_2F p0{}, p1{}, p2{};
+            if (dir == 0) {
+                p0 = {cx + size * 0.35f, cy - size * 0.65f}; p1 = {cx - size * 0.35f, cy}; p2 = {cx + size * 0.35f, cy + size * 0.65f};
+            } else if (dir == 1) {
+                p0 = {cx - size * 0.35f, cy - size * 0.65f}; p1 = {cx + size * 0.35f, cy}; p2 = {cx - size * 0.35f, cy + size * 0.65f};
+            } else if (dir == 2) {
+                p0 = {cx - size * 0.65f, cy - size * 0.32f}; p1 = {cx, cy + size * 0.35f}; p2 = {cx + size * 0.65f, cy - size * 0.32f};
+            } else {
+                p0 = {cx - size * 0.65f, cy + size * 0.32f}; p1 = {cx, cy - size * 0.35f}; p2 = {cx + size * 0.65f, cy + size * 0.32f};
+            }
+            sink->BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddLine(p1);
+            sink->AddLine(p2);
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
             sink->Close();
             sink->Release();
@@ -521,13 +836,15 @@ private:
         geo->Release();
     }
 
-    void render_layered(const Layout& lo, int win_x, int win_y, int win_w, int win_h) {
+    void render_layered() {
+        if (!hwnd_ || !dc_rt_ || win_w_ <= 0 || win_h_ <= 0) return;
+
         HDC screenDC = GetDC(nullptr);
         HDC memDC = CreateCompatibleDC(screenDC);
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = win_w;
-        bmi.bmiHeader.biHeight = -win_h; // top-down 32-bit BGRA
+        bmi.bmiHeader.biWidth = win_w_;
+        bmi.bmiHeader.biHeight = -win_h_;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -535,10 +852,11 @@ private:
         HBITMAP dib = CreateDIBSection(screenDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
         HGDIOBJ oldBmp = SelectObject(memDC, dib);
 
-        RECT bindRc{0, 0, win_w, win_h};
+        RECT bindRc{0, 0, win_w_, win_h_};
         if (SUCCEEDED(dc_rt_->BindDC(memDC, &bindRc))) {
             const auto& app = appearance_;
             const Palette pal = resolve_palette(app);
+            const auto& lo = layout_;
             const float sc = lo.scale;
             const float ox = lo.shadow_pad;
             const float oy = lo.shadow_pad;
@@ -554,7 +872,7 @@ private:
             ID2D1SolidColorBrush* br = nullptr;
             dc_rt_->CreateSolidColorBrush(pal.bg, &br);
 
-            // 1. Soft multi-layer ambient + contact drop shadow (Apple NSPanel feel)
+            // 1. Multi-layer soft ambient drop shadow
             const float shadow_layers[][4] = {
                 {11.0f, 7.0f, 0.018f, 0.045f},
                 {8.0f,  5.0f, 0.026f, 0.065f},
@@ -571,43 +889,36 @@ private:
                     D2D1::RectF(ox - spread * 0.55f, oy + yoff - spread * 0.35f,
                                 ox + lo.panel_w + spread * 0.55f, oy + lo.panel_h + yoff + spread * 0.55f),
                     lo.panel_radius + spread * 0.45f,
-                    lo.panel_radius + spread * 0.45f
-                );
+                    lo.panel_radius + spread * 0.45f);
                 dc_rt_->FillRoundedRectangle(sr, br);
             }
 
-            // 2. Main rounded panel surface + subtle inner top specular highlight + hairline border
-            D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(
-                D2D1::RectF(ox, oy, ox + lo.panel_w, oy + lo.panel_h),
-                lo.panel_radius, lo.panel_radius);
+            // 2. Main panel + specular rim + curved border
+            D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(D2D1::RectF(ox, oy, ox + lo.panel_w, oy + lo.panel_h), lo.panel_radius, lo.panel_radius);
             br->SetColor(pal.bg);
             dc_rt_->FillRoundedRectangle(panelRR, br);
 
-            // Subtle inner 0.75px specular rim
             D2D1_ROUNDED_RECT innerRim = D2D1::RoundedRect(
                 D2D1::RectF(ox + 1.0f, oy + 1.0f, ox + lo.panel_w - 1.0f, oy + lo.panel_h - 1.0f),
                 std::max(1.0f, lo.panel_radius - 1.0f), std::max(1.0f, lo.panel_radius - 1.0f));
             br->SetColor(pal.top_rim);
             dc_rt_->DrawRoundedRectangle(innerRim, br, 0.8f);
 
-            // Outer anti-aliased curved border
             D2D1_ROUNDED_RECT borderRR = D2D1::RoundedRect(
                 D2D1::RectF(ox + 0.5f, oy + 0.5f, ox + lo.panel_w - 0.5f, oy + lo.panel_h - 0.5f),
                 std::max(1.0f, lo.panel_radius - 0.5f), std::max(1.0f, lo.panel_radius - 0.5f));
             br->SetColor(pal.border);
             dc_rt_->DrawRoundedRectangle(borderRR, br, 1.0f);
 
-            // Text formats
             IDWriteTextFormat* preFmt = make_format(font_ui_, lo.pre_px, DWRITE_FONT_WEIGHT_MEDIUM,
                 lo.is_inline_pill ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
             IDWriteTextFormat* numFmt = make_format(font_ui_, lo.num_px, DWRITE_FONT_WEIGHT_REGULAR);
             IDWriteTextFormat* candFmt = make_format(cand_fam, lo.font_px, DWRITE_FONT_WEIGHT_REGULAR);
             IDWriteTextFormat* actFmt = make_format(cand_fam, lo.font_px, DWRITE_FONT_WEIGHT_MEDIUM);
 
-            // 3. Preedit header or inline super-pill badge
+            // 3. Preedit header or inline super-pill
             if (lo.show_pre) {
-                D2D1_RECT_F pr = D2D1::RectF(ox + lo.pre_rect.left, oy + lo.pre_rect.top,
-                                             ox + lo.pre_rect.right, oy + lo.pre_rect.bottom);
+                D2D1_RECT_F pr = D2D1::RectF(ox + lo.pre_rect.left, oy + lo.pre_rect.top, ox + lo.pre_rect.right, oy + lo.pre_rect.bottom);
                 if (lo.is_inline_pill) {
                     D2D1_COLOR_F badgeBg = pal.accent;
                     badgeBg.a = pal.dark ? 0.22f : 0.13f;
@@ -625,31 +936,38 @@ private:
                 }
             }
 
-            // 4. Candidates
+            // 4a. Unselected keycap / hover backdrops first
             for (size_t i = 0; i < lo.items.size(); ++i) {
                 const auto& ir = lo.items[i];
                 const bool sel = (i == highlighted_);
                 D2D1_RECT_F bx = D2D1::RectF(ox + ir.box.left, oy + ir.box.top, ox + ir.box.right, oy + ir.box.bottom);
-
-                if (is_keycap) {
-                    if (!sel) {
-                        D2D1_RECT_F lip = bx;
-                        lip.top += 2.2f * sc;
-                        lip.bottom += 2.2f * sc;
-                        br->SetColor(pal.keycap_lip);
-                        dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(lip, lo.pill_radius, lo.pill_radius), br);
-                    }
-                    br->SetColor(sel ? pal.accent : pal.keycap_bg);
+                if (is_keycap && !sel) {
+                    D2D1_RECT_F lip = bx;
+                    lip.top += 2.2f * sc; lip.bottom += 2.2f * sc;
+                    br->SetColor(pal.keycap_lip);
+                    dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(lip, lo.pill_radius, lo.pill_radius), br);
+                    br->SetColor(static_cast<int>(i) == hovered_idx_ ? pal.hover_bg : pal.keycap_bg);
                     dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(bx, lo.pill_radius, lo.pill_radius), br);
-                    if (!sel) {
-                        br->SetColor(pal.keycap_border);
-                        dc_rt_->DrawRoundedRectangle(D2D1::RoundedRect(bx, lo.pill_radius, lo.pill_radius), br, 0.9f);
-                    }
-                } else if (sel) {
-                    br->SetColor(pal.accent);
+                    br->SetColor(pal.keycap_border);
+                    dc_rt_->DrawRoundedRectangle(D2D1::RoundedRect(bx, lo.pill_radius, lo.pill_radius), br, 0.9f);
+                } else if (!sel && static_cast<int>(i) == hovered_idx_) {
+                    br->SetColor(pal.hover_bg);
                     dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(bx, lo.pill_radius, lo.pill_radius), br);
                 }
+            }
 
+            // 4b. Smoothly animated highlight capsule
+            if (has_anim_rect_ && highlighted_ < lo.items.size()) {
+                D2D1_RECT_F hx = D2D1::RectF(ox + anim_curr_rect_.left, oy + anim_curr_rect_.top,
+                                             ox + anim_curr_rect_.right, oy + anim_curr_rect_.bottom);
+                br->SetColor(pal.accent);
+                dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(hx, lo.pill_radius, lo.pill_radius), br);
+            }
+
+            // 4c. Crisp DirectWrite foreground text (always drawn strictly above highlight pill)
+            for (size_t i = 0; i < lo.items.size(); ++i) {
+                const auto& ir = lo.items[i];
+                const bool sel = (i == highlighted_);
                 if (!ir.num.empty()) {
                     D2D1_RECT_F nr = D2D1::RectF(ox + ir.num_rect.left, oy + ir.num_rect.top + 0.5f * sc,
                                                  ox + ir.num_rect.right, oy + ir.num_rect.bottom + 0.5f * sc);
@@ -662,21 +980,28 @@ private:
                 dc_rt_->DrawText(ir.text.c_str(), static_cast<UINT32>(ir.text.size()), sel ? actFmt : candFmt, tr, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
 
-            // 5. Crisp vector chevrons
-            if (lo.show_pager) {
-                float px = ox + lo.pager_x;
-                float cy = oy + lo.pager_y + lo.pager_h * 0.5f;
-                if (!lo.is_vertical) {
+            // 5. Pager & Expand controls (< > v/^) with hover states
+            if (lo.show_controls) {
+                if (!lo.is_vertical && !lo.is_grid && lo.ctrl_div_x > 0.0f) {
                     br->SetColor(pal.sep);
-                    dc_rt_->DrawLine(D2D1::Point2F(px, oy + lo.pager_y + 5.0f * sc),
-                                     D2D1::Point2F(px, oy + lo.pager_y + lo.pager_h - 5.0f * sc), br, 0.85f);
+                    float div_x = ox + lo.ctrl_div_x;
+                    dc_rt_->DrawLine(D2D1::Point2F(div_x, oy + lo.prev_btn.top + 2.0f * sc),
+                                     D2D1::Point2F(div_x, oy + lo.prev_btn.bottom - 2.0f * sc), br, 0.85f);
                 }
+                auto draw_ctrl = [&](const D2D1_RECT_F& r, int ctrl_id, int dir, D2D1_COLOR_F col) {
+                    D2D1_RECT_F brRc = D2D1::RectF(ox + r.left, oy + r.top, ox + r.right, oy + r.bottom);
+                    if (hovered_ctrl_ == ctrl_id) {
+                        br->SetColor(pal.hover_bg);
+                        dc_rt_->FillRoundedRectangle(D2D1::RoundedRect(brRc, 5.0f * sc, 5.0f * sc), br);
+                    }
+                    br->SetColor(col);
+                    draw_chevron((brRc.left + brRc.right) * 0.5f, (brRc.top + brRc.bottom) * 0.5f, 4.2f * sc, dir, br, 1.5f * sc);
+                };
                 D2D1_COLOR_F onCol = pal.text; onCol.a = 0.78f;
-                D2D1_COLOR_F offCol = pal.sub; offCol.a = 0.28f;
-                br->SetColor(has_prev_ ? onCol : offCol);
-                draw_chevron(px + 12.0f * sc, cy, 4.2f * sc, false, br, 1.45f * sc);
-                br->SetColor(has_next_ ? onCol : offCol);
-                draw_chevron(px + 24.5f * sc, cy, 4.2f * sc, true, br, 1.45f * sc);
+                D2D1_COLOR_F offCol = pal.sub; offCol.a = 0.25f;
+                draw_ctrl(lo.prev_btn, 1, 0, has_prev_ ? onCol : offCol);
+                draw_ctrl(lo.next_btn, 2, 1, has_next_ ? onCol : offCol);
+                draw_ctrl(lo.expand_btn, 3, expanded_grid_ ? 3 : 2, pal.accent);
             }
 
             safe_release(preFmt);
@@ -686,13 +1011,11 @@ private:
             safe_release(br);
 
             HRESULT hr = dc_rt_->EndDraw();
-            if (hr == D2DERR_RECREATE_TARGET) {
-                safe_release(dc_rt_);
-            }
+            if (hr == D2DERR_RECREATE_TARGET) safe_release(dc_rt_);
         }
 
-        POINT ptDst{win_x, win_y};
-        SIZE szWnd{win_w, win_h};
+        POINT ptDst{win_x_, win_y_};
+        SIZE szWnd{win_w_, win_h_};
         POINT ptSrc{0, 0};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(hwnd_, screenDC, &ptDst, &szWnd, memDC, &ptSrc, 0, &bf, ULW_ALPHA);
@@ -702,6 +1025,120 @@ private:
         DeleteObject(dib);
         DeleteDC(memDC);
         ReleaseDC(nullptr, screenDC);
+    }
+
+    int hit_test_item(float x, float y) const {
+        float lx = x - layout_.shadow_pad;
+        float ly = y - layout_.shadow_pad;
+        for (size_t i = 0; i < layout_.items.size(); ++i) {
+            if (pt_in_rectf(layout_.items[i].box, lx, ly)) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    int hit_test_ctrl(float x, float y) const {
+        if (!layout_.show_controls) return 0;
+        float lx = x - layout_.shadow_pad;
+        float ly = y - layout_.shadow_pad;
+        if (pt_in_rectf(layout_.prev_btn, lx, ly)) return 1;
+        if (pt_in_rectf(layout_.next_btn, lx, ly)) return 2;
+        if (pt_in_rectf(layout_.expand_btn, lx, ly)) return 3;
+        return 0;
+    }
+
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+
+        auto* self = reinterpret_cast<WinCandidateWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+
+        switch (msg) {
+            case WM_TIMER:
+                if (wp == kAnimTimerId && self->animating_) {
+                    uint64_t dt = GetTickCount64() - self->anim_start_ms_;
+                    float t = std::clamp(static_cast<float>(dt) / 120.0f, 0.0f, 1.0f);
+                    float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+                    auto lerp = [](float a, float b, float k) { return a + (b - a) * k; };
+                    self->anim_curr_rect_.left = lerp(self->anim_start_rect_.left, self->anim_target_rect_.left, ease);
+                    self->anim_curr_rect_.top = lerp(self->anim_start_rect_.top, self->anim_target_rect_.top, ease);
+                    self->anim_curr_rect_.right = lerp(self->anim_start_rect_.right, self->anim_target_rect_.right, ease);
+                    self->anim_curr_rect_.bottom = lerp(self->anim_start_rect_.bottom, self->anim_target_rect_.bottom, ease);
+                    self->render_layered();
+                    if (t >= 1.0f) {
+                        self->animating_ = false;
+                        KillTimer(hwnd, kAnimTimerId);
+                    }
+                    return 0;
+                }
+                break;
+
+            case WM_MOUSEMOVE: {
+                if (!self->tracking_mouse_) {
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    self->tracking_mouse_ = true;
+                }
+                float mx = static_cast<float>(static_cast<short>(LOWORD(lp)));
+                float my = static_cast<float>(static_cast<short>(HIWORD(lp)));
+                int hi = self->hit_test_item(mx, my);
+                int hc = (hi < 0) ? self->hit_test_ctrl(mx, my) : 0;
+                if (hi != self->hovered_idx_ || hc != self->hovered_ctrl_) {
+                    self->hovered_idx_ = hi;
+                    self->hovered_ctrl_ = hc;
+                    self->render_layered();
+                }
+                return 0;
+            }
+
+            case WM_MOUSELEAVE:
+                self->tracking_mouse_ = false;
+                if (self->hovered_idx_ != -1 || self->hovered_ctrl_ != 0) {
+                    self->hovered_idx_ = -1;
+                    self->hovered_ctrl_ = 0;
+                    self->render_layered();
+                }
+                return 0;
+
+            case WM_LBUTTONDOWN: {
+                float mx = static_cast<float>(static_cast<short>(LOWORD(lp)));
+                float my = static_cast<float>(static_cast<short>(HIWORD(lp)));
+                int hi = self->hit_test_item(mx, my);
+                if (hi >= 0 && self->on_select_candidate) {
+                    self->on_select_candidate(static_cast<size_t>(hi));
+                    return 0;
+                }
+                int hc = self->hit_test_ctrl(mx, my);
+                if (hc == 1 && self->has_prev_ && self->on_page_delta) self->on_page_delta(-1);
+                else if (hc == 2 && self->has_next_ && self->on_page_delta) self->on_page_delta(1);
+                else if (hc == 3 && self->on_toggle_expand) self->on_toggle_expand();
+                return 0;
+            }
+
+            case WM_RBUTTONUP: {
+                float mx = static_cast<float>(static_cast<short>(LOWORD(lp)));
+                float my = static_cast<float>(static_cast<short>(HIWORD(lp)));
+                int hi = self->hit_test_item(mx, my);
+                if (hi >= 0) {
+                    HMENU menu = CreatePopupMenu();
+                    AppendMenuW(menu, MF_STRING, 1, L"置顶该候选词");
+                    AppendMenuW(menu, MF_STRING, 2, L"屏蔽该候选词");
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                                pt.x, pt.y, hwnd, nullptr);
+                    DestroyMenu(menu);
+                    if (cmd == 1 && self->on_pin_candidate) self->on_pin_candidate(static_cast<size_t>(hi));
+                    else if (cmd == 2 && self->on_block_candidate) self->on_block_candidate(static_cast<size_t>(hi));
+                }
+                return 0;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 };
 
@@ -807,8 +1244,10 @@ class FlowTextService : public ITfTextInputProcessorEx, public ITfKeyEventSink {
 public:
     FlowTextService() : ref_(1) { ++g_dllRefCount; }
     ~FlowTextService() {
+        safe_release(active_ctx_);
         if (engine_) flow_engine_destroy(engine_);
         cand_win_.destroy();
+        mode_win_.destroy();
         --g_dllRefCount;
     }
 
@@ -841,6 +1280,41 @@ public:
 
         init_engine();
 
+        cand_win_.on_select_candidate = [this](size_t idx) {
+            if (!engine_) return;
+            FlowResponseC* r = flow_engine_select_candidate(engine_, idx);
+            apply_response(active_ctx_, r);
+            if (r) flow_response_free(r);
+        };
+        cand_win_.on_page_delta = [this](int32_t delta) {
+            if (!engine_) return;
+            FlowResponseC* r = flow_engine_page_delta(engine_, delta);
+            apply_response(active_ctx_, r);
+            if (r) flow_response_free(r);
+        };
+        cand_win_.on_toggle_expand = [this]() {
+            if (!engine_) return;
+            FlowResponseC* r = flow_engine_toggle_expand_grid(engine_);
+            apply_response(active_ctx_, r);
+            if (r) flow_response_free(r);
+        };
+        cand_win_.on_pin_candidate = [this](size_t idx) {
+            if (!engine_) return;
+            flow_engine_pin_candidate(engine_, idx);
+            flow_engine_flush(engine_);
+            FlowResponseC* r = flow_engine_page_delta(engine_, 0);
+            apply_response(active_ctx_, r);
+            if (r) flow_response_free(r);
+        };
+        cand_win_.on_block_candidate = [this](size_t idx) {
+            if (!engine_) return;
+            flow_engine_delete_candidate(engine_, idx);
+            flow_engine_flush(engine_);
+            FlowResponseC* r = flow_engine_page_delta(engine_, 0);
+            apply_response(active_ctx_, r);
+            if (r) flow_response_free(r);
+        };
+
         ITfKeystrokeMgr* km = nullptr;
         if (thread_mgr_ && SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&km))) && km) {
             km->AdviseKeyEventSink(client_id_, static_cast<ITfKeyEventSink*>(this), TRUE);
@@ -856,6 +1330,8 @@ public:
             km->Release();
         }
         cand_win_.hide();
+        mode_win_.destroy();
+        safe_release(active_ctx_);
         if (engine_) { flow_engine_destroy(engine_); engine_ = nullptr; }
         if (thread_mgr_) { thread_mgr_->Release(); thread_mgr_ = nullptr; }
         return S_OK;
@@ -867,19 +1343,38 @@ public:
     }
 
     STDMETHODIMP OnTestKeyDown(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
+        if (wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) {
+            *pfEaten = FALSE;
+            return S_OK;
+        }
         *pfEaten = should_handle_vk(wParam) ? TRUE : FALSE;
         return S_OK;
     }
 
-    STDMETHODIMP OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) override {
+    STDMETHODIMP OnTestKeyUp(ITfContext*, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
+        if ((wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) && shift_down_alone_) {
+            *pfEaten = TRUE;
+            return S_OK;
+        }
         *pfEaten = FALSE;
         return S_OK;
     }
 
-    STDMETHODIMP OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
+    STDMETHODIMP OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) override {
         *pfEaten = FALSE;
         maybe_hot_reload();
         if (!engine_) return S_OK;
+        set_active_ctx(pic);
+
+        // Track standalone Shift tap for CN/EN switching
+        if (wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) {
+            UINT sc = (static_cast<UINT>(lParam) >> 16) & 0xFFu;
+            UINT vkMapped = MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX);
+            shift_down_alone_ = true;
+            shift_was_right_ = (vkMapped == VK_RSHIFT || wParam == VK_RSHIFT);
+            return S_OK;
+        }
+        shift_down_alone_ = false;
 
         // Caps Lock native uppercase passthrough
         if ((GetKeyState(VK_CAPITAL) & 0x0001) != 0) {
@@ -924,39 +1419,81 @@ public:
         if (!resp) return S_OK;
 
         *pfEaten = resp->consumed ? TRUE : FALSE;
+        apply_response(pic, resp);
+        flow_response_free(resp);
+        return S_OK;
+    }
+
+    STDMETHODIMP OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM, BOOL* pfEaten) override {
+        *pfEaten = FALSE;
+        if ((wParam == VK_SHIFT || wParam == VK_LSHIFT || wParam == VK_RSHIFT) && shift_down_alone_ && engine_) {
+            shift_down_alone_ = false;
+            FlowConfigC cfg = flow_engine_get_config(engine_);
+            bool allowed = (cfg.shift_mode == 0) ||
+                           (cfg.shift_mode == 1 && !shift_was_right_) ||
+                           (cfg.shift_mode == 2 && shift_was_right_);
+            if (allowed) {
+                set_active_ctx(pic);
+                FlowResponseC* resp = flow_engine_handle_key(engine_, FLOW_KEY_SHIFT_TOGGLE, 0, nullptr);
+                if (resp) {
+                    apply_response(pic, resp);
+                    flow_response_free(resp);
+                }
+                *pfEaten = TRUE;
+            }
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) override { *pfEaten = FALSE; return S_OK; }
+
+private:
+    std::atomic<long> ref_;
+    ITfThreadMgr* thread_mgr_ = nullptr;
+    ITfContext* active_ctx_ = nullptr;
+    TfClientId client_id_ = TF_CLIENTID_NULL;
+    FlowEngineHandle* engine_ = nullptr;
+    WinCandidateWindow cand_win_;
+    WinModeIndicator mode_win_;
+    WinAppearance appearance_{};
+    std::string user_dir_;
+    RECT last_caret_rc_{100, 100, 102, 120};
+    bool shift_down_alone_ = false;
+    bool shift_was_right_ = false;
+    uint64_t last_reload_check_ms_ = 0;
+    uint64_t last_config_mtime_ = 0;
+    uint64_t last_appearance_mtime_ = 0;
+    uint64_t last_db_mtime_ = 0;
+
+    void set_active_ctx(ITfContext* pic) {
+        if (active_ctx_ == pic) return;
+        safe_release(active_ctx_);
+        active_ctx_ = pic;
+        if (active_ctx_) active_ctx_->AddRef();
+    }
+
+    void apply_response(ITfContext* pic, const FlowResponseC* resp) {
+        if (!resp) return;
         if (resp->commit_text && *resp->commit_text && pic) {
             auto* es = new CommitTextEditSession(pic, utf8_to_wide(resp->commit_text));
             HRESULT hrSession = S_OK;
             pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
             es->Release();
         }
+        if (resp->mode_badge && *resp->mode_badge) {
+            RECT rc = resolve_caret_rect(pic);
+            mode_win_.flash(utf8_to_wide(resp->mode_badge), rc, appearance_);
+        }
         if (resp->composing) {
             RECT caret_rc = resolve_caret_rect(pic);
+            last_caret_rc_ = caret_rc;
             cand_win_.show(resp, caret_rc);
         } else {
             cand_win_.hide();
         }
-        flow_response_free(resp);
-        return S_OK;
     }
 
-    STDMETHODIMP OnKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* pfEaten) override { *pfEaten = FALSE; return S_OK; }
-    STDMETHODIMP OnPreservedKey(ITfContext*, REFGUID, BOOL* pfEaten) override { *pfEaten = FALSE; return S_OK; }
-
-private:
-    std::atomic<long> ref_;
-    ITfThreadMgr* thread_mgr_ = nullptr;
-    TfClientId client_id_ = TF_CLIENTID_NULL;
-    FlowEngineHandle* engine_ = nullptr;
-    WinCandidateWindow cand_win_;
-    std::string user_dir_;
-    uint64_t last_reload_check_ms_ = 0;
-    uint64_t last_config_mtime_ = 0;
-    uint64_t last_appearance_mtime_ = 0;
-    uint64_t last_db_mtime_ = 0;
-
     RECT resolve_caret_rect(ITfContext* pic) {
-        // 1. Primary: real TSF text caret via ITfContextView::GetTextExt
         if (pic) {
             RECT rc{};
             bool ok = false;
@@ -969,7 +1506,6 @@ private:
                 return rc;
             }
         }
-        // 2. Secondary: Win32 GUI caret (classic controls, terminals, Scintilla)
         GUITHREADINFO gti{sizeof(gti)};
         if (GetGUIThreadInfo(0, &gti) && gti.hwndCaret &&
             (gti.rcCaret.right > gti.rcCaret.left || gti.rcCaret.bottom > gti.rcCaret.top)) {
@@ -980,10 +1516,7 @@ private:
             if (br.y <= tl.y) br.y = tl.y + 20;
             return RECT{tl.x, tl.y, br.x, br.y};
         }
-        // 3. Final fallback: mouse cursor
-        POINT pt{};
-        GetCursorPos(&pt);
-        return RECT{pt.x, pt.y, pt.x + 2, pt.y + 20};
+        return last_caret_rc_;
     }
 
     void init_engine() {
@@ -991,7 +1524,8 @@ private:
         std::string data_dir = flowwin::get_module_dir(g_hInst) + "\\data";
         user_dir_ = flowwin::get_user_data_dir(g_hInst);
         engine_ = flow_engine_create(data_dir.c_str(), user_dir_.c_str());
-        cand_win_.set_appearance(flowwin::load_appearance(user_dir_));
+        appearance_ = flowwin::load_appearance(user_dir_);
+        cand_win_.set_appearance(appearance_);
         last_config_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
         last_appearance_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
         last_db_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\user.db");
@@ -1013,7 +1547,8 @@ private:
         uint64_t dm = flowwin::get_file_mtime_u64(user_dir_ + "\\user.db");
         if (am != last_appearance_mtime_) {
             last_appearance_mtime_ = am;
-            cand_win_.set_appearance(flowwin::load_appearance(user_dir_));
+            appearance_ = flowwin::load_appearance(user_dir_);
+            cand_win_.set_appearance(appearance_);
         }
         if (cm != last_config_mtime_ || dm != last_db_mtime_) {
             last_config_mtime_ = cm;

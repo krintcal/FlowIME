@@ -259,7 +259,10 @@ std::string json_escape(std::string_view s) {
 }
 
 // ---------- App State ----------
+constexpr UINT WM_TRAYICON = WM_APP + 10;
 HWND g_hwnd = nullptr;
+NOTIFYICONDATAW g_nid{};
+bool g_trayAdded = false;
 FlowEngineHandle* g_engine = nullptr;
 ICoreWebView2Controller* g_webviewController = nullptr;
 ICoreWebView2* g_webview = nullptr;
@@ -1026,7 +1029,49 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mmi->ptMinTrackSize.y = 580;
             return 0;
         }
+        case WM_TRAYICON: {
+            if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            } else if (lp == WM_RBUTTONUP) {
+                HMENU menu = CreatePopupMenu();
+                AppendMenuW(menu, MF_STRING, 1, L"打开 FlowIME 设置");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, 2, L"切换中文 / 英文标点");
+                AppendMenuW(menu, MF_STRING, 3, L"切换简体 / 繁体输出");
+                AppendMenuW(menu, MF_STRING, 4, L"打开用户数据目录");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, 5, L"退出 FlowIME 设置");
+                POINT pt{};
+                GetCursorPos(&pt);
+                SetForegroundWindow(hwnd);
+                UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd, nullptr);
+                DestroyMenu(menu);
+                if (cmd == 1) {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                } else if (cmd == 2 && g_engine) {
+                    FlowConfigC cfg = flow_engine_get_config(g_engine);
+                    cfg.chinese_punctuation = !cfg.chinese_punctuation;
+                    flow_engine_set_config(g_engine, cfg);
+                    flow_engine_flush(g_engine);
+                    push_full_state();
+                } else if (cmd == 3 && g_engine) {
+                    FlowConfigC cfg = flow_engine_get_config(g_engine);
+                    cfg.traditional_chinese = !cfg.traditional_chinese;
+                    flow_engine_set_config(g_engine, cfg);
+                    flow_engine_flush(g_engine);
+                    push_full_state();
+                } else if (cmd == 4) {
+                    ShellExecuteW(hwnd, L"open", utf8_to_wide(g_userDir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                } else if (cmd == 5) {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+            return 0;
+        }
         case WM_DESTROY:
+            if (g_trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_trayAdded = false; }
             if (g_webview) { g_webview->Release(); g_webview = nullptr; }
             if (g_webviewController) { g_webviewController->Close(); g_webviewController->Release(); g_webviewController = nullptr; }
             PostQuitMessage(0);
@@ -1069,6 +1114,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     );
     if (wc.hIcon) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
     if (wc.hIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
+
+    // Add system tray icon for quick access
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAYICON;
+    g_nid.hIcon = wc.hIconSm ? wc.hIconSm : wc.hIcon;
+    wcsncpy_s(g_nid.szTip, L"FlowIME · 流光拼音", _TRUNCATE);
+    g_trayAdded = (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE);
 
     BOOL useDark = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(g_hwnd, 20, &useDark, sizeof(useDark));
