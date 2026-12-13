@@ -75,17 +75,19 @@ private:
     DPI_AWARENESS_CONTEXT previous_ = nullptr;
 };
 
-float target_scale(HWND hwnd, POINT anchor, HMONITOR monitor) {
-    const PopupDpiContext dpi;
-    if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor) {
-        SetWindowPos(hwnd, nullptr, anchor.x, anchor.y, 1, 1,
-                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+float monitor_scale(HMONITOR monitor) {
+    using GetDpiForMonitorFn = HRESULT (WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static const auto get_dpi_for_monitor = []() -> GetDpiForMonitorFn {
+        HMODULE shcore = LoadLibraryW(L"shcore.dll");
+        return shcore ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")) : nullptr;
+    }();
+    if (get_dpi_for_monitor && monitor) {
+        UINT dpi_x = 0, dpi_y = 0;
+        // MDT_EFFECTIVE_DPI == 0
+        if (SUCCEEDED(get_dpi_for_monitor(monitor, 0, &dpi_x, &dpi_y)) && dpi_x > 0) {
+            return static_cast<float>(dpi_x) / 96.0f;
+        }
     }
-    using GetDpi = UINT (WINAPI*)(HWND);
-    static const auto get_dpi = reinterpret_cast<GetDpi>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    const UINT value = get_dpi ? get_dpi(hwnd) : 0;
-    if (value) return static_cast<float>(value) / 96.0f;
     HDC screen = GetDC(nullptr);
     if (!screen) return 1.0f;
     const int system_dpi = GetDeviceCaps(screen, LOGPIXELSX);
@@ -171,9 +173,10 @@ public:
 
         badge_ = badge;
         app_ = app;
+        const PopupDpiContext dpi;
         POINT anchor{caret_rc.left, caret_rc.top};
         const auto monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-        scale_ = target_scale(hwnd_, anchor, monitor);
+        scale_ = monitor_scale(monitor);
 
         float font_px = 13.0f * scale_;
         IDWriteTextFormat* fmt = nullptr;
@@ -345,7 +348,8 @@ private:
         BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(alpha_mul * 255.0f), 0L, 255L));
         BLENDFUNCTION bf{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
         if (UpdateLayeredWindow(hwnd_, surface.screen, &ptDst, &szWnd, surface.memory, &ptSrc, 0, &bf, ULW_ALPHA)) {
-            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
 
@@ -355,6 +359,7 @@ private:
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
             return TRUE;
         }
+        if (msg == WM_DPICHANGED) return 0;
         auto* self = reinterpret_cast<WinModeIndicator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (msg == WM_TIMER && wp == kTimerId && self) {
             uint64_t elapsed = GetTickCount64() - self->start_ms_;
@@ -413,13 +418,14 @@ public:
         hovered_idx_ = -1;
         hovered_ctrl_ = 0;
 
+        const PopupDpiContext dpi;
         const POINT anchor{caret_rc.left, caret_rc.top};
         const HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{sizeof(mi)};
         const bool have_work_area = GetMonitorInfoW(mon, &mi) != FALSE;
         const float available_w = have_work_area ? static_cast<float>(mi.rcWork.right - mi.rcWork.left) : 1920.0f;
         const float available_h = have_work_area ? static_cast<float>(mi.rcWork.bottom - mi.rcWork.top) : 1080.0f;
-        float scale = std::min(target_scale(hwnd_, anchor, mon), available_w / 220.0f);
+        float scale = std::min(monitor_scale(mon), available_w / 220.0f);
         if (scale <= 0.0f || available_h <= 0.0f) { hide(); return; }
 
         Layout next_lo = compute_layout(scale, available_w);
@@ -1145,13 +1151,15 @@ private:
 
         if (hr == D2DERR_RECREATE_TARGET) lose_render_target();
         if (FAILED(hr)) return;
+        const PopupDpiContext dpi;
         POINT ptDst{win_x_, win_y_};
         SIZE szWnd{win_w_, win_h_};
         POINT ptSrc{0, 0};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         if (UpdateLayeredWindow(hwnd_, surface.screen, &ptDst, &szWnd, surface.memory, &ptSrc, 0, &bf, ULW_ALPHA)) {
             rendered_generation_ = generation_;
-            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
 
@@ -1180,6 +1188,7 @@ private:
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
             return TRUE;
         }
+        if (msg == WM_DPICHANGED) return 0;
         if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
 
         auto* self = reinterpret_cast<WinCandidateWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -1335,7 +1344,17 @@ HRESULT edit_text(ITfContext* ctx, TfEditCookie cookie, const std::wstring& text
         HRESULT hr = ctx->QueryInterface(IID_PPV_ARGS(insert.GetAddressOf()));
         if (FAILED(hr)) return hr;
         ComPtr<ITfRange> range;
-        return insert->InsertTextAtSelection(cookie, 0, text.data(), size, range.GetAddressOf());
+        hr = insert->InsertTextAtSelection(cookie, 0, text.data(), size, range.GetAddressOf());
+        if (SUCCEEDED(hr) && range) {
+            if (SUCCEEDED(range->Collapse(cookie, TF_ANCHOR_END))) {
+                TF_SELECTION sel{};
+                sel.range = range.Get();
+                sel.style.ase = TF_AE_NONE;
+                sel.style.fInterimChar = FALSE;
+                ctx->SetSelection(cookie, 1, &sel);
+            }
+        }
+        return hr;
     }
 
     TF_SELECTION selection{};
