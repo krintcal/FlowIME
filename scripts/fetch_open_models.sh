@@ -86,7 +86,15 @@ else
     curl -fL --retry 3 --connect-timeout 20 \
         "https://github.com/amzxyz/rime_wanxiang/releases/download/dict-nightly/base-dicts.zip" \
         -o "$WANXIANG_ZIP"
-    unzip -qo "$WANXIANG_ZIP" -d "$WANXIANG_DIR"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -qo "$WANXIANG_ZIP" -d "$WANXIANG_DIR"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -m zipfile -e "$WANXIANG_ZIP" "$WANXIANG_DIR"
+    elif command -v python >/dev/null 2>&1; then
+        python -m zipfile -e "$WANXIANG_ZIP" "$WANXIANG_DIR"
+    else
+        tar -xf "$WANXIANG_ZIP" -C "$WANXIANG_DIR"
+    fi
 fi
 
 echo "✅ Open-source lexicon (Rime-Ice + Wanxiang) & ARPA language model downloaded!"
