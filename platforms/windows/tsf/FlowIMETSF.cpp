@@ -26,6 +26,7 @@
 #include <new>
 #include <utility>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "flowime_c.h"
 #include "../common/WinShared.hpp"
@@ -1541,7 +1542,16 @@ public:
     STDMETHODIMP OnTestKeyDown(ITfContext* ctx, WPARAM vk, LPARAM lp, BOOL* eaten) override {
         *eaten = FALSE;
         try {
-            if (prepare_key(ctx)) *eaten = key_down(vk, lp).handle ? TRUE : FALSE;
+            if (!prepare_key(ctx)) return S_OK;
+            const auto key = key_down(vk, lp);
+            if (!key.handle && predicting_ && !composing_ &&
+                !is_shift(vk) && vk != VK_CONTROL && vk != VK_LCONTROL && vk != VK_RCONTROL &&
+                vk != VK_MENU && vk != VK_LMENU && vk != VK_RMENU && vk != VK_LWIN && vk != VK_RWIN) {
+                predicting_ = false;
+                cand_count_ = 0;
+                cand_win_.hide();
+            }
+            *eaten = key.handle ? TRUE : FALSE;
             return S_OK;
         } catch (...) { return E_FAIL; }
     }
@@ -1603,7 +1613,8 @@ private:
     uint64_t focus_generation_ = 0;
     uint64_t last_reload_check_ms_ = 0, last_config_mtime_ = 0, last_appearance_mtime_ = 0;
     UINT shift_pending_ = 0;
-    bool composing_ = false, predicting_ = false;
+    bool composing_ = false, predicting_ = false, digit_in_preedit_ = false;
+    size_t cand_count_ = 0;
     bool engine_busy_ = false, retire_engine_ = false, in_key_event_ = false;
     const TfEditCookie* current_cookie_ = nullptr;
 
@@ -1611,7 +1622,8 @@ private:
         active_ctx_.Reset();
         ++focus_generation_;
         shift_pending_ = 0;
-        composing_ = predicting_ = false;
+        composing_ = predicting_ = digit_in_preedit_ = false;
+        cand_count_ = 0;
         cand_win_.hide();
         mode_win_.hide();
         last_caret_ = RECT{100, 100, 102, 120};
@@ -1677,8 +1689,7 @@ private:
             }));
         HRESULT result = E_FAIL;
         HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READWRITE, &result);
-        if (!undo && (requested == TF_E_SYNCHRONOUS || requested == TS_E_NOLOCK ||
-                      result == TF_E_SYNCHRONOUS || result == TS_E_NOLOCK)) {
+        if (!undo && (FAILED(requested) || FAILED(result)) && result != TS_E_READONLY) {
             result = E_FAIL;
             requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
             return SUCCEEDED(requested) && (requested == TS_S_ASYNC || SUCCEEDED(result));
@@ -1727,15 +1738,27 @@ private:
             shift_pending_ == shift_side(vk, lp);
     }
 
+    static bool is_mapped_cn_punct(char c) {
+        switch (c) {
+            case ',': case '.': case '?': case '!': case ':': case ';':
+            case '(': case ')': case '[': case ']': case '<': case '>':
+            case '\\': case '^': case '_': case '"': case '\'':
+                return true;
+            default:
+                return false;
+        }
+    }
+
     Key key_down(WPARAM vk, LPARAM lp) {
         constexpr uint32_t shift = 1u, ctrl = 2u, alt = 4u;
         uint32_t mods = 0;
         if (GetKeyState(VK_SHIFT) & 0x8000) mods |= shift;
         if (GetKeyState(VK_CONTROL) & 0x8000) mods |= ctrl;
         if (GetKeyState(VK_MENU) & 0x8000) mods |= alt;
+        const FlowConfigC cfg = flow_engine_get_config(engine_);
         if (is_shift(vk)) {
             const UINT side = shift_side(vk, lp);
-            const auto mode = flow_engine_get_config(engine_).shift_mode;
+            const auto mode = cfg.shift_mode;
             const bool allowed = mode == 0 || (mode == 1 && side == VK_LSHIFT) || (mode == 2 && side == VK_RSHIFT);
             const bool other_shift = GetKeyState(side == VK_LSHIFT ? VK_RSHIFT : VK_LSHIFT) & 0x8000;
             if (!(static_cast<UINT_PTR>(lp) & (UINT_PTR{1} << 30))) {
@@ -1754,20 +1777,20 @@ private:
         if (composing_ && mods == shift && vk == VK_LEFT) return {true, FLOW_KEY_SEGMENT_LEFT, mods};
         if (composing_ && mods == shift && vk == VK_RIGHT) return {true, FLOW_KEY_SEGMENT_RIGHT, mods};
 
-        const bool panel = composing_ || predicting_;
+        const bool pred_nav = predicting_ && !composing_;
         switch (vk) {
-            case VK_BACK: return {panel, FLOW_KEY_BACKSPACE, mods};
-            case VK_DELETE: return {panel, FLOW_KEY_DELETE, mods};
-            case VK_RETURN: return {panel, FLOW_KEY_ENTER, mods};
-            case VK_SPACE: return {panel, FLOW_KEY_SPACE, mods};
-            case VK_ESCAPE: return {panel, FLOW_KEY_ESCAPE, mods};
-            case VK_TAB: return {panel, FLOW_KEY_TAB, mods};
-            case VK_LEFT: return {panel, FLOW_KEY_LEFT, mods};
-            case VK_RIGHT: return {panel, FLOW_KEY_RIGHT, mods};
-            case VK_UP: return {panel, FLOW_KEY_UP, mods};
-            case VK_DOWN: return {panel, FLOW_KEY_DOWN, mods};
-            case VK_PRIOR: return {panel, FLOW_KEY_PAGE_UP, mods};
-            case VK_NEXT: return {panel, FLOW_KEY_PAGE_DOWN, mods};
+            case VK_BACK: return {composing_, FLOW_KEY_BACKSPACE, mods};
+            case VK_DELETE: return {composing_, FLOW_KEY_DELETE, mods};
+            case VK_RETURN: return {composing_, FLOW_KEY_ENTER, mods};
+            case VK_SPACE: return {composing_, FLOW_KEY_SPACE, mods};
+            case VK_ESCAPE: return {composing_ || pred_nav, FLOW_KEY_ESCAPE, mods};
+            case VK_TAB: return {composing_ || pred_nav, FLOW_KEY_TAB, mods};
+            case VK_LEFT: return {composing_ || pred_nav, FLOW_KEY_LEFT, mods};
+            case VK_RIGHT: return {composing_ || pred_nav, FLOW_KEY_RIGHT, mods};
+            case VK_UP: return {composing_, FLOW_KEY_UP, mods};
+            case VK_DOWN: return {composing_, FLOW_KEY_DOWN, mods};
+            case VK_PRIOR: return {composing_ || pred_nav, FLOW_KEY_PAGE_UP, mods};
+            case VK_NEXT: return {composing_ || pred_nav, FLOW_KEY_PAGE_DOWN, mods};
             default: break;
         }
         BYTE state[256]{};
@@ -1775,8 +1798,25 @@ private:
         const UINT scan = (static_cast<UINT>(lp) >> 16) & 0xffu;
         if (GetKeyboardState(state) &&
             ToUnicode(static_cast<UINT>(vk), scan, state, chars, 4, 4) == 1 &&
-            chars[0] >= 0x20 && chars[0] < 0x7f) {
-            return {true, FLOW_KEY_CHAR, mods, static_cast<char>(chars[0])};
+            chars[0] > 0x20 && chars[0] < 0x7f) {
+            const char ch = static_cast<char>(chars[0]);
+            const bool is_alpha = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+            if (is_alpha) return {true, FLOW_KEY_CHAR, mods, ch};
+            if (ch >= '0' && ch <= '9') {
+                if (composing_) {
+                    const bool select = (ch >= '1') && (static_cast<size_t>(ch - '1') < cand_count_);
+                    return {digit_in_preedit_ || select, FLOW_KEY_CHAR, mods, ch};
+                }
+                if (pred_nav) {
+                    const bool select = (ch >= '1') && (static_cast<size_t>(ch - '1') < cand_count_);
+                    return {select, FLOW_KEY_CHAR, mods, ch};
+                }
+                return {};
+            }
+            if (composing_) return {true, FLOW_KEY_CHAR, mods, ch};
+            if (pred_nav && (ch == '-' || ch == '=')) return {true, FLOW_KEY_CHAR, mods, ch};
+            if (cfg.chinese_punctuation && is_mapped_cn_punct(ch)) return {true, FLOW_KEY_CHAR, mods, ch};
+            return {};
         }
         return {};
     }
@@ -1785,6 +1825,16 @@ private:
         const auto generation = focus_generation_;
         composing_ = response.composing;
         predicting_ = response.prediction_mode;
+        cand_count_ = response.candidate_count;
+        digit_in_preedit_ = false;
+        if (composing_ && response.preedit_display && *response.preedit_display) {
+            const std::string_view pre(response.preedit_display);
+            digit_in_preedit_ = (pre[0] == 'v') ||
+                (pre.find('.') != std::string_view::npos) ||
+                (pre.find('@') != std::string_view::npos) ||
+                (pre.find(':') != std::string_view::npos) ||
+                (pre.find('/') != std::string_view::npos);
+        }
         if ((!composing_ && !predicting_) || !response.candidate_count) cand_win_.hide();
         if ((!response.mode_badge || !*response.mode_badge) && !composing_ && !predicting_) return;
         const RECT caret = resolve_caret_rect(ctx, cookie);
