@@ -155,8 +155,64 @@ final class EngineBridge: @unchecked Sendable {
         return candidates.first ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/FlowIME/data")
     }
 
-    static func resolveUserDir() -> String {
+    static func defaultUserDir() -> String {
         return (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/FlowIME")
+    }
+
+    static func customDataDir() -> String? {
+        let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
+        guard let raw = defaults.string(forKey: "FlowIME.customDataDir")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, raw.hasPrefix("/") else {
+            return nil
+        }
+        return (raw as NSString).standardizingPath
+    }
+
+    static func resolveUserDir() -> String {
+        return customDataDir() ?? defaultUserDir()
+    }
+
+    @discardableResult
+    static func setCustomDataDir(_ newDir: String?, migrateExisting: Bool = true) -> (ok: Bool, message: String) {
+        let fm = FileManager.default
+        let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
+        let oldDir = resolveUserDir()
+        let targetDir: String
+        if let raw = newDir?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let std = (raw as NSString).standardizingPath
+            guard std.hasPrefix("/") else {
+                return (false, "目录路径必须为绝对路径")
+            }
+            targetDir = std
+        } else {
+            targetDir = defaultUserDir()
+        }
+
+        do {
+            try fm.createDirectory(atPath: targetDir, withIntermediateDirectories: true)
+        } catch {
+            return (false, "无法创建目录：\(error.localizedDescription)")
+        }
+
+        if migrateExisting && targetDir != oldDir {
+            let items = ["user.db", "config.json", "packs", "backups"]
+            for name in items {
+                let src = (oldDir as NSString).appendingPathComponent(name)
+                let dst = (targetDir as NSString).appendingPathComponent(name)
+                if fm.fileExists(atPath: src) && !fm.fileExists(atPath: dst) {
+                    try? fm.copyItem(atPath: src, toPath: dst)
+                }
+            }
+        }
+
+        if let raw = newDir?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            defaults.set(targetDir, forKey: "FlowIME.customDataDir")
+        } else {
+            defaults.removeObject(forKey: "FlowIME.customDataDir")
+        }
+        defaults.synchronize()
+        FlowNotifications.broadcastSettingsChanged()
+        return (true, "数据目录已切换至 \(targetDir)（重开输入法或重新登录后生效）")
     }
 
     private func convertResponse(_ ptr: UnsafeMutablePointer<FlowResponseC>?) -> FlowResponse {

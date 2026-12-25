@@ -6,7 +6,7 @@
 
 **现代跨平台开源中文输入法 · C++20 共核 · 原生 macOS & Windows**
 
-*262 万中华大词库 · 0.31 ms 极速离线解码 · 30 天暖库防污染 · 5 套结构级视觉风格 · 100% 隐私零上报*
+*262 万中华大词库 · 120 万联合概率 Bigram · 0.34 ms 极速离线解码 · 6 套结构级视觉风格 · 100% 隐私零上报*
 
 <p>
   <a href="https://github.com/krintcal/FlowIME/releases">
@@ -27,7 +27,7 @@
   &nbsp;·&nbsp;
   <a href="#实测性能与-1114-例极限压测">📊 实测基准</a>
   &nbsp;·&nbsp;
-  <a href="#视觉风格与外观-diy">🎨 5 套视觉风格</a>
+  <a href="#视觉风格与外观-diy">🎨 6 套视觉风格</a>
   &nbsp;·&nbsp;
   <a href="#核心能力一览">⚡️ 核心能力</a>
   &nbsp;·&nbsp;
@@ -106,6 +106,7 @@
 | **灵动全胶囊** | 取消双行方框，整条做成**全圆角超级药丸**，拼音以左侧小徽章内联在同一行 |
 | **机械键帽** | 浅灰/深炭凹槽底座 + 每个候选词独立 **3D 微浮雕按键块**（带底部 2.5pt 键帽厚度阴影） |
 | **纸感书卷** | 宣纸米白护眼底 + **宋体衬线体（Songti SC）** + 典雅暖墨正文 |
+| **Claude 暖纸** | 暖象牙底 `#faf9f5` / 暖炭黑 `#181715` + `1px` 暖细描边 + **陶土珊瑚橙 `#cc785c`** 胶囊 + 常规字重衬线 |
 | **紧凑极客** | 单行高密度极窄内边距 + 6px 利落小圆角 + 默认隐藏顶部拼音栏 |
 
 ---
@@ -150,7 +151,7 @@
 
 - **macOS (Apple Silicon)**：`FlowIME-macOS-arm64.pkg`（一键安装并自动注册启用，升级完全保留个人词库与设置）或 `FlowIME-macOS-arm64.dmg`
   > 若首次打开 `.pkg` 遇到系统「无法验证开发者」提示，可在 Finder **右键 → 打开**，或在终端运行 `sudo installer -pkg ~/Downloads/FlowIME-macOS-arm64.pkg -target /`（正式签名公证配置详见 [docs/SIGNING.md](docs/SIGNING.md)）。
-- **Windows (x64)**：`FlowIME-Windows-x64-Setup.exe`（Windows 11 亚克力毛玻璃 + DWM 圆角 + 高 DPI 设置）或绿色版 `FlowIME-Windows-x64-Portable.zip`
+- **Windows (x64)**：`FlowIME-Windows-x64-Setup.exe`（Direct2D + DirectWrite 逐像素渲染候选窗、现代 WebView2 设置中心、6 套视觉风格、多屏高 DPI 与自定义数据目录）或绿色版 `FlowIME-Windows-x64-Portable.zip`
 
 ---
 

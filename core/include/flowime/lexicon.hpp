@@ -107,6 +107,11 @@ public:
     NgramContextSlice prepare_ngram_context(std::string_view prev2_word, std::string_view prev1_word) const;
     PrecompNodeLM prepare_node_lm(std::string_view curr_word, float fallback_unigram) const;
     NgramScoreResult score_ngram_sliced(const NgramContextSlice& ctx, const PrecompNodeLM& node_lm) const;
+    void predict_prefix_continuations(
+        std::string_view prev_word,
+        size_t max_results,
+        std::vector<std::pair<std::string, float>>& out
+    ) const;
 
     uint64_t trigram_count() const { return trigram_count_; }
     uint64_t english_count() const { return en_count_; }
@@ -158,6 +163,7 @@ private:
     const void* trigram_vals_ptr_ = nullptr;
     const void* english_ptr_ = nullptr;
     const void* reverse_ptr_ = nullptr;
+    std::vector<uint32_t> sorted_word_indices_;
 };
 
 class PinyinAnnotator {

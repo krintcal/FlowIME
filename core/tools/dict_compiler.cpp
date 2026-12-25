@@ -227,9 +227,9 @@ int main(int argc, char** argv) {
             if (!explicit_tg) max_trigrams = 120000;
             max_initials = 160000;
         } else {
-            // Desktop budget: 2.6M unified Rime-Ice + Wanxiang lexicon + 600k Bigrams + 280k Trigrams + 450k Initials index
-            if (!explicit_bg) max_bigrams = 600000;
-            if (!explicit_tg) max_trigrams = 280000;
+            // Desktop budget: 2.6M unified Rime-Ice + Wanxiang lexicon + 1.2M Bigrams + 500k Trigrams + 450k Initials index
+            if (!explicit_bg) max_bigrams = 1200000;
+            if (!explicit_tg) max_trigrams = 500000;
             max_initials = 450000;
         }
 
@@ -684,16 +684,37 @@ int main(int argc, char** argv) {
             std::cout << "  [arpa] raw matched: " << unigram_lms.size() << " unigrams, "
                       << bigrams.size() << " bigrams, " << trigrams.size() << " trigrams\n";
 
-            // Prune tail if exceeding target budget (keep highest conditional log_prob N-grams)
+            // Prune tail by JOINT log-probability (uni(w1) + logP(w2|w1)) instead of raw conditional log_prob!
+            // Conditional pruning keeps hapax rare pairs with P(w2|w1)~1.0 while evicting everyday high-freq collocations.
+            auto uni_lp = [&](const std::string& w) -> float {
+                auto it = arpa_unigram_scores.find(w);
+                return (it != arpa_unigram_scores.end()) ? it->second : -7.5f;
+            };
             if (bigrams.size() > max_bigrams) {
-                std::nth_element(bigrams.begin(), bigrams.begin() + static_cast<ptrdiff_t>(max_bigrams), bigrams.end(),
-                                 [](const RawBigramEntry& a, const RawBigramEntry& b) { return a.log_prob > b.log_prob; });
-                bigrams.resize(max_bigrams);
+                std::vector<std::pair<float, size_t>> scored;
+                scored.reserve(bigrams.size());
+                for (size_t i = 0; i < bigrams.size(); ++i) {
+                    scored.emplace_back(uni_lp(bigrams[i].prev_word) + bigrams[i].log_prob, i);
+                }
+                std::nth_element(scored.begin(), scored.begin() + static_cast<ptrdiff_t>(max_bigrams), scored.end(),
+                                 [](const auto& a, const auto& b) { return a.first > b.first; });
+                std::vector<RawBigramEntry> kept;
+                kept.reserve(max_bigrams);
+                for (size_t i = 0; i < max_bigrams; ++i) kept.push_back(std::move(bigrams[scored[i].second]));
+                bigrams = std::move(kept);
             }
             if (trigrams.size() > max_trigrams) {
-                std::nth_element(trigrams.begin(), trigrams.begin() + static_cast<ptrdiff_t>(max_trigrams), trigrams.end(),
-                                 [](const RawTrigramEntry& a, const RawTrigramEntry& b) { return a.log_prob > b.log_prob; });
-                trigrams.resize(max_trigrams);
+                std::vector<std::pair<float, size_t>> scored;
+                scored.reserve(trigrams.size());
+                for (size_t i = 0; i < trigrams.size(); ++i) {
+                    scored.emplace_back(uni_lp(trigrams[i].prev2_word) + uni_lp(trigrams[i].prev1_word) + trigrams[i].log_prob, i);
+                }
+                std::nth_element(scored.begin(), scored.begin() + static_cast<ptrdiff_t>(max_trigrams), scored.end(),
+                                 [](const auto& a, const auto& b) { return a.first > b.first; });
+                std::vector<RawTrigramEntry> kept;
+                kept.reserve(max_trigrams);
+                for (size_t i = 0; i < max_trigrams; ++i) kept.push_back(std::move(trigrams[scored[i].second]));
+                trigrams = std::move(kept);
             }
 
             // Enrich low-default entries (e.g., tencent) with ARPA unigram probabilities where available
@@ -712,6 +733,7 @@ int main(int argc, char** argv) {
             static const std::pair<const char*, const char*> kModernBigrams[] = {
                 {"早上", "九点"}, {"早上", "八点"}, {"早上", "七点"}, {"早上", "十点"},
                 {"明天", "早上"}, {"明天", "下午"}, {"明天", "晚上"}, {"今天", "晚上"},
+                {"下午", "有"}, {"有", "会议"}, {"八点", "半"}, {"九点", "半"},
                 {"今天", "天气"}, {"数据库", "表格"}, {"数据库", "查询"}, {"数据库", "索引"},
                 {"微信", "输入法"}, {"搜狗", "输入法"}, {"系统", "设置"}, {"项目", "进度"},
                 {"需求", "评审"}, {"版本", "发布"}, {"人工", "智能"}, {"新能源", "汽车"},

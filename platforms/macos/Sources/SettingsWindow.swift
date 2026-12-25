@@ -123,6 +123,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var downloadingPackId: String? = nil
     @Published var syncDir: String = AppearanceSettings.shared.syncDirectory
+    @Published var userDataDir: String = EngineBridge.resolveUserDir()
+    @Published var isUsingCustomDataDir: Bool = (EngineBridge.customDataDir() != nil)
     @Published var lastSyncSummary: String = ""
     @Published var isCheckingUpdate: Bool = false
     @Published var updateStatusText: String = ""
@@ -610,6 +612,33 @@ final class SettingsViewModel: ObservableObject {
             syncDir = url.path
             AppearanceSettings.shared.syncDirectory = syncDir
         }
+    }
+
+    func pickCustomDataDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.title = "选择个人数据目录（自动迁移词库与配置）"
+        if panel.runModal() == .OK, let url = panel.url {
+            let res = EngineBridge.setCustomDataDir(url.path, migrateExisting: true)
+            userDataDir = EngineBridge.resolveUserDir()
+            isUsingCustomDataDir = (EngineBridge.customDataDir() != nil)
+            showStatus(res.message, isError: !res.ok)
+        }
+    }
+
+    func resetCustomDataDirectory() {
+        let res = EngineBridge.setCustomDataDir(nil, migrateExisting: true)
+        userDataDir = EngineBridge.resolveUserDir()
+        isUsingCustomDataDir = false
+        showStatus(res.message, isError: !res.ok)
+    }
+
+    func openUserDataDirectory() {
+        let path = EngineBridge.resolveUserDir()
+        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
     func addSnippet() {
@@ -1737,6 +1766,25 @@ struct SettingsRootView: View {
                     Button("重置统计") { vm.resetTypingStats() }.buttonStyle(.borderless).font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 9)
+            }
+
+            settingsSection(title: "个人数据目录", footer: "存放 user.db、扩展词包与配置文件；可指向 iCloud Drive 或自定义目录（与 Windows 端完全一致）。") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(vm.userDataDir)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        Button("更改目录...") { vm.pickCustomDataDirectory() }.buttonStyle(.bordered).controlSize(.small)
+                        Button("在 Finder 中打开") { vm.openUserDataDirectory() }.buttonStyle(.bordered).controlSize(.small)
+                        if vm.isUsingCustomDataDir {
+                            Button("恢复默认") { vm.resetCustomDataDirectory() }.buttonStyle(.borderless).font(.system(size: 12)).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(14)
             }
 
             settingsSection(title: "多端同步", footer: "支持通过 iCloud Drive 或任意网盘目录增量合并词库与短语。") {

@@ -383,10 +383,30 @@ bool BinaryDictionary::load(const std::string& path, bool is_system) {
     reverse_ptr_ = base + hdr->reverse_offset;
     string_pool_ = reinterpret_cast<const char*>(base + hdr->string_pool_offset);
     string_pool_size_ = static_cast<size_t>(hdr->string_pool_size);
+
+    // For UserPacks (non-system extension packs), build a compact lexicographically sorted word index
+    // (~4 bytes/entry, ~396 KB for 99k pack) so post-commit Next-Word Prediction works automatically
+    // for every specialty pack without changing the FDICT003 binary format!
+    sorted_word_indices_.clear();
+    if (!is_system_ && entry_count_ > 0 && entry_count_ <= 500000) {
+        const auto* entries = reinterpret_cast<const FDictEntry*>(entries_ptr_);
+        sorted_word_indices_.resize(static_cast<size_t>(entry_count_));
+        for (uint32_t i = 0; i < static_cast<uint32_t>(entry_count_); ++i) {
+            sorted_word_indices_[i] = i;
+        }
+        std::sort(sorted_word_indices_.begin(), sorted_word_indices_.end(), [&](uint32_t a, uint32_t b) {
+            auto wa = pool_sv(string_pool_, entries[a].word_off, entries[a].word_len);
+            auto wb = pool_sv(string_pool_, entries[b].word_off, entries[b].word_len);
+            if (wa != wb) return wa < wb;
+            return entries[a].weight_q > entries[b].weight_q;
+        });
+    }
     return true;
 }
 
 void BinaryDictionary::unload() {
+    sorted_word_indices_.clear();
+    sorted_word_indices_.shrink_to_fit();
 #ifdef _WIN32
     if (mapped_data_ != nullptr) {
         UnmapViewOfFile(mapped_data_);
@@ -868,6 +888,48 @@ void BinaryDictionary::predict_next_words(
     });
     for (size_t i = 0; i < std::min(resolved.size(), max_results); ++i) {
         out.push_back(std::move(resolved[i]));
+    }
+}
+
+void BinaryDictionary::predict_prefix_continuations(
+    std::string_view prev_word,
+    size_t max_results,
+    std::vector<std::pair<std::string, float>>& out
+) const {
+    // Require 2+ CJK chars (>= 6 UTF-8 bytes) so single-char particles never spam domain predictions
+    if (!mapped_data_ || sorted_word_indices_.empty() || prev_word.size() < 6 || max_results == 0) {
+        return;
+    }
+    const auto* entries = reinterpret_cast<const FDictEntry*>(entries_ptr_);
+
+    size_t lo = 0, hi = sorted_word_indices_.size();
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const auto& e = entries[sorted_word_indices_[mid]];
+        auto wsv = pool_sv(string_pool_, e.word_off, e.word_len);
+        if (wsv < prev_word) lo = mid + 1;
+        else hi = mid;
+    }
+
+    std::unordered_set<std::string> seen;
+    std::vector<std::pair<std::string, float>> cands;
+    constexpr size_t kMaxScan = 256;
+    for (size_t i = lo, scanned = 0; i < sorted_word_indices_.size() && scanned < kMaxScan; ++i, ++scanned) {
+        const auto& e = entries[sorted_word_indices_[i]];
+        auto wsv = pool_sv(string_pool_, e.word_off, e.word_len);
+        if (wsv.size() < prev_word.size() || wsv.compare(0, prev_word.size(), prev_word) != 0) break;
+        if (wsv.size() <= prev_word.size()) continue;
+        std::string_view suffix = wsv.substr(prev_word.size());
+        if (suffix.size() < 3) continue; // at least 1 CJK char
+        std::string s(suffix);
+        if (seen.insert(s).second) {
+            float w = dequantize_f16(e.weight_q) + (suffix.size() >= 6 ? 0.45f : 0.0f);
+            cands.emplace_back(std::move(s), w);
+        }
+    }
+    std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    for (size_t i = 0; i < std::min(cands.size(), max_results); ++i) {
+        out.push_back(std::move(cands[i]));
     }
 }
 
@@ -1497,7 +1559,34 @@ bool CompositeLexicon::has_word(std::string_view word, bool* from_pack) const {
 
 void CompositeLexicon::predict_next_words(std::string_view prev_word, size_t max_results, std::vector<std::pair<std::string, float>>& out) const {
     std::shared_lock lk(mu_);
-    if (system_dict_) system_dict_->predict_next_words(prev_word, max_results, out);
+    std::unordered_set<std::string> seen;
+    // 1. Extension pack prefix continuations (e.g. 粉红色 -> 泡沫痰, 急性 -> 心肌梗死 / 肝衰竭 / 肺栓塞)
+    std::vector<std::pair<std::string, float>> pack_hits;
+    for (const auto& p : packs_) {
+        if (p.info.enabled && p.dict) {
+            p.dict->predict_prefix_continuations(prev_word, max_results, pack_hits);
+        }
+    }
+    if (pack_hits.size() > 1) {
+        std::sort(pack_hits.begin(), pack_hits.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    }
+    size_t pack_budget = std::min<size_t>(pack_hits.size(), std::max<size_t>(4, max_results / 2));
+    for (size_t i = 0; i < pack_hits.size() && out.size() < pack_budget; ++i) {
+        if (seen.insert(pack_hits[i].first).second) {
+            out.emplace_back(std::move(pack_hits[i].first), pack_hits[i].second + 0.5f);
+        }
+    }
+    // 2. System FDICT003 Bigram predictions
+    if (system_dict_ && out.size() < max_results) {
+        std::vector<std::pair<std::string, float>> sys_hits;
+        system_dict_->predict_next_words(prev_word, max_results, sys_hits);
+        for (auto& kv : sys_hits) {
+            if (out.size() >= max_results) break;
+            if (seen.insert(kv.first).second) {
+                out.push_back(std::move(kv));
+            }
+        }
+    }
 }
 
 std::string CompositeLexicon::annotate_pinyin(std::string_view chinese_text) const {

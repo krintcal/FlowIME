@@ -824,13 +824,36 @@ int main(int argc, char** argv) {
                      {"nueji", "疟疾"}, {"nveji", "疟疾"}, {"celue", "策略"}, {"celve", "策略"}, {"hulue", "忽略"},
                      {"xvesheng", "学生"}, {"jveding", "决定"}, {"qveding", "确定"}, {"yvdao", "遇到"},
                      {"kasihi", "开始"}, {"xinjigensgi", "心肌梗死"}, {"niaho", "你好"}, {"womne", "我们"},
-                     {"manjiajixinggashuaijie", "慢加急性肝衰竭"}, {"jixinggashuaijie", "急性肝衰竭"}}) {
+                     {"manjiajixinggashuaijie", "慢加急性肝衰竭"}, {"jixinggashuaijie", "急性肝衰竭"},
+                     {"mingtianxiawuyouhuiyi", "明天下午有会议"}, {"mingtianzaoshangbadianbankaihui", "明天早上八点半开会"}}) {
                 auto rn = type_string(engine, inp);
                 assert(rn.candidates.has_value() && !rn.candidates->items.empty());
                 assert(rn.candidates->items[0].text == exp);
                 engine.reset();
             }
-            std::cout << "    [typo+uv] nueji->疟疾, xvesheng->学生, kasihi->开始, xinjigensgi->心肌梗死, manjiajixinggashuaijie->慢加急性肝衰竭\n";
+            std::cout << "    [typo+uv+lm] nueji->疟疾, kasihi->开始, manjiajixinggashuaijie->慢加急性肝衰竭, mingtianxiawuyouhuiyi->明天下午有会议\n";
+
+            // Verify UserPack prefix-continuation next-word prediction (e.g. 粉红色 -> 泡沫痰, 急性 -> 心肌梗死/肝衰竭/肺栓塞)
+            {
+                auto pcfg = engine.get_config();
+                pcfg.next_word_prediction = true;
+                engine.set_config(pcfg);
+                engine.reset();
+                auto r_fen = type_string(engine, "fenhongse");
+                assert(r_fen.composing);
+                auto r_pred = engine.select_candidate(0);
+                bool found_paomotan = false;
+                if (r_pred.prediction_mode && r_pred.candidates.has_value()) {
+                    for (const auto& it : r_pred.candidates->items) {
+                        if (it.text == "泡沫痰") { found_paomotan = true; break; }
+                    }
+                }
+                std::cout << "    [pack-predict] 粉红色 -> found_paomotan=" << (found_paomotan ? "true" : "false") << "\n";
+                assert(found_paomotan);
+                pcfg.next_word_prediction = false;
+                engine.set_config(pcfg);
+                engine.reset();
+            }
         }
 
         // Regression: Backspace clearing the very first/last character MUST return consumed=true so IMKit clears markedText
