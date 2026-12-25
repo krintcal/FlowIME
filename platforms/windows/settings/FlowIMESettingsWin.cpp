@@ -358,6 +358,16 @@ void push_full_state(const std::string& user_word_query = "") {
     if (!g_engine) return;
     FlowConfigC cfg = flow_engine_get_config(g_engine);
     std::string syncCfgJson = take_c_json(flow_engine_get_sync_config_json(g_engine), "{\"syncDir\":\"\",\"autoSyncEnabled\":false,\"intervalMinutes\":5}");
+    std::string activeCtxJson = take_c_json(flow_engine_get_active_context_json(g_engine), "{\"domain\":\"general\",\"label\":\"通用语境\",\"packBoost\":0,\"boostEnglishMixed\":false,\"enabled\":true}");
+    std::string aiCfgJson = "{\"enabled\":false,\"provider\":\"ollama\",\"endpoint\":\"http://127.0.0.1:11434/api/chat\",\"model\":\"qwen2.5:7b\",\"apiKey\":\"\"}";
+    {
+        std::ifstream aifs(utf8_to_fs_path(g_userDir + "\\ai_config.json"), std::ios::binary);
+        if (aifs.is_open()) {
+            std::ostringstream ss;
+            ss << aifs.rdbuf();
+            if (!ss.str().empty()) aiCfgJson = ss.str();
+        }
+    }
     JsonVal sc;
     JsonParser scp(syncCfgJson);
     if (scp.parse(sc)) {
@@ -377,6 +387,8 @@ void push_full_state(const std::string& user_word_query = "") {
     oss << "{\"type\":\"fullState\""
         << ",\"config\":" << config_to_json(cfg)
         << ",\"syncConfig\":" << syncCfgJson
+        << ",\"activeContext\":" << activeCtxJson
+        << ",\"aiConfig\":" << aiCfgJson
         << ",\"oneDriveSyncDir\":\"" << json_escape(oneDriveDir) << "\""
         << ",\"appearance\":" << flowwin::appearance_to_json(g_appearance)
         << ",\"paths\":{\"installDir\":\"" << json_escape(g_installDir)
@@ -939,6 +951,31 @@ void handle_web_message(const std::string& raw_json) {
         if (!dir.empty()) g_syncDir = dir;
         flow_engine_set_sync_config(g_engine, dir.c_str(), enabled, interval);
         push_full_state();
+        return;
+    }
+
+    if (action == "setContextAdaptive") {
+        if (!g_engine) return;
+        flow_engine_set_context_adaptive(g_engine, root.boolean("enabled", true));
+        flow_engine_flush(g_engine);
+        push_full_state();
+        return;
+    }
+
+    if (action == "saveAiConfig") {
+        std::ostringstream oss;
+        oss << "{\"enabled\":" << (root.boolean("enabled", false) ? "true" : "false")
+            << ",\"provider\":\"" << json_escape(root.str("provider", "ollama"))
+            << "\",\"endpoint\":\"" << json_escape(root.str("endpoint", "http://127.0.0.1:11434/api/chat"))
+            << "\",\"model\":\"" << json_escape(root.str("model", "qwen2.5:7b"))
+            << "\",\"apiKey\":\"" << json_escape(root.str("apiKey", "")) << "\"}";
+        const auto path = utf8_to_fs_path(g_userDir + "\\ai_config.json");
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        if (ofs.is_open()) {
+            ofs << oss.str();
+            ofs.close();
+            send_toast("AI 快捷增强配置已保存在本机（不参与多端同步）");
+        }
         return;
     }
 

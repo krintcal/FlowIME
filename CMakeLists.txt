@@ -23,6 +23,7 @@ endif()
 
 set(FLOWIME_CORE_SOURCES
     core/src/pinyin.cpp
+    core/src/context_router.cpp
     core/src/aux_code.cpp
     core/src/s2t.cpp
     core/src/lexicon.cpp

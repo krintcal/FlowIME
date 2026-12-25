@@ -392,7 +392,8 @@ char* flow_engine_list_packs_json(FlowEngineHandle* h) try {
             << "\",\"path\":\"" << json_escape(packs[i].path)
             << "\",\"entryCount\":" << packs[i].entry_count
             << ",\"enabled\":" << (packs[i].enabled ? "true" : "false")
-            << ",\"isSystem\":" << (packs[i].is_system ? "true" : "false") << "}";
+            << ",\"isSystem\":" << (packs[i].is_system ? "true" : "false")
+            << ",\"domainTag\":\"" << json_escape(packs[i].domain_tag) << "\"}";
     }
     oss << "]";
     return dup_str(oss.str());
@@ -545,6 +546,32 @@ void flow_engine_predict_next_keys(FlowEngineHandle* h, float* out_probs_26) try
         return;
     }
     h->engine.predict_next_keys(out_probs_26);
+} catch (...) {
+}
+
+char* flow_engine_get_active_context_json(FlowEngineHandle* h) try {
+    if (!h) return dup_str("{\"domain\":\"general\",\"label\":\"通用语境\",\"packBoost\":0,\"boostEnglishMixed\":false,\"enabled\":false}");
+    auto ctx = h->engine.get_active_context();
+    auto cfg = h->engine.get_config();
+    std::ostringstream oss;
+    oss << "{\"domain\":\"" << json_escape(ctx.domain_tag)
+        << "\",\"label\":\"" << json_escape(ctx.label)
+        << "\",\"packBoost\":" << ctx.pack_boost
+        << ",\"boostEnglishMixed\":" << (ctx.boost_english_mixed ? "true" : "false")
+        << ",\"enabled\":" << (cfg.context_adaptive_packs ? "true" : "false") << "}";
+    return dup_str(oss.str());
+} catch (...) {
+    return {};
+}
+
+bool flow_engine_get_context_adaptive(FlowEngineHandle* h) try {
+    return h ? h->engine.get_config().context_adaptive_packs : true;
+} catch (...) {
+    return true;
+}
+
+void flow_engine_set_context_adaptive(FlowEngineHandle* h, bool enabled) try {
+    if (h) h->engine.set_context_adaptive(enabled);
 } catch (...) {
 }
 

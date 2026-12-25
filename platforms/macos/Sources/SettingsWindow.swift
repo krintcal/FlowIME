@@ -52,6 +52,14 @@ struct CuratedPackItem: Identifiable {
             localFileName: nil
         ),
         CuratedPackItem(
+            id: "science",
+            name: "科研与学术写作词库",
+            subtitle: "内置离线 · 实验设计、统计学、论文写作与生信高频术语",
+            icon: "graduationcap",
+            remoteURL: "https://raw.githubusercontent.com/thunlp/THUOCL/master/data/THUOCL_it.txt",
+            localFileName: "科研与学术写作词库.txt"
+        ),
+        CuratedPackItem(
             id: "chengyu",
             name: "成语俗语",
             subtitle: "8,500 条 · 常用成语、典故与俗语",
@@ -125,12 +133,23 @@ final class SettingsViewModel: ObservableObject {
     @Published var syncDir: String = AppearanceSettings.shared.syncDirectory
     @Published var autoSyncEnabled: Bool = false
     @Published var autoSyncInterval: UInt32 = 5
+    @Published var contextAdaptivePacks: Bool = true
+    @Published var activeContextLabel: String = "通用语境"
     @Published var userDataDir: String = EngineBridge.resolveUserDir()
     @Published var isUsingCustomDataDir: Bool = (EngineBridge.customDataDir() != nil)
     @Published var lastSyncSummary: String = ""
     @Published var isCheckingUpdate: Bool = false
     @Published var updateStatusText: String = ""
     @Published var latestReleaseURL: String? = nil
+
+    // v0.20 Opt-in AI Assistant (default OFF)
+    @Published var aiEnabled: Bool = AIAssistantService.shared.config.enabled
+    @Published var aiProvider: AIProviderKind = AIAssistantService.shared.config.provider
+    @Published var aiEndpoint: String = AIAssistantService.shared.config.endpoint
+    @Published var aiModel: String = AIAssistantService.shared.config.model
+    @Published var aiApiKey: String = AIAssistantService.shared.loadAPIKey()
+    @Published var aiTestStatus: String = ""
+    @Published var isTestingAI: Bool = false
 
     // Forms
     @Published var newWordText: String = ""
@@ -233,6 +252,14 @@ final class SettingsViewModel: ObservableObject {
         }
         autoSyncEnabled = scfg.autoSyncEnabled
         autoSyncInterval = scfg.intervalMinutes
+        contextAdaptivePacks = EngineBridge.shared.getContextAdaptive()
+        activeContextLabel = EngineBridge.shared.getActiveContext().label
+        let aic = AIAssistantService.shared.config
+        aiEnabled = aic.enabled
+        aiProvider = aic.provider
+        aiEndpoint = aic.endpoint
+        aiModel = aic.model
+        aiApiKey = AIAssistantService.shared.loadAPIKey()
         let info = EngineBridge.lastSyncInfo()
         if !info.summary.isEmpty && info.timestamp > 0 {
             let fmt = DateFormatter()
@@ -331,6 +358,103 @@ final class SettingsViewModel: ObservableObject {
             } catch {
                 showStatus("导出皮肤失败：\(error.localizedDescription)", isError: true)
             }
+        }
+    }
+
+    func copySkinJSONToClipboard() {
+        let json = AppearanceSettings.shared.exportSkinJSON()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(json, forType: .string)
+        showStatus("已复制皮肤 JSON 到剪贴板，可直接分享给好友")
+    }
+
+    func importSkinJSONFromClipboard() {
+        guard let json = NSPasteboard.general.string(forType: .string),
+              applySkinJSON(json, title: "剪贴板皮肤") else {
+            showStatus("剪贴板中没有有效的 FlowIME 皮肤 JSON", isError: true)
+            return
+        }
+    }
+
+    @discardableResult
+    func applySkinJSON(_ json: String, title: String) -> Bool {
+        guard AppearanceSettings.shared.importSkinJSON(json) else { return false }
+        visualStyle = AppearanceSettings.shared.visualStyle
+        numberStyle = AppearanceSettings.shared.numberStyle
+        theme = AppearanceSettings.shared.theme
+        appearanceMode = AppearanceSettings.shared.appearanceMode
+        useCustomAccent = AppearanceSettings.shared.useCustomAccent
+        let (r, g, b) = AppearanceSettings.shared.customAccentRGB
+        customColor = Color(red: r, green: g, blue: b)
+        layout = AppearanceSettings.shared.layout
+        fontSize = Double(AppearanceSettings.shared.fontSize)
+        cornerRadius = Double(AppearanceSettings.shared.cornerRadius)
+        panelOpacity = Double(AppearanceSettings.shared.panelOpacity)
+        showPreeditInPanel = AppearanceSettings.shared.showPreeditInPanel
+        showStatus("已应用皮肤「\(title)」")
+        return true
+    }
+
+    func applyCommunitySkin(name: String, json: String) {
+        _ = applySkinJSON(json, title: name)
+    }
+
+    func pushContextAdaptive() {
+        EngineBridge.shared.setContextAdaptive(contextAdaptivePacks)
+        activeContextLabel = EngineBridge.shared.getActiveContext().label
+    }
+
+    func pushAIConfig() {
+        var cfg = AIAssistantService.shared.config
+        cfg.enabled = aiEnabled
+        cfg.provider = aiProvider
+        cfg.endpoint = aiEndpoint
+        cfg.model = aiModel
+        AIAssistantService.shared.config = cfg
+        AIAssistantService.shared.saveAPIKey(aiApiKey)
+    }
+
+    func switchAIProvider(_ provider: AIProviderKind) {
+        aiProvider = provider
+        if provider == .ollama {
+            if aiEndpoint.isEmpty || aiEndpoint.contains("openai.com") || aiEndpoint.contains("deepseek.com") {
+                aiEndpoint = "http://127.0.0.1:11434/api/chat"
+            }
+            if aiModel.isEmpty || aiModel.hasPrefix("gpt-") || aiModel.hasPrefix("deepseek-") {
+                aiModel = "qwen2.5:7b"
+            }
+        } else {
+            if aiEndpoint.isEmpty || aiEndpoint.contains("11434") {
+                aiEndpoint = "https://api.openai.com/v1/chat/completions"
+            }
+            if aiModel.isEmpty || aiModel.contains(":") {
+                aiModel = "gpt-4o-mini"
+            }
+        }
+        pushAIConfig()
+    }
+
+    func testAIConnection() {
+        guard !isTestingAI else { return }
+        pushAIConfig()
+        isTestingAI = true
+        aiTestStatus = "正在测试连接..."
+        AIAssistantService.shared.testConnection { [weak self] ok, msg in
+            guard let self = self else { return }
+            self.isTestingAI = false
+            self.aiTestStatus = msg
+            self.showStatus(msg, isError: !ok)
+        }
+    }
+
+    func domainBadgeTitle(_ tag: String?) -> String? {
+        switch tag {
+        case "medical": return "医学"
+        case "coding":  return "编程"
+        case "law":     return "法律"
+        case "finance": return "财经"
+        case "science": return "科研"
+        default:        return nil
         }
     }
 
@@ -564,7 +688,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("FlowIME/0.14.3", forHTTPHeaderField: "User-Agent")
+        req.setValue("FlowIME/0.20.0", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -578,11 +702,11 @@ final class SettingsViewModel: ObservableObject {
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = obj["tag_name"] as? String else {
-                    self.updateStatusText = "当前已是最新本地构建（v0.14.3）"
+                    self.updateStatusText = "当前已是最新本地构建（v0.20.0）"
                     return
                 }
                 let html = obj["html_url"] as? String
-                if tag == "v0.14.3" || tag == "0.14.3" {
+                if tag == "v0.20.0" || tag == "0.20.0" {
                     self.updateStatusText = "当前已是最新版本（\(tag)）"
                 } else {
                     self.updateStatusText = "发现新版本：\(tag)"
@@ -1446,6 +1570,44 @@ struct SettingsRootView: View {
 
                 switchRow("显示顶部拼音栏", isOn: $vm.showPreeditInPanel) { vm.pushAppearance() }
             }
+
+            settingsSection(title: "社区精选皮肤与分享", footer: "支持一键套用社区 JSON 皮肤，或直接复制/粘贴皮肤 JSON 字符串分享给好友。") {
+                let presets: [(String, Color, String)] = [
+                    ("Claude 暖纸", Color(red: 0.80, green: 0.47, blue: 0.36), #"{"appearanceMode":0,"cornerRadius":12,"customB":0.36,"customG":0.47,"customR":0.80,"fontSize":15.5,"layout":0,"numberStyle":0,"panelOpacity":0.99,"showPreeditInPanel":true,"theme":5,"useCustomAccent":false,"visualStyle":5}"#),
+                    ("北欧霜蓝", Color(red: 0.37, green: 0.63, blue: 0.76), #"{"appearanceMode":0,"cornerRadius":12,"customB":0.76,"customG":0.63,"customR":0.37,"fontSize":15.5,"layout":0,"numberStyle":1,"panelOpacity":0.93,"showPreeditInPanel":true,"theme":1,"useCustomAccent":true,"visualStyle":0}"#),
+                    ("抹茶宣纸", Color(red: 0.36, green: 0.54, blue: 0.35), #"{"appearanceMode":0,"cornerRadius":10,"customB":0.35,"customG":0.54,"customR":0.36,"fontSize":15.5,"layout":0,"numberStyle":2,"panelOpacity":0.99,"showPreeditInPanel":true,"theme":0,"useCustomAccent":true,"visualStyle":3}"#),
+                    ("极夜极客", Color(red: 0.25, green: 0.60, blue: 0.95), #"{"appearanceMode":2,"cornerRadius":6,"customB":0.95,"customG":0.60,"customR":0.25,"fontSize":14.5,"layout":0,"numberStyle":0,"panelOpacity":0.95,"showPreeditInPanel":false,"theme":2,"useCustomAccent":true,"visualStyle":4}"#),
+                    ("绯樱胶囊", Color(red: 0.93, green: 0.36, blue: 0.54), #"{"appearanceMode":0,"cornerRadius":14,"customB":0.54,"customG":0.36,"customR":0.93,"fontSize":16.0,"layout":0,"numberStyle":0,"panelOpacity":0.96,"showPreeditInPanel":true,"theme":3,"useCustomAccent":false,"visualStyle":1}"#),
+                ]
+                HStack(spacing: 8) {
+                    ForEach(presets, id: \.0) { name, swatch, json in
+                        Button {
+                            vm.applyCommunitySkin(name: name, json: json)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle().fill(swatch).frame(width: 9, height: 9)
+                                Text(name).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7).padding(.horizontal, 6)
+                            .background(Color.primary.opacity(0.045))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(14)
+
+                rowDivider()
+
+                HStack(spacing: 8) {
+                    Button("复制 JSON 皮肤") { vm.copySkinJSONToClipboard() }.buttonStyle(.bordered).controlSize(.small)
+                    Button("从剪贴板导入") { vm.importSkinJSONFromClipboard() }.buttonStyle(.bordered).controlSize(.small)
+                    Spacer()
+                    Button("导出 .json...") { vm.exportSkinFile() }.buttonStyle(.borderless).font(.system(size: 12)).foregroundColor(.secondary)
+                    Button("导入 .json...") { vm.importSkinFile() }.buttonStyle(.borderless).font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            }
         }
     }
 
@@ -1497,6 +1659,12 @@ struct SettingsRootView: View {
                 return true
             }
 
+            settingsSection(title: "场景自适应词库权重", footer: "根据前台应用与光标前语境自动强化医学/编程/法律/财经/科研词包权重（写代码时自动强化中英混输，日常聊天零干扰）。") {
+                switchRow("启用场景自适应权重", subtitle: "当前识别：\(vm.activeContextLabel)", isOn: $vm.contextAdaptivePacks) {
+                    vm.pushContextAdaptive()
+                }
+            }
+
             // Mounted Packs Manager (directly visible below dropzone)
             let userPacksCount = vm.packs.filter { !$0.isSystem }.count
             settingsSection(title: "已安装词库（\(userPacksCount) 个扩展词包）") {
@@ -1510,6 +1678,11 @@ struct SettingsRootView: View {
                                     Text("内置").font(.system(size: 10.5))
                                         .padding(.horizontal, 5).padding(.vertical, 1)
                                         .background(Color.primary.opacity(0.06)).foregroundColor(.secondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                } else if let badge = vm.domainBadgeTitle(pack.domainTag) {
+                                    Text(badge).font(.system(size: 10.5, weight: .medium))
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(accentSwiftUI.opacity(0.14)).foregroundColor(accentSwiftUI)
                                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                             }
@@ -1874,6 +2047,66 @@ struct SettingsRootView: View {
                 }
             }
 
+            settingsSection(title: "AI 快捷增强（可选 · 默认离线）", footer: "坚守“日常输入 100% 离线零上报”底线：仅在开启且你主动按下 ⌃⌥A 时对选中或刚上屏的文本触发润色、互译或专业模板；API Key 仅存本机钥匙串，绝不参与多端同步。") {
+                switchRow("启用 AI 快捷增强（⌃⌥A 唤出）", subtitle: "支持本地 Ollama（零离机）或自带 Key 自定义 API", isOn: $vm.aiEnabled) {
+                    vm.pushAIConfig()
+                }
+                if vm.aiEnabled {
+                    rowDivider()
+                    HStack {
+                        Text("服务后端").font(.system(size: 13))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { vm.aiProvider },
+                            set: { vm.switchAIProvider($0) }
+                        )) {
+                            ForEach(AIProviderKind.allCases) { p in Text(p.title).tag(p) }
+                        }
+                        .pickerStyle(.segmented).labelsHidden().frame(width: 280)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+
+                    rowDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text("接口地址").font(.system(size: 12.5)).frame(width: 60, alignment: .leading)
+                            TextField("http://127.0.0.1:11434/api/chat", text: $vm.aiEndpoint)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { vm.pushAIConfig() }
+                        }
+                        HStack(spacing: 8) {
+                            Text("模型名称").font(.system(size: 12.5)).frame(width: 60, alignment: .leading)
+                            TextField("qwen2.5:7b / gpt-4o-mini", text: $vm.aiModel)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { vm.pushAIConfig() }
+                        }
+                        if vm.aiProvider == .openaiCompatible {
+                            HStack(spacing: 8) {
+                                Text("API Key").font(.system(size: 12.5)).frame(width: 60, alignment: .leading)
+                                SecureField("sk-...（仅存本机钥匙串，绝不同步）", text: $vm.aiApiKey)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onSubmit { vm.pushAIConfig() }
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Button("保存配置") { vm.pushAIConfig(); vm.showStatus("AI 配置已保存") }
+                                .buttonStyle(.bordered).controlSize(.small)
+                            if vm.isTestingAI {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Button("测试连接") { vm.testAIConnection() }
+                                    .buttonStyle(.borderedProminent).tint(accentSwiftUI).controlSize(.small)
+                            }
+                            if !vm.aiTestStatus.isEmpty {
+                                Text(vm.aiTestStatus).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+
             settingsSection(title: "实验与隐私") {
                 switchRow("剪贴板历史", subtitle: "仅保存在内存，输入 jqb 快速粘贴", isOn: $vm.clipboardEnabled) { vm.pushConfig() }
                 rowDivider()
@@ -1883,7 +2116,7 @@ struct SettingsRootView: View {
             settingsSection(title: "软件更新与诊断", footer: "诊断包仅包含系统版本、配置与崩溃堆栈日志，绝不包含个人词库或任何输入文本。") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 v0.14.3").font(.system(size: 13))
+                        Text("当前版本 v0.20.0").font(.system(size: 13))
                         if !vm.updateStatusText.isEmpty {
                             Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }

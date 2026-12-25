@@ -66,6 +66,15 @@ enum class KeyCode : uint32_t {
     ToggleTraditional,
 };
 
+enum class ContextDomain : uint32_t {
+    General = 0,
+    Medical = 1,
+    Coding = 2,
+    Law = 3,
+    Finance = 4,
+    Science = 5,
+};
+
 enum class CandidateSource : uint32_t {
     SystemDict = 0,
     UserPack = 1,
@@ -118,6 +127,7 @@ struct EngineConfig {
     std::string sync_dir;             // v0.16: CRDT sync folder (e.g. iCloud Drive / OneDrive)
     bool auto_sync_enabled = false;   // v0.16: Background silent CRDT sync
     uint32_t auto_sync_interval_minutes = 5; // v0.16: Silent sync check interval (1..1440 min)
+    bool context_adaptive_packs = true;      // v0.20: App/context-adaptive vertical pack weighting
 };
 
 struct CandidateItem {
@@ -167,6 +177,7 @@ struct PackInfo {
     uint64_t entry_count = 0;
     bool enabled = true;
     bool is_system = false;
+    std::string domain_tag = "general";
 };
 
 struct ImportResult {

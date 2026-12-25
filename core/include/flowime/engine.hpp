@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flowime/aux_code.hpp"
+#include "flowime/context_router.hpp"
 #include "flowime/decoder.hpp"
 #include "flowime/extensions.hpp"
 #include "flowime/lexicon.hpp"
@@ -73,6 +74,8 @@ public:
     SyncReport sync_with_directory(const std::string& sync_dir);
     SyncReport sync_if_needed(const std::string& sync_dir);
     void set_sync_config(const std::string& sync_dir, bool auto_sync_enabled, uint32_t interval_minutes);
+    ContextDecision get_active_context() const { return active_context_; }
+    void set_context_adaptive(bool enabled);
     void predict_next_keys(float out_probs[26]) const;
     void set_clipboard_history(std::vector<std::string> items);
     void set_reranker(std::shared_ptr<IReranker> reranker);
@@ -139,6 +142,8 @@ private:
     // In-memory clipboard history (supplied by platform when clipboard_enabled == true)
     std::vector<std::string> clipboard_items_;
     SyncCursor sync_cursor_;
+    ContextDecision active_context_;
+    void update_active_context();
 
     size_t effective_page_size() const { return grid_expanded_ ? 25 : (config_.page_size == 0 ? 1 : config_.page_size); }
     void recompute_candidates();

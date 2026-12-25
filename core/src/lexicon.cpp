@@ -1,4 +1,5 @@
 #include "flowime/lexicon.hpp"
+#include "flowime/context_router.hpp"
 #include "flowime/pinyin.hpp"
 #include "flowime/utf8_path.hpp"
 #include <algorithm>
@@ -1456,6 +1457,7 @@ bool CompositeLexicon::load_system_dict(const std::string& path) {
 bool CompositeLexicon::load_pack(const std::string& id, const std::string& name, const std::string& path, bool enabled) {
     auto dict = std::make_shared<BinaryDictionary>();
     if (!dict->load(path, false)) return false;
+    const std::string domain_tag = ContextDomainRouter::infer_pack_domain(name, path);
     std::unique_lock lk(mu_);
     for (auto& p : packs_) {
         if (p.info.id == id) {
@@ -1463,12 +1465,25 @@ bool CompositeLexicon::load_pack(const std::string& id, const std::string& name,
             p.info.path = path;
             p.info.entry_count = dict->entry_count();
             p.info.enabled = enabled;
+            p.info.domain_tag = domain_tag;
             p.dict = std::move(dict);
             return true;
         }
     }
-    packs_.push_back(LoadedPack{PackInfo{id, name, path, dict->entry_count(), enabled, false}, std::move(dict)});
+    packs_.push_back(LoadedPack{PackInfo{id, name, path, dict->entry_count(), enabled, false, domain_tag}, std::move(dict)});
     return true;
+}
+
+void CompositeLexicon::set_active_domain(ContextDomain domain, double boost) {
+    std::unique_lock lk(mu_);
+    active_domain_ = domain;
+    active_domain_tag_ = ContextDomainRouter::domain_to_tag(domain);
+    active_domain_boost_ = boost;
+}
+
+ContextDomain CompositeLexicon::active_domain() const {
+    std::shared_lock lk(mu_);
+    return active_domain_;
 }
 
 bool CompositeLexicon::set_pack_enabled(const std::string& id, bool enabled) {
@@ -1514,7 +1529,16 @@ void CompositeLexicon::get_lm_stats(uint64_t& entries, uint64_t& unigrams, uint6
 
 void CompositeLexicon::lookup_exact(std::string_view pinyin, size_t max_results, std::vector<LexiconEntry>& out) const {
     std::shared_lock lk(mu_);
-    for (const auto& p : packs_) if (p.info.enabled && p.dict) p.dict->lookup_exact(pinyin, max_results, out);
+    for (const auto& p : packs_) {
+        if (!p.info.enabled || !p.dict) continue;
+        const size_t before = out.size();
+        p.dict->lookup_exact(pinyin, max_results, out);
+        if (active_domain_boost_ > 0.0 && p.info.domain_tag == active_domain_tag_) {
+            for (size_t i = before; i < out.size(); ++i) {
+                out[i].weight += static_cast<float>(active_domain_boost_);
+            }
+        }
+    }
     if (system_dict_) system_dict_->lookup_exact(pinyin, max_results, out);
 }
 
@@ -1525,7 +1549,16 @@ void CompositeLexicon::lookup_initials(std::string_view initials, size_t max_res
     // (initials.size() >= 5 or max_results >= 32), give UserPacks a generous 48-entry budget!
     if (system_dict_) system_dict_->lookup_initials(initials, max_results, out);
     size_t pack_cap = (initials.size() >= 5 || max_results >= 32) ? std::min<size_t>(max_results, 48) : std::min<size_t>(max_results, 8);
-    for (const auto& p : packs_) if (p.info.enabled && p.dict) p.dict->lookup_initials(initials, pack_cap, out);
+    for (const auto& p : packs_) {
+        if (!p.info.enabled || !p.dict) continue;
+        const size_t before = out.size();
+        p.dict->lookup_initials(initials, pack_cap, out);
+        if (active_domain_boost_ > 0.0 && p.info.domain_tag == active_domain_tag_) {
+            for (size_t i = before; i < out.size(); ++i) {
+                out[i].weight += static_cast<float>(active_domain_boost_);
+            }
+        }
+    }
 }
 
 void CompositeLexicon::lookup_english_prefix(std::string_view prefix_lower, size_t max_results, std::vector<LexiconEntry>& out) const {
@@ -1564,7 +1597,13 @@ void CompositeLexicon::predict_next_words(std::string_view prev_word, size_t max
     std::vector<std::pair<std::string, float>> pack_hits;
     for (const auto& p : packs_) {
         if (p.info.enabled && p.dict) {
+            const size_t before = pack_hits.size();
             p.dict->predict_prefix_continuations(prev_word, max_results, pack_hits);
+            if (active_domain_boost_ > 0.0 && p.info.domain_tag == active_domain_tag_) {
+                for (size_t i = before; i < pack_hits.size(); ++i) {
+                    pack_hits[i].second += static_cast<float>(active_domain_boost_);
+                }
+            }
         }
     }
     if (pack_hits.size() > 1) {

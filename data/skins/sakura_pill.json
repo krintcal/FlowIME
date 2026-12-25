@@ -1,0 +1,15 @@
+{
+  "appearanceMode": 0,
+  "cornerRadius": 14,
+  "customB": 0.54,
+  "customG": 0.36,
+  "customR": 0.93,
+  "fontSize": 16.0,
+  "layout": 0,
+  "numberStyle": 0,
+  "panelOpacity": 0.96,
+  "showPreeditInPanel": true,
+  "theme": 3,
+  "useCustomAccent": false,
+  "visualStyle": 1
+}

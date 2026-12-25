@@ -211,6 +211,8 @@ public:
     bool load_pack(const std::string& id, const std::string& name, const std::string& path, bool enabled = true);
     bool set_pack_enabled(const std::string& id, bool enabled);
     bool remove_pack(const std::string& id);
+    void set_active_domain(ContextDomain domain, double boost);
+    ContextDomain active_domain() const;
     std::vector<PackInfo> list_packs() const;
     void get_lm_stats(uint64_t& entries, uint64_t& unigrams, uint64_t& bigrams, uint64_t& trigrams, uint64_t& english) const;
 
@@ -237,6 +239,9 @@ private:
     mutable std::shared_mutex mu_;
     std::shared_ptr<BinaryDictionary> system_dict_;
     std::vector<LoadedPack> packs_;
+    ContextDomain active_domain_ = ContextDomain::General;
+    std::string active_domain_tag_ = "general";
+    double active_domain_boost_ = 0.0;
 };
 
 } // namespace flowime

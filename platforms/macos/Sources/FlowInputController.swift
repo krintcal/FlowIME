@@ -11,6 +11,7 @@ final class FlowInputController: IMKInputController {
     private var hasActiveMarkedText = false
     private var currentClient: (any IMKTextInput)?
     private var lastValidCaretRect: NSRect = NSRect(x: 400, y: 400, width: 2, height: 18)
+    private var lastCommittedSentence: String = ""
 
     // v3.0 McBopomofo-inspired macOS Complex Client Compatibility Matrix
     private static let vimTerminalBundleIds: Set<String> = [
@@ -187,6 +188,28 @@ final class FlowInputController: IMKInputController {
 
         guard event.type == .keyDown else { return false }
         shiftDownSolo = false
+
+        // When opt-in AI quick-action panel is open, route keys (1-4 / Enter / Esc) directly to it
+        if AIActionPanel.shared.isShowing {
+            return AIActionPanel.shared.handleKeyEvent(event)
+        }
+
+        // Ctrl+Opt+A: Opt-in AI Quick Action Panel (only active when user explicitly enabled AI in Settings)
+        let cleanMods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if cleanMods.contains(.control) && cleanMods.contains(.option) &&
+           !cleanMods.contains(.command) &&
+           event.charactersIgnoringModifiers?.lowercased() == "a" &&
+           AIAssistantService.shared.config.enabled {
+            let text = captureTextForAI(client: client)
+            if !text.isEmpty {
+                AIActionPanel.shared.onAcceptResult = { [weak self] output in
+                    self?.currentClient?.insertText(output, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                    self?.lastCommittedSentence = output
+                }
+                AIActionPanel.shared.showMenu(for: text, near: resolveCaretRect(for: client))
+                return true
+            }
+        }
 
         // Caps Lock native uppercase passthrough: hide candidate panel and let macOS emit uppercase ASCII directly
         if event.modifierFlags.contains(.capsLock) {
@@ -456,6 +479,10 @@ final class FlowInputController: IMKInputController {
 
         if let commit = resp.commitText, !commit.isEmpty {
             client?.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            lastCommittedSentence += commit
+            if lastCommittedSentence.count > 120 {
+                lastCommittedSentence = String(lastCommittedSentence.suffix(120))
+            }
         }
 
         if resp.composing, let preedit = resp.preeditDisplay {
@@ -573,6 +600,21 @@ final class FlowInputController: IMKInputController {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         let cocoaY = primaryHeight - cgRect.origin.y - cgRect.height
         return NSRect(x: cgRect.origin.x, y: cocoaY, width: max(2, cgRect.width), height: max(14, cgRect.height))
+    }
+
+    private func captureTextForAI(client: (any IMKTextInput)?) -> String {
+        if let client = client {
+            let sel = client.selectedRange()
+            if sel.location != NSNotFound && sel.length > 0,
+               let attr = client.attributedSubstring(from: sel)?.string,
+               !attr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return attr
+            }
+        }
+        if !lastCommittedSentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return lastCommittedSentence
+        }
+        return NSPasteboard.general.string(forType: .string) ?? ""
     }
 
     private func mapModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {

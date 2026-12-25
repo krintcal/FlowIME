@@ -172,6 +172,33 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
         auto saved_mode = user_db_.get_app_chinese_mode(app_bundle_id);
         if (saved_mode.has_value()) config_.chinese_mode = *saved_mode;
     }
+    update_active_context();
+}
+
+void FlowEngine::update_active_context() {
+    ContextDecision next;
+    if (config_.context_adaptive_packs) {
+        std::string combined = surrounding_before_;
+        if (!sentence_context_.empty()) {
+            if (!combined.empty()) combined.push_back(' ');
+            combined += sentence_context_;
+        }
+        next = ContextDomainRouter::evaluate(current_app_id_, combined);
+    }
+    const bool changed = (next.domain != active_context_.domain) ||
+                         (next.boost_english_mixed != active_context_.boost_english_mixed) ||
+                         (next.pack_boost != active_context_.pack_boost);
+    active_context_ = std::move(next);
+    if (changed) {
+        lexicon_.set_active_domain(active_context_.domain, active_context_.pack_boost);
+        if (decoder_) decoder_->invalidate_cache();
+    }
+}
+
+void FlowEngine::set_context_adaptive(bool enabled) {
+    config_.context_adaptive_packs = enabled;
+    save_config_file();
+    update_active_context();
 }
 
 void FlowEngine::set_chinese_mode(bool chinese, bool remember_for_app) {
@@ -333,7 +360,11 @@ void FlowEngine::recompute_candidates() {
         }
     }
 
-    auto decoded = decoder_->decode(decode_raw, dag, config_, prev_ctx, locked_spans_, prev2_ctx);
+    EngineConfig decode_cfg = config_;
+    if (config_.context_adaptive_packs && active_context_.boost_english_mixed) {
+        decode_cfg.english_mixed = true;
+    }
+    auto decoded = decoder_->decode(decode_raw, dag, decode_cfg, prev_ctx, locked_spans_, prev2_ctx);
 
     // Apply semicolon auxiliary code filter & boost (rime-wanxiang style zero-paging disambiguation)
     if (has_aux_semi) {
@@ -674,6 +705,7 @@ EngineResponse FlowEngine::finalize_commit(
 
     std::string pred_anchor = last_committed_word_;
     clear_session();
+    update_active_context();
 
     EngineResponse resp;
     resp.consumed = true;
@@ -1573,6 +1605,7 @@ void FlowEngine::load_config_file() {
             else if (k == "chinese_punctuation") config_.chinese_punctuation = (number == 1);
             else if (k == "traditional_chinese") config_.traditional_chinese = (number == 1);
             else if (k == "auto_sync_enabled") config_.auto_sync_enabled = (number == 1);
+            else if (k == "context_adaptive_packs") config_.context_adaptive_packs = (number == 1);
         }
     }
     if (ifs.bad()) config_ = previous;
@@ -1607,7 +1640,8 @@ void FlowEngine::save_config_file() const {
         << "traditional_chinese=" << (config_.traditional_chinese ? 1 : 0) << "\n"
         << "sync_dir=" << config_.sync_dir << "\n"
         << "auto_sync_enabled=" << (config_.auto_sync_enabled ? 1 : 0) << "\n"
-        << "auto_sync_interval_minutes=" << config_.auto_sync_interval_minutes << "\n";
+        << "auto_sync_interval_minutes=" << config_.auto_sync_interval_minutes << "\n"
+        << "context_adaptive_packs=" << (config_.context_adaptive_packs ? 1 : 0) << "\n";
     ofs.close();
     std::error_code ec;
     if (ofs) fs::rename(tmp, path, ec);

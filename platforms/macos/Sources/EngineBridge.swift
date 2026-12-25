@@ -36,6 +36,15 @@ struct FlowPackInfo: Codable, Identifiable {
     let entryCount: UInt64
     var enabled: Bool
     let isSystem: Bool
+    let domainTag: String?
+}
+
+struct FlowActiveContext: Codable {
+    let domain: String
+    let label: String
+    let packBoost: Double
+    let boostEnglishMixed: Bool
+    let enabled: Bool
 }
 
 struct FlowSnippetInfo: Codable, Identifiable {
@@ -661,6 +670,32 @@ final class EngineBridge: @unchecked Sendable {
             flow_engine_predict_next_keys(h, buf.baseAddress)
         }
         return probs
+    }
+
+    func getActiveContext() -> FlowActiveContext {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle, let s = flow_engine_get_active_context_json(h) else {
+            return FlowActiveContext(domain: "general", label: "通用语境", packBoost: 0, boostEnglishMixed: false, enabled: true)
+        }
+        defer { flow_string_free(s) }
+        guard let data = String(cString: s).data(using: .utf8),
+              let ctx = try? JSONDecoder().decode(FlowActiveContext.self, from: data) else {
+            return FlowActiveContext(domain: "general", label: "通用语境", packBoost: 0, boostEnglishMixed: false, enabled: true)
+        }
+        return ctx
+    }
+
+    func getContextAdaptive() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return handle != nil ? flow_engine_get_context_adaptive(handle!) : true
+    }
+
+    func setContextAdaptive(_ enabled: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { return }
+        flow_engine_set_context_adaptive(h, enabled)
+        flow_engine_flush(h)
+        FlowNotifications.broadcastSettingsChanged()
     }
 
     func setClipboardHistory(_ items: [String]) {

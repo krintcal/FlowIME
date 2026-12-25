@@ -1050,6 +1050,73 @@ int main(int argc, char** argv) {
         std::cout << "[PASS] Test 14: CRDT Deletion Tombstones, Zero-Write sync_if_needed & DAG Next-Key C-ABI\n";
     }
 
+    // Test 15: v0.20 Context-Adaptive Pack Weighting, Coding Mixed-EN Boost & Science Pack Domain Tag
+    {
+        fs::path tmp_ctx = temp.path / "ctx_adaptive";
+        fs::create_directories(tmp_ctx, ec);
+        FlowEngine ctx_eng;
+        assert(ctx_eng.initialize(data_dir, fs_path_to_utf8(tmp_ctx)));
+
+        // Ensure global english_mixed is OFF, context_adaptive_packs is ON
+        auto cfg = ctx_eng.get_config();
+        cfg.english_mixed = false;
+        cfg.context_adaptive_packs = true;
+        ctx_eng.set_config(cfg);
+
+        // 15a. VSCode app context -> auto-activates Coding domain + soft english_mixed boost!
+        ctx_eng.set_context("com.microsoft.VSCode", "");
+        ctx_eng.set_chinese_mode(true, false);
+        auto c_code = ctx_eng.get_active_context();
+        assert(c_code.domain == ContextDomain::Coding && c_code.boost_english_mixed);
+        auto r_code = type_string(ctx_eng, "woyongmacoskaifapython");
+        assert(r_code.candidates.has_value() && !r_code.candidates->items.empty());
+        std::cout << "    [ctx-coding] VSCode + woyongmacoskaifapython -> #1 " << r_code.candidates->items[0].text << "\n";
+        assert(r_code.candidates->items[0].text == "我用 macOS 开发 Python");
+        ctx_eng.reset();
+
+        // 15b. Medical document context -> auto-activates Medical domain!
+        ctx_eng.set_context("com.apple.Notes", "患者出现持续性胸痛，入院查体拟诊");
+        auto c_med = ctx_eng.get_active_context();
+        assert(c_med.domain == ContextDomain::Medical && c_med.pack_boost > 1.0);
+
+        // 15c. Science document context + bundled 科研与学术写作词库 domain_tag inference
+        fs::path data_root = fs::absolute(utf8_to_fs_path(data_dir)).lexically_normal();
+        if (data_root.filename().empty()) data_root = data_root.parent_path();
+        fs::path sci_pack = data_root.parent_path().parent_path() / "data" / "packs" / utf8_to_fs_path("科研与学术写作词库.txt");
+        if (fs::exists(sci_pack)) {
+            auto imp = ctx_eng.import_lexicon(fs_path_to_utf8(sci_pack), "科研与学术写作词库", true);
+            assert(imp.success && imp.imported_count >= 250);
+            bool found_sci_tag = false;
+            for (const auto& p : ctx_eng.list_packs()) {
+                if (p.name == "科研与学术写作词库" && p.domain_tag == "science") found_sci_tag = true;
+            }
+            assert(found_sci_tag);
+        }
+        ctx_eng.set_context("com.apple.Notes", "本实验采用随机对照试验，对照组样本量显示显著性");
+        auto c_sci = ctx_eng.get_active_context();
+        assert(c_sci.domain == ContextDomain::Science);
+
+        // 15d. Everyday chat returns to General domain (zero interference)
+        ctx_eng.set_context("com.tencent.xinWeChat", "周末一起去公园吃饭");
+        auto c_gen = ctx_eng.get_active_context();
+        assert(c_gen.domain == ContextDomain::General && c_gen.pack_boost == 0.0);
+
+        // 15e. Config persistence + C-ABI active context JSON
+        ctx_eng.set_context_adaptive(false);
+        assert(!ctx_eng.get_config().context_adaptive_packs);
+        auto* ch = flow_engine_create(data_dir.c_str(), fs_path_to_utf8(tmp_ctx).c_str());
+        assert(ch != nullptr && !flow_engine_get_context_adaptive(ch));
+        flow_engine_set_context_adaptive(ch, true);
+        assert(flow_engine_get_context_adaptive(ch));
+        flow_engine_set_context(ch, "com.apple.Notes", "患者出现急性心衰诊断明确");
+        char* cj = flow_engine_get_active_context_json(ch);
+        assert(cj != nullptr && std::string(cj).find("\"medical\"") != std::string::npos);
+        flow_string_free(cj);
+        flow_engine_destroy(ch);
+
+        std::cout << "[PASS] Test 15: v0.20 Context-Adaptive Pack Weighting, Coding Mixed-EN & Science Pack\n";
+    }
+
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams
     {
         const std::vector<std::string> phrases = {

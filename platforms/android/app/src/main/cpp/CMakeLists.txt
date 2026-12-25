@@ -18,6 +18,7 @@ target_include_directories(sqlite3_android PUBLIC "${sqlite3_amalgamation_SOURCE
 
 set(FLOWIME_CORE_SOURCES
     "${FLOWIME_ROOT}/core/src/pinyin.cpp"
+    "${FLOWIME_ROOT}/core/src/context_router.cpp"
     "${FLOWIME_ROOT}/core/src/aux_code.cpp"
     "${FLOWIME_ROOT}/core/src/s2t.cpp"
     "${FLOWIME_ROOT}/core/src/lexicon.cpp"
