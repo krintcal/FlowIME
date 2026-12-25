@@ -46,6 +46,9 @@ public:
     // Format segmented preedit string (e.g., "wei'xin" -> "wei xin")
     std::string format_preedit(std::string_view raw_input, const SyllableDAG& dag, size_t lock_prefix_len = 0) const;
 
+    // Predict normalized next-key probability distribution over 'a'..'z' (for mobile dynamic touch targets)
+    void predict_next_keys(std::string_view raw_input, const EngineConfig& config, float out_probs[26]) const;
+
     // Extract initial string from space-separated full pinyin ("wei xin" -> "w x")
     static std::string to_initials(std::string_view space_pinyin);
 

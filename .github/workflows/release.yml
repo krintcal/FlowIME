@@ -1,4 +1,4 @@
-name: Build & Release FlowIME (macOS + Windows)
+name: Build & Release FlowIME (macOS + Windows + Linux + Mobile)
 
 on:
   push:
@@ -134,9 +134,53 @@ jobs:
             dist/FlowIME-Windows-x64-Setup.exe
             dist/FlowIME-Windows-x64-Portable.zip
 
+  build-linux-fcitx5:
+    name: Linux Fcitx5 Addon (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Fcitx5 & SQLite3 development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libfcitx5core-dev libsqlite3-dev
+
+      - name: Build Fcitx5 Addon (flowime.so)
+        run: |
+          cmake -S platforms/linux/fcitx5 -B build-fcitx5 -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-fcitx5 --parallel
+          mkdir -p dist/fcitx5-flowime-linux-x86_64
+          cp build-fcitx5/flowime.so dist/fcitx5-flowime-linux-x86_64/
+          cp platforms/linux/fcitx5/data/flowime.conf dist/fcitx5-flowime-linux-x86_64/
+          cp platforms/linux/fcitx5/data/flowime-addon.conf dist/fcitx5-flowime-linux-x86_64/
+          tar -czf dist/FlowIME-Linux-Fcitx5-x86_64.tar.gz -C dist fcitx5-flowime-linux-x86_64
+
+      - name: Upload Linux Fcitx5 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlowIME-Linux-Fcitx5-x86_64
+          path: dist/FlowIME-Linux-Fcitx5-x86_64.tar.gz
+
+  build-ios-check:
+    name: iOS Keyboard Extension Build Check (Simulator)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Xcode Project & Compile iOS Targets
+        run: |
+          brew install xcodegen
+          cd platforms/ios
+          xcodegen generate
+          xcodebuild -project FlowIMEiOS.xcodeproj -scheme FlowIMEiOS \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
+
   publish-release:
     name: Publish GitHub Release
-    needs: [ build-macos, build-windows ]
+    needs: [ build-macos, build-windows, build-linux-fcitx5 ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -145,11 +189,12 @@ jobs:
         with:
           path: release-assets
 
-      - name: Create GitHub Release with macOS + Windows Installers
+      - name: Create GitHub Release with Cross-Platform Installers
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             release-assets/FlowIME-macOS-arm64/**/*.pkg
             release-assets/FlowIME-macOS-arm64/**/*.dmg
+            release-assets/FlowIME-Linux-Fcitx5-x86_64/*.tar.gz
             release-assets/FlowIME-Windows-x64/*

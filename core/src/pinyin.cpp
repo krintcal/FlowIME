@@ -834,6 +834,112 @@ std::string PinyinProcessor::format_preedit(std::string_view raw_input, const Sy
     return out;
 }
 
+void PinyinProcessor::predict_next_keys(std::string_view raw_input, const EngineConfig& config, float out_probs[26]) const {
+    if (!out_probs) return;
+    std::array<float, 26> weights{};
+
+    auto is_pinyin_start = [](char c) -> bool {
+        return c >= 'a' && c <= 'z' && c != 'i' && c != 'u' && c != 'v';
+    };
+
+    // Strip non-alpha prefix/separators cleanly
+    std::string clean;
+    clean.reserve(raw_input.size());
+    for (char c : raw_input) {
+        if (std::isalpha(static_cast<unsigned char>(c))) {
+            clean.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        } else if (c == '\'') {
+            clean.push_back('\'');
+        }
+    }
+
+    if (clean.empty() || clean.back() == '\'') {
+        if (config.schema == InputSchema::FullPinyin) {
+            for (const char* s : kAllSyllables) {
+                char c = s[0];
+                if (c >= 'a' && c <= 'z') weights[static_cast<size_t>(c - 'a')] += 1.0f;
+            }
+        } else {
+            const auto& layout = get_double_pinyin_layout(config.schema);
+            for (const auto& [ch, _] : layout.initials) {
+                if (ch >= 'a' && ch <= 'z') weights[static_cast<size_t>(ch - 'a')] += 1.0f;
+            }
+            for (char c : {'a', 'e', 'o'}) weights[static_cast<size_t>(c - 'a')] += 0.5f;
+        }
+    } else if (config.schema != InputSchema::FullPinyin) {
+        // Double Pinyin: inspect trailing alpha run parity
+        size_t sep = clean.find_last_of('\'');
+        std::string_view tail_run = (sep == std::string::npos) ? std::string_view(clean) : std::string_view(clean).substr(sep + 1);
+        const auto& layout = get_double_pinyin_layout(config.schema);
+        if (tail_run.size() % 2 == 1) {
+            char c1 = tail_run.back();
+            for (char c2 = 'a'; c2 <= 'z'; ++c2) {
+                char pair[2] = {c1, c2};
+                auto expanded = expand_double_pinyin(std::string_view(pair, 2), config.schema);
+                for (const auto& syl : expanded) {
+                    if (is_valid_syllable(syl)) {
+                        weights[static_cast<size_t>(c2 - 'a')] += 2.0f;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (const auto& [ch, _] : layout.initials) {
+                if (ch >= 'a' && ch <= 'z') weights[static_cast<size_t>(ch - 'a')] += 1.0f;
+            }
+            for (char c : {'a', 'e', 'o'}) weights[static_cast<size_t>(c - 'a')] += 0.5f;
+        }
+    } else {
+        // Full Pinyin: use DAG's best segmentation tail segment
+        SyllableDAG dag = build_dag(clean, config);
+        std::string_view tail;
+        if (!dag.best_segments.empty()) {
+            const auto [s, e] = dag.best_segments.back();
+            if (e <= dag.normalized_input.size() && s < e) {
+                tail = std::string_view(dag.normalized_input).substr(s, e - s);
+            }
+        }
+        if (tail.empty()) tail = clean;
+
+        bool has_extension = false;
+        for (const char* s : kAllSyllables) {
+            std::string_view syl(s);
+            if (syl.size() > tail.size() && syl.substr(0, tail.size()) == tail) {
+                char nxt = syl[tail.size()];
+                if (nxt >= 'a' && nxt <= 'z') {
+                    weights[static_cast<size_t>(nxt - 'a')] += 2.5f;
+                    has_extension = true;
+                }
+            }
+        }
+        // Extra weight for zh/ch/sh retroflex completion
+        if (tail == "z" || tail == "c" || tail == "s") {
+            weights['h' - 'a'] += 6.0f;
+        }
+        // If current tail is already a complete syllable (or valid initial), also allow starting next syllable
+        const bool complete_syl = is_valid_syllable(tail);
+        if (complete_syl || !has_extension) {
+            const float next_start_w = complete_syl ? 0.35f : 0.12f;
+            for (char c = 'a'; c <= 'z'; ++c) {
+                if (is_pinyin_start(c)) weights[static_cast<size_t>(c - 'a')] += next_start_w;
+            }
+        } else if (is_valid_initial(tail)) {
+            // Very slight probability for initial-only abbreviation followed by another initial
+            for (char c = 'a'; c <= 'z'; ++c) {
+                if (is_pinyin_start(c)) weights[static_cast<size_t>(c - 'a')] += 0.04f;
+            }
+        }
+    }
+
+    float total = 0.0f;
+    for (float w : weights) total += w;
+    if (total > 0.0f) {
+        for (size_t i = 0; i < 26; ++i) out_probs[i] = weights[i] / total;
+    } else {
+        for (size_t i = 0; i < 26; ++i) out_probs[i] = 1.0f / 26.0f;
+    }
+}
+
 std::string PinyinProcessor::to_initials(std::string_view space_pinyin) {
     std::string out;
     bool at_word_start = true;

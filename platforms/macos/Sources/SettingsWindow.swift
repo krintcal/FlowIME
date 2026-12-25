@@ -123,6 +123,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var downloadingPackId: String? = nil
     @Published var syncDir: String = AppearanceSettings.shared.syncDirectory
+    @Published var autoSyncEnabled: Bool = false
+    @Published var autoSyncInterval: UInt32 = 5
     @Published var userDataDir: String = EngineBridge.resolveUserDir()
     @Published var isUsingCustomDataDir: Bool = (EngineBridge.customDataDir() != nil)
     @Published var lastSyncSummary: String = ""
@@ -225,6 +227,18 @@ final class SettingsViewModel: ObservableObject {
         blockedWords = EngineBridge.shared.listBlockedWords()
         snippets = EngineBridge.shared.listSnippets()
         appRules = EngineBridge.shared.listAppModes()
+        let scfg = EngineBridge.shared.getSyncConfig()
+        if !scfg.syncDir.isEmpty {
+            syncDir = scfg.syncDir
+        }
+        autoSyncEnabled = scfg.autoSyncEnabled
+        autoSyncInterval = scfg.intervalMinutes
+        let info = EngineBridge.lastSyncInfo()
+        if !info.summary.isEmpty && info.timestamp > 0 {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "HH:mm:ss"
+            lastSyncSummary = "上次同步 \(fmt.string(from: Date(timeIntervalSince1970: info.timestamp))) · \(info.summary)"
+        }
         refreshSystemImeStatus()
     }
 
@@ -594,10 +608,26 @@ final class SettingsViewModel: ObservableObject {
         }
     }
 
-    func runCrdtSync() {
+    func pushSyncConfig() {
         AppearanceSettings.shared.syncDirectory = syncDir
+        EngineBridge.shared.setSyncConfig(syncDir: syncDir, autoSyncEnabled: autoSyncEnabled, intervalMinutes: autoSyncInterval)
+    }
+
+    func bindICloudDrive() {
+        let icloudDir = EngineBridge.defaultICloudSyncDir()
+        syncDir = icloudDir
+        autoSyncEnabled = true
+        if autoSyncInterval == 0 { autoSyncInterval = 5 }
+        pushSyncConfig()
+        runCrdtSync()
+    }
+
+    func runCrdtSync() {
+        pushSyncConfig()
         let rep = EngineBridge.shared.syncWithDirectory(syncDir)
-        lastSyncSummary = rep.message
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        lastSyncSummary = "上次同步 \(fmt.string(from: Date())) · \(rep.message)"
         showStatus(rep.message, isError: !rep.success)
         if rep.success { reloadAll() }
     }
@@ -610,7 +640,7 @@ final class SettingsViewModel: ObservableObject {
         panel.title = "选择同步文件夹"
         if panel.runModal() == .OK, let url = panel.url {
             syncDir = url.path
-            AppearanceSettings.shared.syncDirectory = syncDir
+            pushSyncConfig()
         }
     }
 
@@ -1787,17 +1817,60 @@ struct SettingsRootView: View {
                 .padding(14)
             }
 
-            settingsSection(title: "多端同步", footer: "支持通过 iCloud Drive 或任意网盘目录增量合并词库与短语。") {
-                HStack(spacing: 8) {
-                    TextField("同步目录路径", text: $vm.syncDir).textFieldStyle(.roundedBorder)
-                    Button("选择...") { vm.pickSyncDirectory() }.buttonStyle(.bordered)
-                    Button("立即同步") { vm.runCrdtSync() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
+            settingsSection(title: "多端无感同步（CRDT）", footer: "基于 CRDT + 删除墓碑算法，通过 iCloud Drive / OneDrive / 任意网盘目录自动合并词库、频次、短语与屏蔽词，无变更零磁盘写入。") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("同步目录路径", text: $vm.syncDir)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { vm.pushSyncConfig() }
+                        Button("选择...") { vm.pickSyncDirectory() }.buttonStyle(.bordered)
+                        Button("立即同步") { vm.runCrdtSync() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
+                    }
+                    HStack(spacing: 8) {
+                        Button {
+                            vm.bindICloudDrive()
+                        } label: {
+                            Label("一键绑定 iCloud Drive", systemImage: "icloud.and.arrow.up")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        if !EngineBridge.isICloudDriveAvailable() {
+                            Text("未检测到本地 iCloud Drive 目录，绑定后将自动创建")
+                                .font(.system(size: 11)).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
                 }
                 .padding(14)
+
+                rowDivider()
+
+                switchRow("后台静默自动同步", subtitle: "闲置时按间隔增量同步，无变更直接跳过零写入", isOn: $vm.autoSyncEnabled) {
+                    vm.pushSyncConfig()
+                }
+
+                if vm.autoSyncEnabled {
+                    rowDivider()
+                    HStack {
+                        Text("同步检查间隔").font(.system(size: 13))
+                        Spacer()
+                        Picker("", selection: $vm.autoSyncInterval) {
+                            Text("5 分钟").tag(UInt32(5))
+                            Text("15 分钟").tag(UInt32(15))
+                            Text("30 分钟").tag(UInt32(30))
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 210)
+                        .onChange(of: vm.autoSyncInterval) { vm.pushSyncConfig() }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                }
+
                 if !vm.lastSyncSummary.isEmpty {
                     rowDivider()
                     Text(vm.lastSyncSummary).font(.system(size: 11.5)).foregroundColor(.secondary)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
                 }
             }
 

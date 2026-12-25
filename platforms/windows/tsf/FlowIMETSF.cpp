@@ -1612,6 +1612,10 @@ private:
     RECT last_caret_{100, 100, 102, 120};
     uint64_t focus_generation_ = 0;
     uint64_t last_reload_check_ms_ = 0, last_config_mtime_ = 0, last_appearance_mtime_ = 0;
+    uint64_t last_auto_sync_ms_ = 0;
+    bool auto_sync_enabled_ = false;
+    uint32_t auto_sync_interval_min_ = 5;
+    std::string auto_sync_dir_;
     UINT shift_pending_ = 0;
     bool composing_ = false, predicting_ = false, digit_in_preedit_ = false;
     size_t cand_count_ = 0;
@@ -1627,7 +1631,10 @@ private:
         cand_win_.hide();
         mode_win_.hide();
         last_caret_ = RECT{100, 100, 102, 120};
-        if (engine_ && !engine_busy_) flow_engine_reset_host_context(engine_);
+        if (engine_ && !engine_busy_) {
+            flow_engine_reset_host_context(engine_);
+            maybe_auto_sync();
+        }
     }
 
     bool focused_context(ITfContext* ctx) const {
@@ -1884,6 +1891,58 @@ private:
         last_config_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");
         last_appearance_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\appearance.ini");
         last_reload_check_ms_ = GetTickCount64();
+        refresh_sync_config();
+    }
+
+    void refresh_sync_config() {
+        auto_sync_enabled_ = false;
+        auto_sync_interval_min_ = 5;
+        auto_sync_dir_.clear();
+        if (!engine_) return;
+        char* raw = flow_engine_get_sync_config_json(engine_);
+        if (!raw) return;
+        std::string s(raw);
+        flow_string_free(raw);
+        auto find_str = [&](const std::string& key) -> std::string {
+            std::string pat = "\"" + key + "\":\"";
+            size_t p = s.find(pat);
+            if (p == std::string::npos) return "";
+            p += pat.size();
+            std::string out;
+            while (p < s.size() && s[p] != '"') {
+                if (s[p] == '\\' && p + 1 < s.size()) {
+                    ++p;
+                    if (s[p] == 'n') out.push_back('\n');
+                    else if (s[p] == 't') out.push_back('\t');
+                    else out.push_back(s[p]);
+                } else out.push_back(s[p]);
+                ++p;
+            }
+            return out;
+        };
+        auto_sync_dir_ = find_str("syncDir");
+        auto_sync_enabled_ = s.find("\"autoSyncEnabled\":true") != std::string::npos;
+        size_t ivp = s.find("\"intervalMinutes\":");
+        if (ivp != std::string::npos) {
+            ivp += 18;
+            uint32_t v = 0;
+            while (ivp < s.size() && s[ivp] >= '0' && s[ivp] <= '9') {
+                v = v * 10 + static_cast<uint32_t>(s[ivp] - '0');
+                ++ivp;
+            }
+            if (v >= 1 && v <= 1440) auto_sync_interval_min_ = v;
+        }
+    }
+
+    void maybe_auto_sync() {
+        if (!engine_ || engine_busy_ || composing_ || !auto_sync_enabled_ || auto_sync_dir_.empty()) return;
+        const uint64_t now = GetTickCount64();
+        const uint64_t interval_ms = static_cast<uint64_t>(std::max<uint32_t>(1, auto_sync_interval_min_)) * 60000ULL;
+        if (last_auto_sync_ms_ != 0 && (now - last_auto_sync_ms_) < interval_ms) return;
+        last_auto_sync_ms_ = now;
+        if (char* rep = flow_engine_sync_if_needed_json(engine_, auto_sync_dir_.c_str())) {
+            flow_string_free(rep);
+        }
     }
 
     void maybe_hot_reload() {
@@ -1906,6 +1965,7 @@ private:
             (config != last_config_mtime_ || flow_engine_has_external_db_changes(engine_))) {
             last_config_mtime_ = config;
             flow_engine_reload_from_disk(engine_);
+            refresh_sync_config();
         }
     }
 };

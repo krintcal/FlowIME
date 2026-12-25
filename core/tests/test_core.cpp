@@ -915,7 +915,7 @@ int main(int argc, char** argv) {
             sqlite3_finalize(vst);
         }
         sqlite3_close(vdb);
-        assert(ver_after == 3);
+        assert(ver_after == 4);
         fs::remove_all(tmp_mig, ec);
         std::cout << "[PASS] Test 12: Cross-Version SQLite Schema Migration & Lossless Auto-Backup Snapshot\n";
     }
@@ -966,6 +966,88 @@ int main(int argc, char** argv) {
         assert_top1("ji", "级");
         assert_top1("wo", "我");
         std::cout << "[PASS] Test 13: Warm-UserDB (30-day History) Anti-Poisoning & Log-Prob Invariant\n";
+    }
+
+    // Test 14: v0.16–v0.18 CRDT Tombstones, Zero-Write sync_if_needed, Sync Config Persistence & DAG Next-Key C-ABI
+    {
+        fs::path tmp_p2_a = temp.path / "p2_dev_a";
+        fs::path tmp_p2_b = temp.path / "p2_dev_b";
+        fs::path tmp_p2_sync = temp.path / "p2_sync";
+        fs::create_directories(tmp_p2_a, ec);
+        fs::create_directories(tmp_p2_b, ec);
+        fs::create_directories(tmp_p2_sync, ec);
+
+        FlowEngine devA, devB;
+        assert(devA.initialize(data_dir, fs_path_to_utf8(tmp_p2_a)));
+        assert(devB.initialize(data_dir, fs_path_to_utf8(tmp_p2_b)));
+
+        // 14a. Add word & snippet on A, sync to B
+        assert(devA.add_user_word("墓碑测试词", "mu bei ce shi ci"));
+        assert(devA.upsert_snippet(SnippetItem{"tomb", "tombstone_value", false, 100}));
+        assert(devA.sync_with_directory(fs_path_to_utf8(tmp_p2_sync)).success);
+        auto b_pull = devB.sync_with_directory(fs_path_to_utf8(tmp_p2_sync));
+        assert(b_pull.success && b_pull.imported_ops > 0);
+        assert(!devB.search_user_words("墓碑测试词").empty());
+
+        // Delete on A, sync A -> B -> A, ensure deletion propagates and never resurrects!
+        assert(devA.delete_user_word("mu bei ce shi ci", "墓碑测试词"));
+        assert(devA.delete_snippet("tomb", "tombstone_value"));
+        assert(devA.sync_with_directory(fs_path_to_utf8(tmp_p2_sync)).success);
+        assert(devB.sync_with_directory(fs_path_to_utf8(tmp_p2_sync)).success);
+        assert(devB.search_user_words("墓碑测试词").empty());
+        auto b_snips = devB.list_snippets();
+        for (const auto& sn : b_snips) assert(sn.code != "tomb");
+        // Sync A again to verify B's snapshot doesn't resurrect the deleted word
+        assert(devA.sync_with_directory(fs_path_to_utf8(tmp_p2_sync)).success);
+        assert(devA.search_user_words("墓碑测试词").empty());
+
+        // 14b. Zero-write sync_if_needed fast-skip + config persistence
+        devA.set_sync_config(fs_path_to_utf8(tmp_p2_sync), true, 15);
+        auto s_first = devA.sync_if_needed("");
+        assert(s_first.success);
+        auto s_skip = devA.sync_if_needed("");
+        assert(s_skip.success && s_skip.skipped);
+        assert(devA.add_user_word("触发变更词", "chu fa bian geng ci"));
+        auto s_dirty = devA.sync_if_needed("");
+        assert(s_dirty.success && !s_dirty.skipped);
+
+        // Reload fresh engine on same dir and verify sync_dir + auto_sync_enabled persisted in config.ini
+        FlowEngine devA_reloaded;
+        assert(devA_reloaded.initialize(data_dir, fs_path_to_utf8(tmp_p2_a)));
+        auto scfg = devA_reloaded.get_config();
+        assert(scfg.sync_dir == fs_path_to_utf8(tmp_p2_sync));
+        assert(scfg.auto_sync_enabled && scfg.auto_sync_interval_minutes == 15);
+
+        // 14c. DAG Next-Key Probability C-ABI (mobile touch-target expansion)
+        auto* ch = flow_engine_create(data_dir.c_str(), fs_path_to_utf8(tmp_p2_a).c_str());
+        assert(ch != nullptr);
+        for (char c : std::string("zh")) {
+            char s[2] = {c, 0};
+            auto* r = flow_engine_handle_key(ch, FLOW_KEY_CHAR, 0, s);
+            flow_response_free(r);
+        }
+        float probs[26]{};
+        flow_engine_predict_next_keys(ch, probs);
+        float sum = 0.0f;
+        for (float p : probs) sum += p;
+        assert(sum > 0.99f && sum < 1.01f);
+        // After "zh", vowels (a,e,i,o,u) must strongly dominate invalid consonants (b,k,p)
+        float vowel_mass = probs['a' - 'a'] + probs['e' - 'a'] + probs['i' - 'a'] + probs['o' - 'a'] + probs['u' - 'a'];
+        assert(vowel_mass > 0.85f);
+        assert(probs['a' - 'a'] > probs['b' - 'a'] * 10.0f);
+
+        auto* rr = flow_engine_reset(ch);
+        flow_response_free(rr);
+        for (char c : std::string("beij")) {
+            char s[2] = {c, 0};
+            auto* r = flow_engine_handle_key(ch, FLOW_KEY_CHAR, 0, s);
+            flow_response_free(r);
+        }
+        flow_engine_predict_next_keys(ch, probs);
+        assert((probs['i' - 'a'] + probs['u' - 'a']) > 0.70f);
+        flow_engine_destroy(ch);
+
+        std::cout << "[PASS] Test 14: CRDT Deletion Tombstones, Zero-Write sync_if_needed & DAG Next-Key C-ABI\n";
     }
 
     // Benchmark: Incremental Lattice Cache Latency on 1.87M entries + 1.4M N-grams

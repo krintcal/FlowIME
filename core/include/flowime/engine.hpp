@@ -71,6 +71,9 @@ public:
     TypingStats get_typing_stats() const;
     void reset_typing_stats();
     SyncReport sync_with_directory(const std::string& sync_dir);
+    SyncReport sync_if_needed(const std::string& sync_dir);
+    void set_sync_config(const std::string& sync_dir, bool auto_sync_enabled, uint32_t interval_minutes);
+    void predict_next_keys(float out_probs[26]) const;
     void set_clipboard_history(std::vector<std::string> items);
     void set_reranker(std::shared_ptr<IReranker> reranker);
     void reload_from_disk();
@@ -135,6 +138,7 @@ private:
 
     // In-memory clipboard history (supplied by platform when clipboard_enabled == true)
     std::vector<std::string> clipboard_items_;
+    SyncCursor sync_cursor_;
 
     size_t effective_page_size() const { return grid_expanded_ ? 25 : (config_.page_size == 0 ? 1 : config_.page_size); }
     void recompute_candidates();

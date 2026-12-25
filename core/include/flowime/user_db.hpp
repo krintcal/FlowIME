@@ -105,6 +105,7 @@ public:
 
     // CRDT Sync primitives
     const std::string& device_id() const { return device_id_; }
+    uint64_t dirty_generation() const { return dirty_generation_.load(std::memory_order_relaxed); }
     std::vector<CrdtOp> snapshot_all_crdt_ops() const;
     std::optional<uint64_t> apply_crdt_ops(const std::vector<CrdtOp>& ops);
 
@@ -137,6 +138,7 @@ private:
         std::string s3;
         double d1 = 0.0;
         int64_t i1 = 0;
+        int64_t i2 = 0;
         bool b1 = false;
     };
 
@@ -161,7 +163,12 @@ private:
     std::atomic<bool> has_bigrams_{false};
     std::atomic<bool> has_blocked_{false};
     std::unordered_map<std::string, std::vector<SnippetItem>> snippets_by_code_;
+    std::unordered_map<std::string, int64_t> blocked_ts_;
+    std::unordered_map<std::string, int64_t> snippet_ts_;
     std::unordered_map<std::string, bool> app_modes_;
+    std::unordered_map<std::string, int64_t> app_mode_ts_;
+    std::unordered_map<std::string, int64_t> tombstones_;
+    std::atomic<uint64_t> dirty_generation_{0};
     TypingStats typing_stats_;
 
     std::mutex queue_mu_;
@@ -187,6 +194,7 @@ private:
     void upsert_memory_word(const UserWordEntry& entry);
     void remove_memory_word(const std::string& pinyin, const std::string& word);
     static uint64_t bigram_key(std::string_view prev, std::string_view curr);
+    static std::string tombstone_key(std::string_view op, std::string_view k1, std::string_view k2);
 };
 
 } // namespace flowime

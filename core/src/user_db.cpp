@@ -142,12 +142,14 @@ bool valid_crdt_op(const CrdtOp& op) {
     if (op.op == "UPSERT_WORD" || op.op == "UPSERT_BIGRAM") {
         return !op.k1.empty() && !op.k2.empty() && valid_frequency(op.d1);
     }
+    if (op.op == "DELETE_WORD") return !op.k1.empty() && !op.k2.empty();
     if (op.op == "UPSERT_SNIPPET") {
         return !op.k1.empty() && !op.k2.empty() && op.d1 >= INT32_MIN &&
             op.d1 <= INT32_MAX && std::trunc(op.d1) == op.d1;
     }
-    if (op.op == "BLOCK_WORD") return !op.k2.empty();
-    return op.op == "SET_APP_MODE" && !op.k1.empty();
+    if (op.op == "DELETE_SNIPPET") return !op.k1.empty() && !op.k2.empty();
+    if (op.op == "BLOCK_WORD" || op.op == "UNBLOCK_WORD") return !op.k2.empty();
+    return (op.op == "SET_APP_MODE" || op.op == "DELETE_APP_MODE") && !op.k1.empty();
 }
 
 UserDatabase::UserDatabase() = default;
@@ -158,6 +160,17 @@ UserDatabase::~UserDatabase() {
 
 uint64_t UserDatabase::bigram_key(std::string_view prev, std::string_view curr) {
     return BinaryDictionary::hash_pair(prev, curr);
+}
+
+std::string UserDatabase::tombstone_key(std::string_view op, std::string_view k1, std::string_view k2) {
+    std::string key;
+    key.reserve(op.size() + k1.size() + k2.size() + 2);
+    key.append(op);
+    key.push_back('\t');
+    key.append(k1);
+    key.push_back('\t');
+    key.append(k2);
+    return key;
 }
 
 bool UserDatabase::backup_file(const std::string& source, const std::string& destination) {
@@ -190,7 +203,7 @@ bool UserDatabase::open(const std::string& db_path) {
                                    nullptr, decayed_increment, nullptr, nullptr, nullptr) != SQLITE_OK ||
         !exec_sql(db_, "BEGIN IMMEDIATE;")) return fail();
 
-    constexpr int schema_version = 3;
+    constexpr int schema_version = 4;
     const int version = read_pragma(db_, "PRAGMA user_version;");
     if (version < 0 || version > schema_version) return fail();
     if (existed && version < schema_version && fs::file_size(path, ec) > 0) {
@@ -215,8 +228,11 @@ bool UserDatabase::open(const std::string& db_path) {
         !ensure_column(db_, "user_words", "pinned", "ALTER TABLE user_words ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;") ||
         !ensure_column(db_, "snippets", "is_dynamic", "ALTER TABLE snippets ADD COLUMN is_dynamic INTEGER NOT NULL DEFAULT 0;") ||
         !ensure_column(db_, "snippets", "priority", "ALTER TABLE snippets ADD COLUMN priority INTEGER NOT NULL DEFAULT 100;") ||
+        !ensure_column(db_, "snippets", "updated_at", "ALTER TABLE snippets ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;") ||
+        !ensure_column(db_, "blocked_words", "updated_at", "ALTER TABLE blocked_words ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;") ||
+        !ensure_column(db_, "app_modes", "updated_at", "ALTER TABLE app_modes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;") ||
         !init_device_id() ||
-        (version < schema_version && !exec_sql(db_, "PRAGMA user_version=3;")) ||
+        (version < schema_version && !exec_sql(db_, "PRAGMA user_version=4;")) ||
         !exec_sql(db_, "COMMIT;")) {
         exec_sql(db_, "ROLLBACK;");
         return fail();
@@ -274,6 +290,7 @@ bool UserDatabase::init_schema() {
         CREATE TABLE IF NOT EXISTS blocked_words (
             pinyin TEXT NOT NULL,
             word TEXT NOT NULL,
+            updated_at INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (pinyin, word)
         );
         CREATE TABLE IF NOT EXISTS snippets (
@@ -281,11 +298,13 @@ bool UserDatabase::init_schema() {
             expansion TEXT NOT NULL,
             is_dynamic INTEGER NOT NULL DEFAULT 0,
             priority INTEGER NOT NULL DEFAULT 100,
+            updated_at INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (code, expansion)
         );
         CREATE TABLE IF NOT EXISTS app_modes (
             bundle_id TEXT PRIMARY KEY,
-            chinese_mode INTEGER NOT NULL DEFAULT 1
+            chinese_mode INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS packs (
             pack_id TEXT PRIMARY KEY,
@@ -293,6 +312,13 @@ bool UserDatabase::init_schema() {
             path TEXT NOT NULL,
             entry_count INTEGER NOT NULL DEFAULT 0,
             enabled INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS crdt_tombstones (
+            op TEXT NOT NULL,
+            k1 TEXT NOT NULL,
+            k2 TEXT NOT NULL,
+            deleted_at INTEGER NOT NULL,
+            PRIMARY KEY (op, k1, k2)
         );
         CREATE TABLE IF NOT EXISTS sync_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -332,8 +358,12 @@ bool UserDatabase::load_caches_from_db() {
     decltype(user_bigrams_) bigrams;
     decltype(blocked_set_) blocked;
     decltype(blocked_hashes_) blocked_hashes;
+    decltype(blocked_ts_) blocked_ts;
     decltype(snippets_by_code_) snippets;
+    decltype(snippet_ts_) snippet_ts;
     decltype(app_modes_) app_modes;
+    decltype(app_mode_ts_) app_mode_ts;
+    decltype(tombstones_) tombstones;
     TypingStats stats{};
     stats.today_date = today_ymd_string();
 
@@ -360,19 +390,36 @@ bool UserDatabase::load_caches_from_db() {
                 bigrams[bigram_key(b.prev_word, b.curr_word)] = std::move(b);
             }
         }) ||
-        !read("SELECT pinyin, word FROM blocked_words;", [&](sqlite3_stmt* stmt) {
+        !read("SELECT pinyin, word, updated_at FROM blocked_words;", [&](sqlite3_stmt* stmt) {
             const auto py = column_text(stmt, 0);
             const auto word = column_text(stmt, 1);
-            blocked.insert(py + "\t" + word);
+            const int64_t ts = sqlite3_column_int64(stmt, 2);
+            const auto key = py + "\t" + word;
+            blocked.insert(key);
             blocked_hashes.insert(bigram_key(py, word));
+            blocked_ts[key] = ts > 0 ? ts : 1;
         }) ||
-        !read("SELECT code, expansion, is_dynamic, priority FROM snippets;", [&](sqlite3_stmt* stmt) {
+        !read("SELECT code, expansion, is_dynamic, priority, updated_at FROM snippets;", [&](sqlite3_stmt* stmt) {
             SnippetItem item{column_text(stmt, 0), column_text(stmt, 1), sqlite3_column_int(stmt, 2) != 0,
                              sqlite3_column_int(stmt, 3)};
+            const int64_t ts = sqlite3_column_int64(stmt, 4);
+            snippet_ts[item.code + "\t" + item.expansion] = ts > 0 ? ts : 1;
             snippets[item.code].push_back(std::move(item));
         }) ||
-        !read("SELECT bundle_id, chinese_mode FROM app_modes;", [&](sqlite3_stmt* stmt) {
-            app_modes[column_text(stmt, 0)] = sqlite3_column_int(stmt, 1) != 0;
+        !read("SELECT bundle_id, chinese_mode, updated_at FROM app_modes;", [&](sqlite3_stmt* stmt) {
+            const auto bid = column_text(stmt, 0);
+            app_modes[bid] = sqlite3_column_int(stmt, 1) != 0;
+            const int64_t ts = sqlite3_column_int64(stmt, 2);
+            app_mode_ts[bid] = ts > 0 ? ts : 1;
+        }) ||
+        !read("SELECT op, k1, k2, deleted_at FROM crdt_tombstones;", [&](sqlite3_stmt* stmt) {
+            const auto op = column_text(stmt, 0);
+            const auto k1 = column_text(stmt, 1);
+            const auto k2 = column_text(stmt, 2);
+            const int64_t ts = sqlite3_column_int64(stmt, 3);
+            if (!op.empty() && valid_timestamp(ts) && ts > 0) {
+                tombstones[tombstone_key(op, k1, k2)] = ts;
+            }
         }) ||
         !read("SELECT v FROM meta WHERE k='typing_stats';", [&](sqlite3_stmt* stmt) {
             std::istringstream input(column_text(stmt, 0));
@@ -391,8 +438,12 @@ bool UserDatabase::load_caches_from_db() {
     user_bigrams_.swap(bigrams);
     blocked_set_.swap(blocked);
     blocked_hashes_.swap(blocked_hashes);
+    blocked_ts_.swap(blocked_ts);
     snippets_by_code_.swap(snippets);
+    snippet_ts_.swap(snippet_ts);
     app_modes_.swap(app_modes);
+    app_mode_ts_.swap(app_mode_ts);
+    tombstones_.swap(tombstones);
     typing_stats_ = std::move(stats);
     has_user_words_.store(!by_pinyin_.empty(), std::memory_order_relaxed);
     has_bigrams_.store(!user_bigrams_.empty(), std::memory_order_relaxed);
@@ -520,6 +571,7 @@ double UserDatabase::record_bigram(const std::string& prev_word, const std::stri
     t.d1 = next_freq;
     t.i1 = now;
     enqueue(std::move(t));
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return next_freq;
 }
 
@@ -587,12 +639,14 @@ void UserDatabase::record_commit(const std::string& raw_pinyin, const std::strin
             }
         }
         upsert_memory_word(updated);
+        tombstones_.erase(tombstone_key("DELETE_WORD", py, word));
     }
 
     WriteTask t;
     t.kind = WriteTask::Kind::RecordCommit;
     t.s1 = py; t.s2 = word; t.d1 = updated.freq; t.i1 = now; t.b1 = updated.pinned;
     enqueue(std::move(t));
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool UserDatabase::add_user_word(const std::string& raw_pinyin, const std::string& word, bool pinned) {
@@ -609,11 +663,15 @@ bool UserDatabase::add_user_word(const std::string& raw_pinyin, const std::strin
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
-        blocked_set_.erase(py + "\t" + word);
+        const auto bk = py + "\t" + word;
+        blocked_set_.erase(bk);
         blocked_hashes_.erase(bigram_key(py, word));
+        blocked_ts_.erase(bk);
         has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
+        tombstones_.erase(tombstone_key("DELETE_WORD", py, word));
         upsert_memory_word(entry);
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
 
     return true;
 }
@@ -642,6 +700,7 @@ bool UserDatabase::set_user_word_pinned(const std::string& raw_pinyin, const std
             }
         }
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -650,14 +709,18 @@ bool UserDatabase::delete_user_word(const std::string& raw_pinyin, const std::st
     if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (py.empty() || word.empty()) return false;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::DeleteWord;
-    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
+    t.s1 = py; t.s2 = word; t.i1 = now;
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         remove_memory_word(py, word);
+        auto& ts = tombstones_[tombstone_key("DELETE_WORD", py, word)];
+        if (now > ts) ts = now;
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -688,17 +751,22 @@ bool UserDatabase::block_word(const std::string& raw_pinyin, const std::string& 
     if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (word.empty()) return false;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::BlockWord;
-    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
+    t.s1 = py; t.s2 = word; t.i1 = now;
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
-        blocked_set_.insert(py + "\t" + word);
+        const auto bk = py + "\t" + word;
+        blocked_set_.insert(bk);
         blocked_hashes_.insert(bigram_key(py, word));
+        blocked_ts_[bk] = now;
         has_blocked_.store(true, std::memory_order_relaxed);
+        tombstones_.erase(tombstone_key("UNBLOCK_WORD", py, word));
         remove_memory_word(py, word);
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -707,16 +775,22 @@ bool UserDatabase::unblock_word(const std::string& raw_pinyin, const std::string
     if (!ready_) return false;
     std::string py = PinyinProcessor::normalize_pinyin(raw_pinyin);
     if (word.empty()) return false;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::UnblockWord;
-    t.s1 = py; t.s2 = word; t.i1 = now_epoch_sec();
+    t.s1 = py; t.s2 = word; t.i1 = now;
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
-        blocked_set_.erase(py + "\t" + word);
+        const auto bk = py + "\t" + word;
+        blocked_set_.erase(bk);
         blocked_hashes_.erase(bigram_key(py, word));
+        blocked_ts_.erase(bk);
         has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
+        auto& ts = tombstones_[tombstone_key("UNBLOCK_WORD", py, word)];
+        if (now > ts) ts = now;
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -802,9 +876,10 @@ bool UserDatabase::upsert_snippet(const SnippetItem& item) {
     std::lock_guard mutation(mutation_mu_);
     if (!ready_) return false;
     if (item.code.empty() || item.expansion.empty()) return false;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::UpsertSnippet;
-    t.s1 = item.code; t.s2 = item.expansion; t.b1 = item.is_dynamic; t.i1 = item.priority;
+    t.s1 = item.code; t.s2 = item.expansion; t.b1 = item.is_dynamic; t.i1 = item.priority; t.i2 = now;
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
@@ -814,16 +889,20 @@ bool UserDatabase::upsert_snippet(const SnippetItem& item) {
             if (existing.expansion == item.expansion) { existing = item; found = true; break; }
         }
         if (!found) vec.push_back(item);
+        snippet_ts_[item.code + "\t" + item.expansion] = now;
+        tombstones_.erase(tombstone_key("DELETE_SNIPPET", item.code, item.expansion));
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
 bool UserDatabase::delete_snippet(const std::string& code, const std::string& expansion) {
     std::lock_guard mutation(mutation_mu_);
     if (!ready_) return false;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::DeleteSnippet;
-    t.s1 = code; t.s2 = expansion;
+    t.s1 = code; t.s2 = expansion; t.i1 = now;
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
@@ -833,7 +912,11 @@ bool UserDatabase::delete_snippet(const std::string& code, const std::string& ex
             v.erase(std::remove_if(v.begin(), v.end(), [&](const SnippetItem& s) { return s.expansion == expansion; }), v.end());
             if (v.empty()) snippets_by_code_.erase(it);
         }
+        snippet_ts_.erase(code + "\t" + expansion);
+        auto& ts = tombstones_[tombstone_key("DELETE_SNIPPET", code, expansion)];
+        if (now > ts) ts = now;
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -861,14 +944,18 @@ bool UserDatabase::set_app_chinese_mode(const std::string& bundle_id, bool chine
     std::lock_guard mutation(mutation_mu_);
     if (!ready_) return false;
     if (bundle_id.empty()) return false;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::SetAppMode;
-    t.s1 = bundle_id; t.b1 = chinese_mode;
+    t.s1 = bundle_id; t.b1 = chinese_mode; t.i1 = now;
     if (!flush() || !execute_task(t)) return false;
     {
         std::unique_lock lk(cache_mu_);
         app_modes_[bundle_id] = chinese_mode;
+        app_mode_ts_[bundle_id] = now;
+        tombstones_.erase(tombstone_key("DELETE_APP_MODE", bundle_id, ""));
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -876,14 +963,19 @@ void UserDatabase::delete_app_chinese_mode(const std::string& bundle_id) {
     std::lock_guard mutation(mutation_mu_);
     if (!ready_) return;
     if (bundle_id.empty()) return;
+    const int64_t now = now_epoch_sec();
     WriteTask t;
     t.kind = WriteTask::Kind::DeleteAppMode;
-    t.s1 = bundle_id;
+    t.s1 = bundle_id; t.i1 = now;
     if (!flush() || !execute_task(t)) return;
     {
         std::unique_lock lk(cache_mu_);
         app_modes_.erase(bundle_id);
+        app_mode_ts_.erase(bundle_id);
+        auto& ts = tombstones_[tombstone_key("DELETE_APP_MODE", bundle_id, "")];
+        if (now > ts) ts = now;
     }
+    dirty_generation_.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::vector<std::pair<std::string, bool>> UserDatabase::list_app_modes() const {
@@ -934,29 +1026,50 @@ std::optional<std::vector<PackInfo>> UserDatabase::load_saved_packs() const {
 std::vector<CrdtOp> UserDatabase::snapshot_all_crdt_ops() const {
     std::shared_lock lk(cache_mu_);
     std::vector<CrdtOp> ops;
-    int64_t now = now_epoch_sec();
+    const int64_t now = now_epoch_sec();
+    const int64_t tombstone_cutoff = now - 180LL * 86400LL;
 
     for (const auto& [py, list] : by_pinyin_) {
         for (const auto& e : list) {
-            ops.push_back(CrdtOp{device_id_, e.last_used > 0 ? e.last_used : now, "UPSERT_WORD", e.pinyin, e.word, e.freq, e.pinned});
+            ops.push_back(CrdtOp{device_id_, e.last_used > 0 ? e.last_used : 1, "UPSERT_WORD", e.pinyin, e.word, e.freq, e.pinned});
         }
     }
     for (const auto& [k, b] : user_bigrams_) {
-        ops.push_back(CrdtOp{device_id_, b.last_used > 0 ? b.last_used : now, "UPSERT_BIGRAM", b.prev_word, b.curr_word, b.freq, false});
+        ops.push_back(CrdtOp{device_id_, b.last_used > 0 ? b.last_used : 1, "UPSERT_BIGRAM", b.prev_word, b.curr_word, b.freq, false});
     }
     for (const auto& bk : blocked_set_) {
         auto tab = bk.find('\t');
         if (tab != std::string::npos) {
-            ops.push_back(CrdtOp{device_id_, now, "BLOCK_WORD", bk.substr(0, tab), bk.substr(tab + 1), 0.0, false});
+            auto ts_it = blocked_ts_.find(bk);
+            int64_t ts = (ts_it != blocked_ts_.end() && ts_it->second > 0) ? ts_it->second : 1;
+            ops.push_back(CrdtOp{device_id_, ts, "BLOCK_WORD", bk.substr(0, tab), bk.substr(tab + 1), 0.0, false});
         }
     }
     for (const auto& [code, list] : snippets_by_code_) {
         for (const auto& s : list) {
-            ops.push_back(CrdtOp{device_id_, now, "UPSERT_SNIPPET", s.code, s.expansion, static_cast<double>(s.priority), s.is_dynamic});
+            auto ts_it = snippet_ts_.find(s.code + "\t" + s.expansion);
+            int64_t ts = (ts_it != snippet_ts_.end() && ts_it->second > 0) ? ts_it->second : 1;
+            ops.push_back(CrdtOp{device_id_, ts, "UPSERT_SNIPPET", s.code, s.expansion, static_cast<double>(s.priority), s.is_dynamic});
         }
     }
     for (const auto& [bid, cn] : app_modes_) {
-        ops.push_back(CrdtOp{device_id_, now, "SET_APP_MODE", bid, "", 0.0, cn});
+        auto ts_it = app_mode_ts_.find(bid);
+        int64_t ts = (ts_it != app_mode_ts_.end() && ts_it->second > 0) ? ts_it->second : 1;
+        ops.push_back(CrdtOp{device_id_, ts, "SET_APP_MODE", bid, "", 0.0, cn});
+    }
+    for (const auto& [tkey, deleted_at] : tombstones_) {
+        if (deleted_at < tombstone_cutoff || deleted_at <= 0) continue;
+        size_t t1 = tkey.find('\t');
+        if (t1 == std::string::npos) continue;
+        size_t t2 = tkey.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+        ops.push_back(CrdtOp{
+            device_id_, deleted_at,
+            tkey.substr(0, t1),
+            tkey.substr(t1 + 1, t2 - t1 - 1),
+            tkey.substr(t2 + 1),
+            0.0, false
+        });
     }
     return ops;
 }
@@ -965,15 +1078,47 @@ std::optional<uint64_t> UserDatabase::apply_crdt_ops(const std::vector<CrdtOp>& 
     if (!ready_ || !flush()) return std::nullopt;
     uint64_t applied = 0;
     bool ok = true;
+
+    auto get_tombstone_ts = [&](std::string_view kind, std::string_view k1, std::string_view k2) -> int64_t {
+        std::shared_lock lk(cache_mu_);
+        auto it = tombstones_.find(tombstone_key(kind, k1, k2));
+        return it == tombstones_.end() ? 0 : it->second;
+    };
+
+    auto get_word_ts = [&](const std::string& py, const std::string& word) -> std::optional<int64_t> {
+        std::shared_lock lk(cache_mu_);
+        auto it = by_pinyin_.find(py);
+        if (it == by_pinyin_.end()) return std::nullopt;
+        for (const auto& e : it->second) {
+            if (e.word == word) return e.last_used;
+        }
+        return std::nullopt;
+    };
+
+    // Process deletions first or sort by timestamp ascending so LWW converges regardless of peer file order
+    std::vector<const CrdtOp*> ordered;
+    ordered.reserve(ops.size());
     for (const auto& op : ops) {
         if (!valid_crdt_op(op) || op.device_id == device_id_) continue;
+        ordered.push_back(&op);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [](const CrdtOp* a, const CrdtOp* b) {
+        if (a->ts != b->ts) return a->ts < b->ts;
+        // On equal timestamp, deletion wins deterministically across all replicas
+        const bool a_del = a->op.rfind("DELETE_", 0) == 0 || a->op == "UNBLOCK_WORD";
+        const bool b_del = b->op.rfind("DELETE_", 0) == 0 || b->op == "UNBLOCK_WORD";
+        return a_del < b_del;
+    });
 
-        if (op.op == "UPSERT_WORD" || op.op == "UPSERT_BIGRAM") {
-            const bool word = op.op == "UPSERT_WORD";
+    for (const CrdtOp* op_ptr : ordered) {
+        const auto& op = *op_ptr;
+        if (op.op == "UPSERT_WORD") {
+            const std::string py = PinyinProcessor::normalize_pinyin(op.k1);
+            if (py.empty()) continue;
+            if (get_tombstone_ts("DELETE_WORD", py, op.k2) >= op.ts) continue;
             WriteTask task;
-            task.kind = word ? WriteTask::Kind::MergeWord : WriteTask::Kind::MergeBigram;
-            task.s1 = word ? PinyinProcessor::normalize_pinyin(op.k1) : op.k1;
-            if (task.s1.empty()) continue;
+            task.kind = WriteTask::Kind::MergeWord;
+            task.s1 = py;
             task.s2 = op.k2;
             task.d1 = op.d1;
             task.i1 = op.ts;
@@ -981,28 +1126,219 @@ std::optional<uint64_t> UserDatabase::apply_crdt_ops(const std::vector<CrdtOp>& 
             std::lock_guard mutation(mutation_mu_);
             bool changed = false;
             ok = flush() && execute_task(task, &changed);
+            if (ok && changed) {
+                std::unique_lock lk(cache_mu_);
+                tombstones_.erase(tombstone_key("DELETE_WORD", py, op.k2));
+                ++applied;
+            }
+        } else if (op.op == "DELETE_WORD") {
+            const std::string py = PinyinProcessor::normalize_pinyin(op.k1);
+            if (py.empty()) continue;
+            auto local_ts = get_word_ts(py, op.k2);
+            if (local_ts.has_value() && *local_ts > op.ts) continue;
+            if (!local_ts.has_value() && get_tombstone_ts("DELETE_WORD", py, op.k2) >= op.ts) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::DeleteWord;
+            task.s1 = py;
+            task.s2 = op.k2;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            bool changed = false;
+            ok = flush() && execute_task(task, &changed);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                remove_memory_word(py, op.k2);
+                auto& ts = tombstones_[tombstone_key("DELETE_WORD", py, op.k2)];
+                if (op.ts > ts) ts = op.ts;
+                if (local_ts.has_value() || changed) ++applied;
+            }
+        } else if (op.op == "UPSERT_BIGRAM") {
+            WriteTask task;
+            task.kind = WriteTask::Kind::MergeBigram;
+            task.s1 = op.k1;
+            task.s2 = op.k2;
+            task.d1 = op.d1;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            bool changed = false;
+            ok = flush() && execute_task(task, &changed);
             if (changed) ++applied;
         } else if (op.op == "BLOCK_WORD") {
-            if (!is_blocked(PinyinProcessor::normalize_pinyin(op.k1), op.k2)) {
-                ok = block_word(op.k1, op.k2);
-                if (ok) ++applied;
+            const std::string py = PinyinProcessor::normalize_pinyin(op.k1);
+            if (get_tombstone_ts("UNBLOCK_WORD", py, op.k2) >= op.ts) continue;
+            int64_t existing_ts = 0;
+            {
+                std::shared_lock lk(cache_mu_);
+                auto it = blocked_ts_.find(py + "\t" + op.k2);
+                if (it != blocked_ts_.end()) existing_ts = it->second;
+            }
+            if (existing_ts >= op.ts) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::BlockWord;
+            task.s1 = py;
+            task.s2 = op.k2;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            ok = flush() && execute_task(task);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                const auto bk = py + "\t" + op.k2;
+                blocked_set_.insert(bk);
+                blocked_hashes_.insert(bigram_key(py, op.k2));
+                blocked_ts_[bk] = op.ts;
+                has_blocked_.store(true, std::memory_order_relaxed);
+                tombstones_.erase(tombstone_key("UNBLOCK_WORD", py, op.k2));
+                remove_memory_word(py, op.k2);
+                ++applied;
+            }
+        } else if (op.op == "UNBLOCK_WORD") {
+            const std::string py = PinyinProcessor::normalize_pinyin(op.k1);
+            int64_t existing_ts = 0;
+            bool was_blocked = false;
+            {
+                std::shared_lock lk(cache_mu_);
+                const auto bk = py + "\t" + op.k2;
+                was_blocked = blocked_set_.count(bk) > 0;
+                auto it = blocked_ts_.find(bk);
+                if (it != blocked_ts_.end()) existing_ts = it->second;
+            }
+            if (was_blocked && existing_ts > op.ts) continue;
+            if (!was_blocked && get_tombstone_ts("UNBLOCK_WORD", py, op.k2) >= op.ts) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::UnblockWord;
+            task.s1 = py;
+            task.s2 = op.k2;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            ok = flush() && execute_task(task);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                const auto bk = py + "\t" + op.k2;
+                blocked_set_.erase(bk);
+                blocked_hashes_.erase(bigram_key(py, op.k2));
+                blocked_ts_.erase(bk);
+                has_blocked_.store(!blocked_set_.empty(), std::memory_order_relaxed);
+                auto& ts = tombstones_[tombstone_key("UNBLOCK_WORD", py, op.k2)];
+                if (op.ts > ts) ts = op.ts;
+                if (was_blocked) ++applied;
             }
         } else if (op.op == "UPSERT_SNIPPET") {
-            std::vector<SnippetItem> existing;
-            lookup_snippets(op.k1, existing);
-            if (std::none_of(existing.begin(), existing.end(), [&](const auto& item) { return item.expansion == op.k2; })) {
-                ok = upsert_snippet(SnippetItem{op.k1, op.k2, op.b1, static_cast<int32_t>(op.d1)});
-                if (ok) ++applied;
+            if (get_tombstone_ts("DELETE_SNIPPET", op.k1, op.k2) >= op.ts) continue;
+            int64_t existing_ts = 0;
+            {
+                std::shared_lock lk(cache_mu_);
+                auto it = snippet_ts_.find(op.k1 + "\t" + op.k2);
+                if (it != snippet_ts_.end()) existing_ts = it->second;
+            }
+            if (existing_ts >= op.ts) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::UpsertSnippet;
+            task.s1 = op.k1;
+            task.s2 = op.k2;
+            task.b1 = op.b1;
+            task.i1 = static_cast<int32_t>(op.d1);
+            task.i2 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            ok = flush() && execute_task(task);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                SnippetItem item{op.k1, op.k2, op.b1, static_cast<int32_t>(op.d1)};
+                auto& vec = snippets_by_code_[op.k1];
+                bool found = false;
+                for (auto& existing : vec) {
+                    if (existing.expansion == op.k2) { existing = item; found = true; break; }
+                }
+                if (!found) vec.push_back(item);
+                snippet_ts_[op.k1 + "\t" + op.k2] = op.ts;
+                tombstones_.erase(tombstone_key("DELETE_SNIPPET", op.k1, op.k2));
+                ++applied;
+            }
+        } else if (op.op == "DELETE_SNIPPET") {
+            int64_t existing_ts = 0;
+            bool had_snippet = false;
+            {
+                std::shared_lock lk(cache_mu_);
+                auto it = snippet_ts_.find(op.k1 + "\t" + op.k2);
+                if (it != snippet_ts_.end()) { had_snippet = true; existing_ts = it->second; }
+            }
+            if (had_snippet && existing_ts > op.ts) continue;
+            if (!had_snippet && get_tombstone_ts("DELETE_SNIPPET", op.k1, op.k2) >= op.ts) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::DeleteSnippet;
+            task.s1 = op.k1;
+            task.s2 = op.k2;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            ok = flush() && execute_task(task);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                auto it = snippets_by_code_.find(op.k1);
+                if (it != snippets_by_code_.end()) {
+                    auto& v = it->second;
+                    v.erase(std::remove_if(v.begin(), v.end(), [&](const SnippetItem& s) { return s.expansion == op.k2; }), v.end());
+                    if (v.empty()) snippets_by_code_.erase(it);
+                }
+                snippet_ts_.erase(op.k1 + "\t" + op.k2);
+                auto& ts = tombstones_[tombstone_key("DELETE_SNIPPET", op.k1, op.k2)];
+                if (op.ts > ts) ts = op.ts;
+                if (had_snippet) ++applied;
             }
         } else if (op.op == "SET_APP_MODE") {
-            auto mode = get_app_chinese_mode(op.k1);
-            if (!mode || *mode != op.b1) {
-                ok = set_app_chinese_mode(op.k1, op.b1);
-                if (ok) ++applied;
+            if (get_tombstone_ts("DELETE_APP_MODE", op.k1, "") >= op.ts) continue;
+            int64_t existing_ts = 0;
+            bool had_mode = false;
+            bool same_val = false;
+            {
+                std::shared_lock lk(cache_mu_);
+                auto it = app_modes_.find(op.k1);
+                if (it != app_modes_.end()) { had_mode = true; same_val = (it->second == op.b1); }
+                auto tit = app_mode_ts_.find(op.k1);
+                if (tit != app_mode_ts_.end()) existing_ts = tit->second;
+            }
+            if (had_mode && (existing_ts > op.ts || (existing_ts == op.ts && same_val))) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::SetAppMode;
+            task.s1 = op.k1;
+            task.b1 = op.b1;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            ok = flush() && execute_task(task);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                app_modes_[op.k1] = op.b1;
+                app_mode_ts_[op.k1] = op.ts;
+                tombstones_.erase(tombstone_key("DELETE_APP_MODE", op.k1, ""));
+                if (!had_mode || !same_val) ++applied;
+            }
+        } else if (op.op == "DELETE_APP_MODE") {
+            int64_t existing_ts = 0;
+            bool had_mode = false;
+            {
+                std::shared_lock lk(cache_mu_);
+                had_mode = app_modes_.count(op.k1) > 0;
+                auto tit = app_mode_ts_.find(op.k1);
+                if (tit != app_mode_ts_.end()) existing_ts = tit->second;
+            }
+            if (had_mode && existing_ts > op.ts) continue;
+            if (!had_mode && get_tombstone_ts("DELETE_APP_MODE", op.k1, "") >= op.ts) continue;
+            WriteTask task;
+            task.kind = WriteTask::Kind::DeleteAppMode;
+            task.s1 = op.k1;
+            task.i1 = op.ts;
+            std::lock_guard mutation(mutation_mu_);
+            ok = flush() && execute_task(task);
+            if (ok) {
+                std::unique_lock lk(cache_mu_);
+                app_modes_.erase(op.k1);
+                app_mode_ts_.erase(op.k1);
+                auto& ts = tombstones_[tombstone_key("DELETE_APP_MODE", op.k1, "")];
+                if (op.ts > ts) ts = op.ts;
+                if (had_mode) ++applied;
             }
         }
         if (!ok) break;
     }
+    if (applied > 0) dirty_generation_.fetch_add(1, std::memory_order_relaxed);
     if (!reload_from_disk() || !ok) return std::nullopt;
     return applied;
 }
@@ -1157,35 +1493,60 @@ bool UserDatabase::execute_task(const WriteTask& task, bool* changed) {
     const auto flag = task.b1 ? 1 : 0;
     constexpr auto unblock = "DELETE FROM blocked_words WHERE pinyin=? AND word=?;";
     constexpr auto erase_word = "DELETE FROM user_words WHERE pinyin=? AND word=?;";
+    constexpr auto upsert_tomb =
+        "INSERT INTO crdt_tombstones(op,k1,k2,deleted_at) VALUES(?,?,?,?) "
+        "ON CONFLICT(op,k1,k2) DO UPDATE SET deleted_at=max(deleted_at,excluded.deleted_at) "
+        "WHERE excluded.deleted_at>deleted_at;";
+    constexpr auto clear_tomb =
+        "DELETE FROM crdt_tombstones WHERE op=? AND k1=? AND k2=? AND deleted_at<=?;";
     switch (task.kind) {
         case WriteTask::Kind::RecordCommit:
-            return write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) "
-                         "SELECT ?,?,1,?,0 WHERE NOT EXISTS (SELECT 1 FROM blocked_words WHERE pinyin=? AND word=?) "
-                         "ON CONFLICT(pinyin,word) DO UPDATE SET "
-                         "freq=flowime_increment(freq,last_used,excluded.last_used,14), "
-                         "last_used=max(last_used,excluded.last_used);", a, b, timestamp, a, b);
+            return transaction([&] {
+                return write(clear_tomb, std::string("DELETE_WORD"), a, b, timestamp) &&
+                    write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) "
+                          "SELECT ?,?,1,?,0 WHERE NOT EXISTS (SELECT 1 FROM blocked_words WHERE pinyin=? AND word=?) "
+                          "ON CONFLICT(pinyin,word) DO UPDATE SET "
+                          "freq=flowime_increment(freq,last_used,excluded.last_used,14), "
+                          "last_used=max(last_used,excluded.last_used);", a, b, timestamp, a, b);
+            });
         case WriteTask::Kind::AddWord:
             return transaction([&] {
                 return write(unblock, a, b) &&
+                    write(clear_tomb, std::string("DELETE_WORD"), a, b, timestamp) &&
                     write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) VALUES(?,?,?,?,?) "
                           "ON CONFLICT(pinyin,word) DO UPDATE SET freq=max(freq,excluded.freq), "
                           "last_used=max(last_used,excluded.last_used), pinned=max(pinned,excluded.pinned);",
                           a, b, task.d1, timestamp, flag);
             });
         case WriteTask::Kind::MergeWord:
-            return write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) "
-                         "SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM blocked_words WHERE pinyin=? AND word=?) "
-                         "ON CONFLICT(pinyin,word) DO UPDATE SET freq=max(freq,excluded.freq), "
-                         "pinned=CASE WHEN excluded.last_used>=last_used THEN excluded.pinned ELSE pinned END, "
-                         "last_used=max(last_used,excluded.last_used) "
-                         "WHERE excluded.freq>freq OR excluded.last_used>last_used OR "
-                         "(excluded.last_used=last_used AND excluded.pinned<>pinned);",
-                         a, b, task.d1, timestamp, flag, a, b);
+            return transaction([&] {
+                bool word_changed = false;
+                bool ok_clear = write(clear_tomb, std::string("DELETE_WORD"), a, b, timestamp);
+                bool ok_merge = write("INSERT INTO user_words(pinyin,word,freq,last_used,pinned) "
+                                      "SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM blocked_words WHERE pinyin=? AND word=?) "
+                                      "ON CONFLICT(pinyin,word) DO UPDATE SET freq=max(freq,excluded.freq), "
+                                      "pinned=CASE WHEN excluded.last_used>=last_used THEN excluded.pinned ELSE pinned END, "
+                                      "last_used=max(last_used,excluded.last_used) "
+                                      "WHERE excluded.freq>freq OR excluded.last_used>last_used OR "
+                                      "(excluded.last_used=last_used AND excluded.pinned<>pinned);",
+                                      a, b, task.d1, timestamp, flag, a, b);
+                if (ok_merge && changed) word_changed = *changed;
+                if (changed) *changed = word_changed;
+                return ok_clear && ok_merge;
+            });
         case WriteTask::Kind::SetPinned:
             return write("UPDATE user_words SET pinned=?, last_used=max(last_used,?) WHERE pinyin=? AND word=?;",
                          flag, timestamp, a, b) && sqlite3_changes(db_) > 0;
         case WriteTask::Kind::DeleteWord:
-            return write(erase_word, a, b);
+            return transaction([&] {
+                bool any = false;
+                bool ok_del = write(erase_word, a, b);
+                if (ok_del && changed && *changed) any = true;
+                bool ok_tomb = write(upsert_tomb, std::string("DELETE_WORD"), a, b, timestamp);
+                if (ok_tomb && changed && *changed) any = true;
+                if (changed) *changed = any;
+                return ok_del && ok_tomb;
+            });
         case WriteTask::Kind::RecordBigram:
             return write("INSERT INTO user_bigrams(prev_word,curr_word,freq,last_used) VALUES(?,?,1,?) "
                          "ON CONFLICT(prev_word,curr_word) DO UPDATE SET "
@@ -1198,20 +1559,42 @@ bool UserDatabase::execute_task(const WriteTask& task, bool* changed) {
                          a, b, task.d1, timestamp);
         case WriteTask::Kind::BlockWord:
             return transaction([&] {
-                return write("INSERT INTO blocked_words(pinyin,word) VALUES(?,?) ON CONFLICT DO NOTHING;", a, b) &&
+                return write(clear_tomb, std::string("UNBLOCK_WORD"), a, b, timestamp) &&
+                    write("INSERT INTO blocked_words(pinyin,word,updated_at) VALUES(?,?,?) "
+                          "ON CONFLICT(pinyin,word) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at);",
+                          a, b, timestamp) &&
                     write(erase_word, a, b);
             });
         case WriteTask::Kind::UnblockWord:
-            return write(unblock, a, b);
+            return transaction([&] {
+                return write(unblock, a, b) &&
+                    write(upsert_tomb, std::string("UNBLOCK_WORD"), a, b, timestamp);
+            });
         case WriteTask::Kind::UpsertSnippet:
-            return write("INSERT OR REPLACE INTO snippets(code,expansion,is_dynamic,priority) VALUES(?,?,?,?);",
-                         a, b, flag, timestamp);
+            return transaction([&] {
+                const int64_t ts = task.i2 > 0 ? task.i2 : now_epoch_sec();
+                return write(clear_tomb, std::string("DELETE_SNIPPET"), a, b, ts) &&
+                    write("INSERT OR REPLACE INTO snippets(code,expansion,is_dynamic,priority,updated_at) VALUES(?,?,?,?,?);",
+                          a, b, flag, timestamp, ts);
+            });
         case WriteTask::Kind::DeleteSnippet:
-            return write("DELETE FROM snippets WHERE code=? AND expansion=?;", a, b);
+            return transaction([&] {
+                const int64_t ts = timestamp > 0 ? timestamp : now_epoch_sec();
+                return write("DELETE FROM snippets WHERE code=? AND expansion=?;", a, b) &&
+                    write(upsert_tomb, std::string("DELETE_SNIPPET"), a, b, ts);
+            });
         case WriteTask::Kind::SetAppMode:
-            return write("INSERT OR REPLACE INTO app_modes(bundle_id,chinese_mode) VALUES(?,?);", a, flag);
+            return transaction([&] {
+                const int64_t ts = timestamp > 0 ? timestamp : now_epoch_sec();
+                return write(clear_tomb, std::string("DELETE_APP_MODE"), a, std::string(""), ts) &&
+                    write("INSERT OR REPLACE INTO app_modes(bundle_id,chinese_mode,updated_at) VALUES(?,?,?);", a, flag, ts);
+            });
         case WriteTask::Kind::DeleteAppMode:
-            return write("DELETE FROM app_modes WHERE bundle_id=?;", a);
+            return transaction([&] {
+                const int64_t ts = timestamp > 0 ? timestamp : now_epoch_sec();
+                return write("DELETE FROM app_modes WHERE bundle_id=?;", a) &&
+                    write(upsert_tomb, std::string("DELETE_APP_MODE"), a, std::string(""), ts);
+            });
         case WriteTask::Kind::SavePack:
             return write("INSERT OR REPLACE INTO packs(pack_id,name,path,entry_count,enabled) VALUES(?,?,?,?,?);",
                          a, b, task.s3, timestamp, flag);

@@ -182,4 +182,64 @@ SyncReport CrdtSyncEngine::sync_with_directory(UserDatabase& db, const std::stri
     return report;
 }
 
+SyncReport CrdtSyncEngine::sync_if_needed(UserDatabase& db, const std::string& sync_dir, SyncCursor& cursor) {
+    SyncReport report;
+    if (sync_dir.empty()) {
+        report.success = false;
+        report.message = "未指定同步目录";
+        return report;
+    }
+
+    std::error_code ec;
+    const fs::path sync_root = utf8_to_fs_path(sync_dir);
+    if (!fs::exists(sync_root, ec)) {
+        auto rep = sync_with_directory(db, sync_dir);
+        if (rep.success) {
+            cursor.initialized = true;
+            cursor.last_sync_dir = sync_dir;
+            cursor.last_dirty_gen = db.dirty_generation();
+            cursor.peer_mtimes.clear();
+        }
+        return rep;
+    }
+
+    const std::string own_filename = db.device_id() + ".flowsync.tsv";
+    bool own_exists = false;
+    std::unordered_map<std::string, int64_t> current_peer_mtimes;
+    for (fs::directory_iterator it(sync_root, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& entry = *it;
+        if (!entry.is_regular_file(ec)) continue;
+        std::string fname = fs_path_to_utf8(entry.path().filename());
+        if (fname.size() <= 13 || fname.compare(fname.size() - 13, 13, ".flowsync.tsv") != 0) continue;
+        if (fname == own_filename) {
+            own_exists = true;
+            continue;
+        }
+        auto ftime = entry.last_write_time(ec);
+        if (!ec) {
+            current_peer_mtimes[fname] = static_cast<int64_t>(ftime.time_since_epoch().count());
+        }
+    }
+
+    const uint64_t current_gen = db.dirty_generation();
+    if (!ec && cursor.initialized && cursor.last_sync_dir == sync_dir &&
+        own_exists && current_gen == cursor.last_dirty_gen &&
+        current_peer_mtimes == cursor.peer_mtimes) {
+        report.success = true;
+        report.skipped = true;
+        report.sync_file_path = fs_path_to_utf8(sync_root / utf8_to_fs_path(own_filename));
+        report.message = "无变更，跳过同步";
+        return report;
+    }
+
+    auto rep = sync_with_directory(db, sync_dir);
+    if (rep.success) {
+        cursor.initialized = true;
+        cursor.last_sync_dir = sync_dir;
+        cursor.last_dirty_gen = db.dirty_generation();
+        cursor.peer_mtimes = std::move(current_peer_mtimes);
+    }
+    return rep;
+}
+
 } // namespace flowime

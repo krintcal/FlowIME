@@ -115,6 +115,9 @@ struct EngineConfig {
     bool comma_period_paging = true;  // v0.5: Use ',' and '.' to page candidates while composing
     bool chinese_punctuation = true;  // v0.5: Full-width CN punctuation (Ctrl+. toggles CN/EN)
     bool traditional_chinese = false; // v0.5: Simplified -> Traditional output conversion
+    std::string sync_dir;             // v0.16: CRDT sync folder (e.g. iCloud Drive / OneDrive)
+    bool auto_sync_enabled = false;   // v0.16: Background silent CRDT sync
+    uint32_t auto_sync_interval_minutes = 5; // v0.16: Silent sync check interval (1..1440 min)
 };
 
 struct CandidateItem {
@@ -193,6 +196,7 @@ struct SyncReport {
     uint64_t imported_ops = 0;
     std::string sync_file_path;
     std::string message;
+    bool skipped = false;
 };
 
 struct TypingStats {

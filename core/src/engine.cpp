@@ -60,6 +60,10 @@ void normalize_config(EngineConfig& config) {
     config.fuzzy_flags &= (FUZZY_UAN_UANG << 1) - 1;
     config.page_size = std::clamp(config.page_size, uint32_t{3}, uint32_t{9});
     config.shift_mode = std::min(config.shift_mode, uint32_t{3});
+    config.auto_sync_interval_minutes = std::clamp(config.auto_sync_interval_minutes, uint32_t{1}, uint32_t{1440});
+    config.sync_dir.erase(std::remove_if(config.sync_dir.begin(), config.sync_dir.end(),
+                                         [](unsigned char c) { return c == '\r' || c == '\n'; }),
+                          config.sync_dir.end());
 }
 
 } // namespace
@@ -84,6 +88,10 @@ bool FlowEngine::initialize(const std::string& data_dir, const std::string& user
     load_config_file();
 
     std::string base_dict = data_dir_ + "/base.fdict";
+    if (!fs::exists(utf8_to_fs_path(base_dict), ec)) {
+        std::string mobile_dict = data_dir_ + "/mobile.fdict";
+        if (fs::exists(utf8_to_fs_path(mobile_dict), ec)) base_dict = mobile_dict;
+    }
     if (!lexicon_.load_system_dict(base_dict) || !user_db_.open(user_dir_ + "/user.db")) return false;
 
     const auto saved_packs = user_db_.load_saved_packs();
@@ -1473,9 +1481,34 @@ void FlowEngine::reset_typing_stats() {
 }
 
 SyncReport FlowEngine::sync_with_directory(const std::string& sync_dir) {
-    auto rep = CrdtSyncEngine::sync_with_directory(user_db_, sync_dir);
+    const std::string target = sync_dir.empty() ? config_.sync_dir : sync_dir;
+    auto rep = CrdtSyncEngine::sync_with_directory(user_db_, target);
     if (decoder_) decoder_->invalidate_cache();
+    if (rep.success) {
+        sync_cursor_.initialized = true;
+        sync_cursor_.last_sync_dir = target;
+        sync_cursor_.last_dirty_gen = user_db_.dirty_generation();
+    }
     return rep;
+}
+
+SyncReport FlowEngine::sync_if_needed(const std::string& sync_dir) {
+    const std::string target = sync_dir.empty() ? config_.sync_dir : sync_dir;
+    auto rep = CrdtSyncEngine::sync_if_needed(user_db_, target, sync_cursor_);
+    if (rep.success && !rep.skipped && decoder_) decoder_->invalidate_cache();
+    return rep;
+}
+
+void FlowEngine::set_sync_config(const std::string& sync_dir, bool auto_sync_enabled, uint32_t interval_minutes) {
+    config_.sync_dir = sync_dir;
+    config_.auto_sync_enabled = auto_sync_enabled;
+    config_.auto_sync_interval_minutes = interval_minutes;
+    normalize_config(config_);
+    save_config_file();
+}
+
+void FlowEngine::predict_next_keys(float out_probs[26]) const {
+    pinyin_.predict_next_keys(raw_buffer_, config_, out_probs);
 }
 
 void FlowEngine::reload_from_disk() {
@@ -1510,6 +1543,10 @@ void FlowEngine::load_config_file() {
         if (eq == std::string::npos) continue;
         std::string k = line.substr(0, eq);
         std::string v = line.substr(eq + 1);
+        if (k == "sync_dir") {
+            config_.sync_dir = v;
+            continue;
+        }
         uint32_t number = 0;
         const auto [ptr, error] = std::from_chars(v.data(), v.data() + v.size(), number);
         if (error != std::errc{} || ptr != v.data() + v.size()) continue;
@@ -1517,6 +1554,7 @@ void FlowEngine::load_config_file() {
         else if (k == "fuzzy_flags") config_.fuzzy_flags = number;
         else if (k == "page_size") config_.page_size = number;
         else if (k == "shift_mode") config_.shift_mode = number;
+        else if (k == "auto_sync_interval_minutes") config_.auto_sync_interval_minutes = number;
         else if (number <= 1) {
             if (k == "chinese_mode") config_.chinese_mode = (number == 1);
             else if (k == "auto_space") config_.auto_space = (number == 1);
@@ -1534,6 +1572,7 @@ void FlowEngine::load_config_file() {
             else if (k == "comma_period_paging") config_.comma_period_paging = (number == 1);
             else if (k == "chinese_punctuation") config_.chinese_punctuation = (number == 1);
             else if (k == "traditional_chinese") config_.traditional_chinese = (number == 1);
+            else if (k == "auto_sync_enabled") config_.auto_sync_enabled = (number == 1);
         }
     }
     if (ifs.bad()) config_ = previous;
@@ -1565,7 +1604,10 @@ void FlowEngine::save_config_file() const {
         << "aux_code_enabled=" << (config_.aux_code_enabled ? 1 : 0) << "\n"
         << "comma_period_paging=" << (config_.comma_period_paging ? 1 : 0) << "\n"
         << "chinese_punctuation=" << (config_.chinese_punctuation ? 1 : 0) << "\n"
-        << "traditional_chinese=" << (config_.traditional_chinese ? 1 : 0) << "\n";
+        << "traditional_chinese=" << (config_.traditional_chinese ? 1 : 0) << "\n"
+        << "sync_dir=" << config_.sync_dir << "\n"
+        << "auto_sync_enabled=" << (config_.auto_sync_enabled ? 1 : 0) << "\n"
+        << "auto_sync_interval_minutes=" << config_.auto_sync_interval_minutes << "\n";
     ofs.close();
     std::error_code ec;
     if (ofs) fs::rename(tmp, path, ec);

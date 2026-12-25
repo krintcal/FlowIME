@@ -1,0 +1,101 @@
+name: FlowIMEiOS
+options:
+  bundleIdPrefix: com.flowime
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CLANG_CXX_LANGUAGE_STANDARD: "gnu++20"
+    CLANG_CXX_LIBRARY: "libc++"
+    GCC_OPTIMIZATION_LEVEL: "s"
+
+targets:
+  FlowIMECore:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: ../../core/src
+        includes:
+          - "*.cpp"
+    settings:
+      base:
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../../core/include"
+        OTHER_CPLUSPLUSFLAGS:
+          - "-O2"
+          - "-fno-exceptions"
+    dependencies:
+      - sdk: libsqlite3.tbd
+
+  FlowIMEiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: FlowIMEiOS
+      - path: Shared
+    info:
+      path: FlowIMEiOS/Info.plist
+      properties:
+        CFBundleDisplayName: FlowIME 流光拼音
+        UILaunchScreen: {}
+        NSUbiquitousContainers:
+          iCloud.com.flowime.shared:
+            NSUbiquitousContainerIsDocumentScopePublic: true
+            NSUbiquitousContainerName: FlowIME
+            NSUbiquitousContainerSupportedFolderLevels: Any
+    entitlements:
+      path: FlowIMEiOS/FlowIMEiOS.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.flowime.shared
+        com.apple.developer.icloud-container-identifiers:
+          - iCloud.com.flowime.shared
+        com.apple.developer.icloud-services:
+          - CloudDocuments
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.flowime.ios
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/FlowIME-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../../core/include"
+    dependencies:
+      - target: FlowIMECore
+      - target: FlowIMEKeyboard
+        embed: true
+      - sdk: libsqlite3.tbd
+
+  FlowIMEKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FlowIMEKeyboard
+      - path: Shared
+    info:
+      path: FlowIMEKeyboard/Info.plist
+      properties:
+        CFBundleDisplayName: 流光拼音
+        NSExtension:
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: zh-Hans
+            RequestsOpenAccess: true
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).KeyboardViewController"
+    entitlements:
+      path: FlowIMEKeyboard/FlowIMEKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.flowime.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.flowime.ios.keyboard
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/FlowIME-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../../core/include"
+    dependencies:
+      - target: FlowIMECore
+      - sdk: libsqlite3.tbd

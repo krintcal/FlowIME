@@ -1081,7 +1081,7 @@
         </div>
 
         <div class="section">
-          <div class="section-title">CRDT 多端目录同步</div>
+          <div class="section-title">CRDT 多端无感同步</div>
           <div class="card">
             <div class="row">
               <div class="row-info">
@@ -1089,8 +1089,26 @@
                 <div class="path-box" id="sync-dir-display">—</div>
               </div>
               <div class="btn-group">
+                <button class="btn btn-sm" id="btn-bind-onedrive">一键绑定 OneDrive</button>
                 <button class="btn btn-sm" id="btn-pick-sync">选择…</button>
                 <button class="btn btn-sm btn-primary" id="btn-run-sync">立即同步</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-label">后台静默自动同步</div>
+                <div class="row-sub">闲置切窗时按间隔增量合并，含删除墓碑同步，无变更零写入</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="cfg-autosync"><span class="slider"></span></label>
+            </div>
+            <div class="row" id="sync-interval-row">
+              <div class="row-info">
+                <div class="row-label">同步检查间隔</div>
+              </div>
+              <div class="seg" id="sync-interval-seg">
+                <button class="seg-btn" data-val="5">5 分钟</button>
+                <button class="seg-btn" data-val="15">15 分钟</button>
+                <button class="seg-btn" data-val="30">30 分钟</button>
               </div>
             </div>
           </div>
@@ -1171,6 +1189,8 @@ const state = {
   fuzzyOpen: false,
   dpMapOpen: false,
   paths: { installDir: "", userDir: "", syncDir: "", mode: "" },
+  syncConfig: { syncDir: "", autoSyncEnabled: false, intervalMinutes: 5 },
+  oneDriveSyncDir: "",
   stats: {}, typingStats: {}, packs: [], userWords: [], blockedWords: [], snippets: [], appRules: [],
   pgOutput: "",
 };
@@ -1577,8 +1597,12 @@ function renderRules() {
 function renderAdvanced() {
   document.getElementById("path-install").textContent = state.paths.installDir || "—";
   document.getElementById("path-userdata").textContent = state.paths.userDir || "—";
-  document.getElementById("sync-dir-display").textContent = state.paths.syncDir || "—";
+  document.getElementById("sync-dir-display").textContent = state.syncConfig.syncDir || state.paths.syncDir || "—";
   document.getElementById("storage-mode-badge").textContent = state.paths.mode || "默认目录";
+  document.getElementById("cfg-autosync").checked = !!state.syncConfig.autoSyncEnabled;
+  document.getElementById("sync-interval-row").style.display = state.syncConfig.autoSyncEnabled ? "flex" : "none";
+  const iv = Number(state.syncConfig.intervalMinutes || 5);
+  document.querySelectorAll("#sync-interval-seg .seg-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.val) === iv));
   const ts = state.typingStats || {};
   document.getElementById("ts-total").textContent = fmtNum(ts.totalChars);
   document.getElementById("ts-today").textContent = fmtNum(ts.todayChars);
@@ -1657,8 +1681,29 @@ document.getElementById("btn-open-install").onclick = () => post("openFolder", {
 document.getElementById("btn-open-userdata").onclick = () => post("openFolder", { target: "user" });
 document.getElementById("btn-change-datadir").onclick = () => post("changeDataDir");
 document.getElementById("btn-reset-datadir").onclick = () => post("resetDataDir");
+document.getElementById("btn-bind-onedrive").onclick = () => post("bindOneDrive");
 document.getElementById("btn-pick-sync").onclick = () => post("pickSyncDir");
-document.getElementById("btn-run-sync").onclick = () => post("runSync", { syncDir: state.paths.syncDir });
+document.getElementById("btn-run-sync").onclick = () => post("runSync", { syncDir: state.syncConfig.syncDir || state.paths.syncDir });
+document.getElementById("cfg-autosync").onchange = e => {
+  state.syncConfig.autoSyncEnabled = e.target.checked;
+  renderAdvanced();
+  post("setSyncConfig", {
+    syncDir: state.syncConfig.syncDir || state.paths.syncDir,
+    autoSyncEnabled: state.syncConfig.autoSyncEnabled,
+    intervalMinutes: state.syncConfig.intervalMinutes || 5,
+  });
+};
+document.querySelectorAll("#sync-interval-seg .seg-btn").forEach(b => {
+  b.onclick = () => {
+    state.syncConfig.intervalMinutes = Number(b.dataset.val);
+    renderAdvanced();
+    post("setSyncConfig", {
+      syncDir: state.syncConfig.syncDir || state.paths.syncDir,
+      autoSyncEnabled: !!state.syncConfig.autoSyncEnabled,
+      intervalMinutes: state.syncConfig.intervalMinutes,
+    });
+  };
+});
 document.getElementById("btn-reset-stats").onclick = () => post("resetTypingStats");
 document.getElementById("btn-open-github").onclick = () => post("openUrl", { url: "https://github.com/krintcal/FlowIME/releases" });
 document.getElementById("btn-reload-all").onclick = () => post("init");
@@ -1669,6 +1714,8 @@ if (window.chrome && window.chrome.webview) {
     if (!msg) return;
     if (msg.type === "fullState") {
       state.config = msg.config || state.config;
+      state.syncConfig = msg.syncConfig || state.syncConfig;
+      state.oneDriveSyncDir = msg.oneDriveSyncDir || "";
       state.appearance = msg.appearance || state.appearance;
       state.paths = msg.paths || state.paths;
       state.stats = msg.stats || {};

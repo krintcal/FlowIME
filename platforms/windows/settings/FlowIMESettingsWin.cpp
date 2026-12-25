@@ -343,9 +343,28 @@ std::string storage_mode_label() {
     return "默认 AppData 目录";
 }
 
+std::string detect_onedrive_sync_dir() {
+    for (const wchar_t* env : {L"OneDriveConsumer", L"OneDriveCommercial", L"OneDrive"}) {
+        wchar_t buf[MAX_PATH] = {};
+        DWORD n = GetEnvironmentVariableW(env, buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            return wide_to_utf8(buf) + "\\FlowIME-Sync";
+        }
+    }
+    return "";
+}
+
 void push_full_state(const std::string& user_word_query = "") {
     if (!g_engine) return;
     FlowConfigC cfg = flow_engine_get_config(g_engine);
+    std::string syncCfgJson = take_c_json(flow_engine_get_sync_config_json(g_engine), "{\"syncDir\":\"\",\"autoSyncEnabled\":false,\"intervalMinutes\":5}");
+    JsonVal sc;
+    JsonParser scp(syncCfgJson);
+    if (scp.parse(sc)) {
+        std::string savedDir = sc.str("syncDir");
+        if (!savedDir.empty()) g_syncDir = savedDir;
+    }
+    std::string oneDriveDir = detect_onedrive_sync_dir();
     std::string stats = take_c_json(flow_engine_get_stats_json(g_engine), "{}");
     std::string typing = take_c_json(flow_engine_get_typing_stats_json(g_engine), "{}");
     std::string packs = take_c_json(flow_engine_list_packs_json(g_engine), "[]");
@@ -357,6 +376,8 @@ void push_full_state(const std::string& user_word_query = "") {
     std::ostringstream oss;
     oss << "{\"type\":\"fullState\""
         << ",\"config\":" << config_to_json(cfg)
+        << ",\"syncConfig\":" << syncCfgJson
+        << ",\"oneDriveSyncDir\":\"" << json_escape(oneDriveDir) << "\""
         << ",\"appearance\":" << flowwin::appearance_to_json(g_appearance)
         << ",\"paths\":{\"installDir\":\"" << json_escape(g_installDir)
         << "\",\"userDir\":\"" << json_escape(g_userDir)
@@ -898,9 +919,45 @@ void handle_web_message(const std::string& raw_json) {
 
     if (action == "pickSyncDir") {
         std::string picked;
-        if (pick_folder_dialog(g_hwnd, L"选择 CRDT 多端同步目录（如 OneDrive / 坚果云目录）", picked)) {
+        if (pick_folder_dialog(g_hwnd, L"选择 CRDT 多端同步目录（如 OneDrive / iCloud Drive / 坚果云目录）", picked)) {
             g_syncDir = picked;
-            post_json("{\"type\":\"syncDirPicked\",\"syncDir\":\"" + json_escape(g_syncDir) + "\"}");
+            if (g_engine) {
+                std::string scJson = take_c_json(flow_engine_get_sync_config_json(g_engine), "{}");
+                JsonVal sc; JsonParser sp(scJson); sp.parse(sc);
+                flow_engine_set_sync_config(g_engine, g_syncDir.c_str(), sc.boolean("autoSyncEnabled", false), sc.u32("intervalMinutes", 5));
+            }
+            push_full_state();
+        }
+        return;
+    }
+
+    if (action == "setSyncConfig") {
+        if (!g_engine) return;
+        std::string dir = root.str("syncDir", g_syncDir);
+        bool enabled = root.boolean("autoSyncEnabled", false);
+        uint32_t interval = std::clamp(root.u32("intervalMinutes", 5), 1u, 1440u);
+        if (!dir.empty()) g_syncDir = dir;
+        flow_engine_set_sync_config(g_engine, dir.c_str(), enabled, interval);
+        push_full_state();
+        return;
+    }
+
+    if (action == "bindOneDrive") {
+        if (!g_engine) return;
+        std::string od = detect_onedrive_sync_dir();
+        if (od.empty()) {
+            send_toast("未检测到本机 OneDrive 目录，请点击「选择…」手动指定", true);
+            return;
+        }
+        g_syncDir = od;
+        flow_engine_set_sync_config(g_engine, g_syncDir.c_str(), true, 5);
+        std::string repJson = take_c_json(flow_engine_sync_directory_json(g_engine, g_syncDir.c_str()), "{}");
+        JsonVal rep; JsonParser rp(repJson);
+        push_full_state();
+        if (rp.parse(rep) && rep.boolean("success", false)) {
+            send_toast("已绑定 OneDrive 并开启静默同步（合并 " + std::to_string(rep.integer("importedOps")) + " 条）");
+        } else {
+            send_toast("已绑定 OneDrive 目录，但首次同步失败：" + rep.str("message", ""), true);
         }
         return;
     }
@@ -910,6 +967,9 @@ void handle_web_message(const std::string& raw_json) {
         std::string dir = root.str("syncDir", g_syncDir);
         if (dir.empty()) dir = g_userDir + "\\sync";
         g_syncDir = dir;
+        std::string scJson = take_c_json(flow_engine_get_sync_config_json(g_engine), "{}");
+        JsonVal sc; JsonParser sp(scJson); sp.parse(sc);
+        flow_engine_set_sync_config(g_engine, g_syncDir.c_str(), sc.boolean("autoSyncEnabled", false), sc.u32("intervalMinutes", 5));
         std::string repJson = take_c_json(flow_engine_sync_directory_json(g_engine, dir.c_str()), "{}");
         JsonVal rep;
         JsonParser rp(repJson);

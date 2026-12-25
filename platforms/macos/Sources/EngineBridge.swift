@@ -86,10 +86,17 @@ struct FlowTypingStats: Codable {
 
 struct FlowSyncReport: Codable {
     let success: Bool
+    let skipped: Bool?
     let exportedOps: UInt64
     let importedOps: UInt64
     let syncFilePath: String
     let message: String
+}
+
+struct FlowSyncConfig: Codable {
+    let syncDir: String
+    let autoSyncEnabled: Bool
+    let intervalMinutes: UInt32
 }
 
 struct FlowImportReport {
@@ -119,6 +126,37 @@ final class EngineBridge: @unchecked Sendable {
 
     private var handle: OpaquePointer?
     private let lock = NSLock()
+    private var _isComposing: Bool = false
+
+    var isComposing: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _isComposing
+    }
+
+    static func defaultICloudSyncDir() -> String {
+        let base = (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        return (base as NSString).appendingPathComponent("FlowIME-Sync")
+    }
+
+    static func isICloudDriveAvailable() -> Bool {
+        let base = (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        return FileManager.default.fileExists(atPath: base)
+    }
+
+    static func recordSyncResult(_ summary: String) {
+        let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
+        defaults.set(Date().timeIntervalSince1970, forKey: "FlowIME.lastSyncTime")
+        defaults.set(summary, forKey: "FlowIME.lastSyncSummary")
+        defaults.synchronize()
+    }
+
+    static func lastSyncInfo() -> (timestamp: TimeInterval, summary: String) {
+        let defaults = UserDefaults(suiteName: "com.flowime.shared") ?? .standard
+        return (defaults.double(forKey: "FlowIME.lastSyncTime"),
+                defaults.string(forKey: "FlowIME.lastSyncSummary") ?? "")
+    }
 
     private init() {
         let dataDir = Self.resolveDataDir()
@@ -228,6 +266,7 @@ final class EngineBridge: @unchecked Sendable {
         }
         defer { flow_response_free(ptr) }
         let r = ptr.pointee
+        _isComposing = r.composing
 
         var items: [FlowCandidateItem] = []
         if let cands = r.candidates, r.candidate_count > 0 {
@@ -554,19 +593,74 @@ final class EngineBridge: @unchecked Sendable {
     func syncWithDirectory(_ syncDir: String) -> FlowSyncReport {
         lock.lock(); defer { lock.unlock() }
         guard let h = handle else {
-            return FlowSyncReport(success: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "引擎未初始化")
+            return FlowSyncReport(success: false, skipped: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "引擎未初始化")
         }
         let cstr = syncDir.withCString { flow_engine_sync_directory_json(h, $0) }
         guard let s = cstr else {
-            return FlowSyncReport(success: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "同步异常")
+            return FlowSyncReport(success: false, skipped: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "同步异常")
         }
         defer { flow_string_free(s) }
         FlowNotifications.broadcastSettingsChanged()
         guard let data = String(cString: s).data(using: .utf8),
               let rep = try? JSONDecoder().decode(FlowSyncReport.self, from: data) else {
-            return FlowSyncReport(success: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "同步结果解析失败")
+            return FlowSyncReport(success: false, skipped: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "同步结果解析失败")
+        }
+        if rep.success { Self.recordSyncResult(rep.message) }
+        return rep
+    }
+
+    func syncIfNeeded(_ syncDir: String = "") -> FlowSyncReport {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else {
+            return FlowSyncReport(success: false, skipped: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "引擎未初始化")
+        }
+        let cstr = syncDir.withCString { flow_engine_sync_if_needed_json(h, $0) }
+        guard let s = cstr else {
+            return FlowSyncReport(success: false, skipped: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "同步异常")
+        }
+        defer { flow_string_free(s) }
+        guard let data = String(cString: s).data(using: .utf8),
+              let rep = try? JSONDecoder().decode(FlowSyncReport.self, from: data) else {
+            return FlowSyncReport(success: false, skipped: false, exportedOps: 0, importedOps: 0, syncFilePath: "", message: "同步结果解析失败")
+        }
+        if rep.success && !(rep.skipped ?? false) {
+            Self.recordSyncResult(rep.message)
+            if rep.importedOps > 0 {
+                FlowNotifications.broadcastSettingsChanged()
+            }
         }
         return rep
+    }
+
+    func getSyncConfig() -> FlowSyncConfig {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle, let s = flow_engine_get_sync_config_json(h) else {
+            return FlowSyncConfig(syncDir: "", autoSyncEnabled: false, intervalMinutes: 5)
+        }
+        defer { flow_string_free(s) }
+        guard let data = String(cString: s).data(using: .utf8),
+              let cfg = try? JSONDecoder().decode(FlowSyncConfig.self, from: data) else {
+            return FlowSyncConfig(syncDir: "", autoSyncEnabled: false, intervalMinutes: 5)
+        }
+        return cfg
+    }
+
+    func setSyncConfig(syncDir: String, autoSyncEnabled: Bool, intervalMinutes: UInt32) {
+        lock.lock(); defer { lock.unlock() }
+        guard let h = handle else { return }
+        syncDir.withCString { flow_engine_set_sync_config(h, $0, autoSyncEnabled, intervalMinutes) }
+        flow_engine_flush(h)
+        FlowNotifications.broadcastSettingsChanged()
+    }
+
+    func predictNextKeys() -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        var probs = [Float](repeating: 0.0, count: 26)
+        guard let h = handle else { return probs }
+        probs.withUnsafeMutableBufferPointer { buf in
+            flow_engine_predict_next_keys(h, buf.baseAddress)
+        }
+        return probs
     }
 
     func setClipboardHistory(_ items: [String]) {

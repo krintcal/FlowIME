@@ -234,7 +234,7 @@ FlowConfigC flow_engine_get_config(FlowEngineHandle* h) try {
 
 void flow_engine_set_config(FlowEngineHandle* h, FlowConfigC c) try {
     if (!h) return;
-    EngineConfig cfg;
+    EngineConfig cfg = h->engine.get_config();
     cfg.schema = static_cast<InputSchema>(c.schema);
     cfg.fuzzy_flags = c.fuzzy_flags;
     cfg.page_size = c.page_size;
@@ -492,10 +492,11 @@ void flow_engine_reset_typing_stats(FlowEngineHandle* h) try {
 }
 
 char* flow_engine_sync_directory_json(FlowEngineHandle* h, const char* sync_dir) try {
-    if (!h) return dup_str("{\"success\":false,\"exportedOps\":0,\"importedOps\":0,\"syncFilePath\":\"\",\"message\":\"引擎未初始化\"}");
+    if (!h) return dup_str("{\"success\":false,\"skipped\":false,\"exportedOps\":0,\"importedOps\":0,\"syncFilePath\":\"\",\"message\":\"引擎未初始化\"}");
     auto rep = h->engine.sync_with_directory(sync_dir ? sync_dir : "");
     std::ostringstream oss;
     oss << "{\"success\":" << (rep.success ? "true" : "false")
+        << ",\"skipped\":" << (rep.skipped ? "true" : "false")
         << ",\"exportedOps\":" << rep.exported_ops
         << ",\"importedOps\":" << rep.imported_ops
         << ",\"syncFilePath\":\"" << json_escape(rep.sync_file_path)
@@ -503,6 +504,48 @@ char* flow_engine_sync_directory_json(FlowEngineHandle* h, const char* sync_dir)
     return dup_str(oss.str());
 } catch (...) {
     return {};
+}
+
+char* flow_engine_sync_if_needed_json(FlowEngineHandle* h, const char* sync_dir) try {
+    if (!h) return dup_str("{\"success\":false,\"skipped\":false,\"exportedOps\":0,\"importedOps\":0,\"syncFilePath\":\"\",\"message\":\"引擎未初始化\"}");
+    auto rep = h->engine.sync_if_needed(sync_dir ? sync_dir : "");
+    std::ostringstream oss;
+    oss << "{\"success\":" << (rep.success ? "true" : "false")
+        << ",\"skipped\":" << (rep.skipped ? "true" : "false")
+        << ",\"exportedOps\":" << rep.exported_ops
+        << ",\"importedOps\":" << rep.imported_ops
+        << ",\"syncFilePath\":\"" << json_escape(rep.sync_file_path)
+        << "\",\"message\":\"" << json_escape(rep.message) << "\"}";
+    return dup_str(oss.str());
+} catch (...) {
+    return {};
+}
+
+char* flow_engine_get_sync_config_json(FlowEngineHandle* h) try {
+    if (!h) return dup_str("{\"syncDir\":\"\",\"autoSyncEnabled\":false,\"intervalMinutes\":5}");
+    auto cfg = h->engine.get_config();
+    std::ostringstream oss;
+    oss << "{\"syncDir\":\"" << json_escape(cfg.sync_dir)
+        << "\",\"autoSyncEnabled\":" << (cfg.auto_sync_enabled ? "true" : "false")
+        << ",\"intervalMinutes\":" << cfg.auto_sync_interval_minutes << "}";
+    return dup_str(oss.str());
+} catch (...) {
+    return {};
+}
+
+void flow_engine_set_sync_config(FlowEngineHandle* h, const char* sync_dir, bool auto_sync_enabled, uint32_t interval_minutes) try {
+    if (h) h->engine.set_sync_config(sync_dir ? sync_dir : "", auto_sync_enabled, interval_minutes);
+} catch (...) {
+}
+
+void flow_engine_predict_next_keys(FlowEngineHandle* h, float* out_probs_26) try {
+    if (!out_probs_26) return;
+    if (!h) {
+        for (int i = 0; i < 26; ++i) out_probs_26[i] = 0.0f;
+        return;
+    }
+    h->engine.predict_next_keys(out_probs_26);
+} catch (...) {
 }
 
 void flow_engine_set_clipboard_history(FlowEngineHandle* h, const char* const* items, size_t count) try {
