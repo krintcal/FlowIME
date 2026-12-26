@@ -1123,6 +1123,7 @@
                 <div class="path-box" id="sync-dir-display">—</div>
               </div>
               <div class="btn-group">
+                <button class="btn btn-sm" id="btn-bind-icloud">一键绑定 iCloud</button>
                 <button class="btn btn-sm" id="btn-bind-onedrive">一键绑定 OneDrive</button>
                 <button class="btn btn-sm" id="btn-pick-sync">选择…</button>
                 <button class="btn btn-sm btn-primary" id="btn-run-sync">立即同步</button>
@@ -1845,6 +1846,7 @@ document.getElementById("btn-test-ai").onclick = async () => {
   }
 };
 
+document.getElementById("btn-bind-icloud").onclick = () => post("bindICloud");
 document.getElementById("btn-bind-onedrive").onclick = () => post("bindOneDrive");
 document.getElementById("btn-pick-sync").onclick = () => post("pickSyncDir");
 document.getElementById("btn-run-sync").onclick = () => post("runSync", { syncDir: state.syncConfig.syncDir || state.paths.syncDir });

@@ -354,6 +354,23 @@ std::string detect_onedrive_sync_dir() {
     return "";
 }
 
+std::string detect_icloud_sync_dir() {
+    namespace fs = std::filesystem;
+    wchar_t buf[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return "";
+    const fs::path home(buf);
+    std::error_code ec;
+    for (const wchar_t* sub : {L"iCloudDrive", L"iCloud Drive"}) {
+        fs::path root = home / sub;
+        if (fs::is_directory(root, ec) && !ec) {
+            return wide_to_utf8((root / L"FlowIME-Sync").wstring());
+        }
+        ec.clear();
+    }
+    return "";
+}
+
 void push_full_state(const std::string& user_word_query = "") {
     if (!g_engine) return;
     FlowConfigC cfg = flow_engine_get_config(g_engine);
@@ -375,6 +392,7 @@ void push_full_state(const std::string& user_word_query = "") {
         if (!savedDir.empty()) g_syncDir = savedDir;
     }
     std::string oneDriveDir = detect_onedrive_sync_dir();
+    std::string iCloudDir = detect_icloud_sync_dir();
     std::string stats = take_c_json(flow_engine_get_stats_json(g_engine), "{}");
     std::string typing = take_c_json(flow_engine_get_typing_stats_json(g_engine), "{}");
     std::string packs = take_c_json(flow_engine_list_packs_json(g_engine), "[]");
@@ -390,6 +408,7 @@ void push_full_state(const std::string& user_word_query = "") {
         << ",\"activeContext\":" << activeCtxJson
         << ",\"aiConfig\":" << aiCfgJson
         << ",\"oneDriveSyncDir\":\"" << json_escape(oneDriveDir) << "\""
+        << ",\"iCloudSyncDir\":\"" << json_escape(iCloudDir) << "\""
         << ",\"appearance\":" << flowwin::appearance_to_json(g_appearance)
         << ",\"paths\":{\"installDir\":\"" << json_escape(g_installDir)
         << "\",\"userDir\":\"" << json_escape(g_userDir)
@@ -975,6 +994,26 @@ void handle_web_message(const std::string& raw_json) {
             ofs << oss.str();
             ofs.close();
             send_toast("AI 快捷增强配置已保存在本机（不参与多端同步）");
+        }
+        return;
+    }
+
+    if (action == "bindICloud") {
+        if (!g_engine) return;
+        std::string ic = detect_icloud_sync_dir();
+        if (ic.empty()) {
+            send_toast("未检测到本机 iCloud Drive，请先在 Microsoft Store 安装「iCloud」并开启云盘，或点「选择…」手动指定", true);
+            return;
+        }
+        g_syncDir = ic;
+        flow_engine_set_sync_config(g_engine, g_syncDir.c_str(), true, 5);
+        std::string repJson = take_c_json(flow_engine_sync_directory_json(g_engine, g_syncDir.c_str()), "{}");
+        JsonVal rep; JsonParser rp(repJson);
+        push_full_state();
+        if (rp.parse(rep) && rep.boolean("success", false)) {
+            send_toast("已绑定 iCloud Drive 并开启静默同步（合并 " + std::to_string(rep.integer("importedOps")) + " 条）");
+        } else {
+            send_toast("已绑定 iCloud Drive 目录，但首次同步失败：" + rep.str("message", ""), true);
         }
         return;
     }
