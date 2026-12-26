@@ -17,8 +17,10 @@
 #include <atomic>
 #include <charconv>
 #include <climits>
+#include <deque>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -288,6 +290,8 @@ UINT g_taskbar_created = 0;
 constexpr UINT WM_APP_ASYNC_JSON = WM_APP + 2;
 constexpr char kCurrentVersion[] = "0.20.0";
 std::atomic<bool> g_windowAlive{false};
+std::mutex g_asyncJsonMutex;
+std::deque<std::string> g_asyncJsonQueue;
 constexpr wchar_t kSettingsUrl[] = L"https://flowime-settings.invalid/index.html";
 
 struct WinHttpHandle {
@@ -407,10 +411,12 @@ bool is_semver_newer(const std::string& latest_tag, const std::string& current_v
 
 void post_async_json(HWND target, std::string json) {
     if (!target || !g_windowAlive.load()) return;
-    auto* heap_str = new std::string(std::move(json));
-    if (!PostMessageW(target, WM_APP_ASYNC_JSON, 0, reinterpret_cast<LPARAM>(heap_str))) {
-        delete heap_str;
+    {
+        std::lock_guard<std::mutex> lock(g_asyncJsonMutex);
+        if (g_asyncJsonQueue.size() >= 64) g_asyncJsonQueue.pop_front();
+        g_asyncJsonQueue.push_back(std::move(json));
     }
+    PostMessageW(target, WM_APP_ASYNC_JSON, 0, 0);
 }
 FlowEngineHandle* g_engine = nullptr;
 ICoreWebView2Controller* g_webviewController = nullptr;
@@ -1206,30 +1212,39 @@ void handle_web_message(const std::string& raw_json) {
 
         if (cloud_mtime > local_mtime) {
             std::ifstream ifs(cloud_file, std::ios::binary);
-            std::ostringstream ss;
-            ss << ifs.rdbuf();
-            const std::string json = ss.str();
-            JsonVal skin;
-            JsonParser sp(json);
-            if (sp.parse(skin) && skin.type == JsonVal::Type::Obj) {
-                apply_appearance_from_json(skin);
-                push_full_state();
-                send_toast("已从同步目录拉取最新外观皮肤");
-                return;
+            if (ifs.is_open()) {
+                std::ostringstream ss;
+                ss << ifs.rdbuf();
+                if (!ifs.bad()) {
+                    const std::string json = ss.str();
+                    JsonVal skin;
+                    JsonParser sp(json);
+                    if (sp.parse(skin) && skin.type == JsonVal::Type::Obj) {
+                        apply_appearance_from_json(skin);
+                        push_full_state();
+                        send_toast("已从同步目录拉取最新外观皮肤");
+                        return;
+                    }
+                }
             }
+            send_toast("云端外观皮肤较新但读取或解析失败，已中止同步以防覆盖", true);
+            return;
         }
         const fs::path tmp_file = sync_root / L"flowime_appearance.json.tmp";
         std::ofstream ofs(tmp_file, std::ios::binary | std::ios::trunc);
         if (ofs.is_open()) {
             ofs << flowwin::appearance_to_json(g_appearance);
+            ofs.flush();
+            const bool write_ok = !ofs.fail();
             ofs.close();
-            if (MoveFileExW(tmp_file.c_str(), cloud_file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            if (write_ok && !ofs.fail() &&
+                MoveFileExW(tmp_file.c_str(), cloud_file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
                 send_toast("已将当前外观皮肤推送至同步目录");
                 return;
             }
             fs::remove(tmp_file, ec);
         }
-        send_toast("外观同步失败，请检查同步目录权限", true);
+        send_toast("外观同步失败，请检查同步目录权限或磁盘空间", true);
         return;
     }
 
@@ -1557,12 +1572,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_APP_ASYNC_JSON: {
-            std::unique_ptr<std::string> payload(reinterpret_cast<std::string*>(lp));
-            if (payload && g_webview) post_json(*payload);
+            std::deque<std::string> pending;
+            {
+                std::lock_guard<std::mutex> lock(g_asyncJsonMutex);
+                pending.swap(g_asyncJsonQueue);
+            }
+            if (g_webview) {
+                for (const auto& payload : pending) post_json(payload);
+            }
             return 0;
         }
         case WM_DESTROY:
             g_windowAlive.store(false);
+            {
+                std::lock_guard<std::mutex> lock(g_asyncJsonMutex);
+                g_asyncJsonQueue.clear();
+            }
             g_hwnd = nullptr;
             if (g_trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_trayAdded = false; }
             if (g_webview) { g_webview->Release(); g_webview = nullptr; }
