@@ -366,7 +366,7 @@ bool winhttp_request(const std::wstring& method,
     DWORD status = 0;
     DWORD status_sz = sizeof(status);
     WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_ORDER, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
     out_status = static_cast<int>(status);
 
     constexpr size_t kMaxResp = 512 * 1024;

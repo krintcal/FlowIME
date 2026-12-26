@@ -65,6 +65,7 @@ targets:
       - target: FlowIMEKeyboard
         embed: true
       - sdk: libsqlite3.tbd
+      - sdk: libc++.tbd
 
   FlowIMEKeyboard:
     type: app-extension
@@ -98,3 +99,4 @@ targets:
     dependencies:
       - target: FlowIMECore
       - sdk: libsqlite3.tbd
+      - sdk: libc++.tbd

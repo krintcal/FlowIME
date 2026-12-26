@@ -73,11 +73,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure & Build C++20 Core + TSF DLL (x64 & x86 WoW64) + Settings App
+        shell: pwsh
         run: |
-          cmake -B build-win -A x64
-          cmake --build build-win --config Release --parallel
-          cmake -B build-win-x86 -A Win32 -DFLOWIME_BUILD_WIN_SETTINGS=OFF
-          cmake --build build-win-x86 --config Release --target flowime FlowIMETSF --parallel
+          cmake -B build-win -A x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win --config Release --parallel; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -B build-win-x86 -A Win32 -DFLOWIME_BUILD_WIN_SETTINGS=OFF; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win-x86 --config Release --target flowime FlowIMETSF --parallel; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Fetch 300k+ Rime-Ice lexicon & Fcitx 3-gram ARPA LM
         shell: bash
