@@ -30,14 +30,14 @@ struct ContentView: View {
                         Text("微软双拼").tag(UInt32(3))
                         Text("搜狗双拼").tag(UInt32(4))
                     }
-                    .onChange(of: schema) { _, val in
+                    .onChange(of: schema) { val in
                         FlowEngineWrapper.shared.setSchema(val)
                     }
                 }
 
                 Section("iCloud Drive 多端同步（CRDT）") {
                     Toggle("后台自动同步", isOn: $autoSync)
-                        .onChange(of: autoSync) { _, enabled in
+                        .onChange(of: autoSync) { enabled in
                             let dir = FlowEngineWrapper.defaultICloudSyncDir() ?? ""
                             FlowEngineWrapper.shared.setSyncConfig(syncDir: dir, autoSyncEnabled: enabled, intervalMinutes: 15)
                         }
