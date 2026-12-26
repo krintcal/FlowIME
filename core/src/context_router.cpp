@@ -49,6 +49,13 @@ bool is_medical_app(std::string_view app_id_lower) {
     });
 }
 
+bool is_science_app(std::string_view app_id_lower) {
+    if (app_id_lower.empty()) return false;
+    return contains_any(app_id_lower, {
+        "zotero", "mendeley", "endnote", "texstudio", "jabref", "cajviewer", "lyx"
+    });
+}
+
 } // namespace
 
 std::string ContextDomainRouter::domain_to_tag(ContextDomain domain) {
@@ -138,6 +145,8 @@ ContextDecision ContextDomainRouter::evaluate(std::string_view app_bundle_id, st
         scores[static_cast<size_t>(ContextDomain::Coding)] += 3;
     } else if (is_medical_app(app_lower)) {
         scores[static_cast<size_t>(ContextDomain::Medical)] += 3;
+    } else if (is_science_app(app_lower)) {
+        scores[static_cast<size_t>(ContextDomain::Science)] += 3;
     }
 
     ContextDomain best = ContextDomain::General;

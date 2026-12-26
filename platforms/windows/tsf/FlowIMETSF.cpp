@@ -1609,6 +1609,7 @@ private:
     WinModeIndicator mode_win_;
     WinAppearance appearance_{};
     std::string user_dir_;
+    std::string host_app_id_;
     RECT last_caret_{100, 100, 102, 120};
     uint64_t focus_generation_ = 0;
     uint64_t last_reload_check_ms_ = 0, last_config_mtime_ = 0, last_appearance_mtime_ = 0;
@@ -1622,6 +1623,16 @@ private:
     bool engine_busy_ = false, retire_engine_ = false, in_key_event_ = false;
     const TfEditCookie* current_cookie_ = nullptr;
 
+    static std::string detect_host_app_id() {
+        const std::wstring full = flowwin::get_module_path(nullptr);
+        if (full.empty()) return {};
+        std::string name = flowwin::wide_to_utf8(std::filesystem::path(full).filename().wstring());
+        for (char& ch : name) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        return name;
+    }
+
     void clear_focus() {
         active_ctx_.Reset();
         ++focus_generation_;
@@ -1633,6 +1644,7 @@ private:
         last_caret_ = RECT{100, 100, 102, 120};
         if (engine_ && !engine_busy_) {
             flow_engine_reset_host_context(engine_);
+            if (!host_app_id_.empty()) flow_engine_set_context(engine_, host_app_id_.c_str(), "");
             maybe_auto_sync();
         }
     }
@@ -1880,12 +1892,16 @@ private:
 
     void init_engine() {
         flow_engine_destroy(std::exchange(engine_, nullptr));
-        const auto data_dir = flowwin::get_module_dir(g_hInst) + "\\data";
+        const auto data_dir = flowwin::resolve_data_dir(g_hInst);
         user_dir_ = flowwin::get_user_data_dir(g_hInst);
+        host_app_id_ = detect_host_app_id();
         engine_ = flow_engine_create(data_dir.c_str(), user_dir_.c_str());
         if (engine_ && !flow_engine_set_host_edit(engine_, [](void* service, const char* text, bool undo) {
                 return static_cast<FlowTextService*>(service)->write_host_text(text, undo);
             }, this)) flow_engine_destroy(std::exchange(engine_, nullptr));
+        if (engine_ && !host_app_id_.empty()) {
+            flow_engine_set_context(engine_, host_app_id_.c_str(), "");
+        }
         appearance_ = flowwin::load_appearance(user_dir_);
         cand_win_.set_appearance(appearance_);
         last_config_mtime_ = flowwin::get_file_mtime_u64(user_dir_ + "\\config.ini");

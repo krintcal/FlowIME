@@ -34,10 +34,13 @@ Name: "{app}\user_data"; Permissions: users-modify; Tasks: localdata
 [Files]
 Source: "..\..\..\build-win\Release\flowime.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "..\..\..\build-win\Release\FlowIMETSF.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit restartreplace
+Source: "..\..\..\build-win-x86\Release\flowime.dll"; DestDir: "{app}\x86"; Flags: ignoreversion restartreplace
+Source: "..\..\..\build-win-x86\Release\FlowIMETSF.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit restartreplace
 Source: "..\..\..\build-win\Release\FlowIMESettings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\build-win\Release\dict_compiler.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\build-win\data\base.fdict"; DestDir: "{app}\data"; Flags: ignoreversion restartreplace
 Source: "..\..\..\data\packs\*.txt"; DestDir: "{app}\data\packs"; Flags: ignoreversion
+Source: "..\..\..\data\skins\*.json"; DestDir: "{app}\data\skins"; Flags: ignoreversion
 
 [Registry]
 Root: HKCU; Subkey: "Software\FlowIME"; ValueType: string; ValueName: "DataDir"; ValueData: "{app}\user_data"; Flags: uninsdeletevalue; Tasks: localdata

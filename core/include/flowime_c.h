@@ -23,6 +23,13 @@ extern "C" {
 
 typedef struct FlowEngineHandle FlowEngineHandle;
 
+enum {
+    FLOW_MOD_SHIFT = 1u << 0,
+    FLOW_MOD_CTRL  = 1u << 1,
+    FLOW_MOD_ALT   = 1u << 2,
+    FLOW_MOD_META  = 1u << 3,
+};
+
 typedef enum {
     FLOW_KEY_UNKNOWN = 0,
     FLOW_KEY_CHAR = 1,

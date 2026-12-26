@@ -1126,6 +1126,7 @@
                 <button class="btn btn-sm" id="btn-bind-icloud">一键绑定 iCloud</button>
                 <button class="btn btn-sm" id="btn-bind-onedrive">一键绑定 OneDrive</button>
                 <button class="btn btn-sm" id="btn-pick-sync">选择…</button>
+                <button class="btn btn-sm" id="btn-sync-skin">同步外观</button>
                 <button class="btn btn-sm btn-primary" id="btn-run-sync">立即同步</button>
               </div>
             </div>
@@ -1204,9 +1205,10 @@
             <div class="row">
               <div class="row-info">
                 <div class="row-label">FlowIME · 流光拼音 v0.20.0</div>
-                <div class="row-sub">100% 本地离线 · 零静默联网 · github.com/krintcal/FlowIME</div>
+                <div class="row-sub" id="update-status-text">100% 本地离线 · 零静默联网 · github.com/krintcal/FlowIME</div>
               </div>
               <div class="btn-group">
+                <button class="btn btn-sm" id="btn-check-updates">检查更新</button>
                 <button class="btn btn-sm" id="btn-open-github">GitHub Releases</button>
                 <button class="btn btn-sm" id="btn-reload-all">刷新</button>
               </div>
@@ -1826,29 +1828,16 @@ document.querySelectorAll("#ai-provider-seg .seg-btn").forEach(b => {
   };
 });
 document.getElementById("btn-save-ai").onclick = () => saveAiConfigFromUI();
-document.getElementById("btn-test-ai").onclick = async () => {
+document.getElementById("btn-test-ai").onclick = () => {
   saveAiConfigFromUI();
-  const st = document.getElementById("ai-test-status");
-  st.textContent = "正在测试连接…";
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (state.aiConfig.provider === "openai" && state.aiConfig.apiKey) headers["Authorization"] = "Bearer " + state.aiConfig.apiKey;
-    const res = await fetch(state.aiConfig.endpoint, {
-      method: "POST", headers,
-      body: JSON.stringify({ model: state.aiConfig.model, stream: false, messages: [{ role: "user", content: "Reply OK" }] })
-    });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    st.textContent = "连接成功 ✓";
-    showToast("AI 接口连接成功");
-  } catch (err) {
-    st.textContent = "连接失败：" + err.message;
-    showToast("AI 连接失败：" + err.message, true);
-  }
+  document.getElementById("ai-test-status").textContent = "正在通过原生客户端测试连接…";
+  post("testAi", state.aiConfig);
 };
 
 document.getElementById("btn-bind-icloud").onclick = () => post("bindICloud");
 document.getElementById("btn-bind-onedrive").onclick = () => post("bindOneDrive");
 document.getElementById("btn-pick-sync").onclick = () => post("pickSyncDir");
+document.getElementById("btn-sync-skin").onclick = () => post("syncAppearance", { syncDir: state.syncConfig.syncDir || state.paths.syncDir });
 document.getElementById("btn-run-sync").onclick = () => post("runSync", { syncDir: state.syncConfig.syncDir || state.paths.syncDir });
 document.getElementById("cfg-autosync").onchange = e => {
   state.syncConfig.autoSyncEnabled = e.target.checked;
@@ -1871,6 +1860,10 @@ document.querySelectorAll("#sync-interval-seg .seg-btn").forEach(b => {
   };
 });
 document.getElementById("btn-reset-stats").onclick = () => post("resetTypingStats");
+document.getElementById("btn-check-updates").onclick = () => {
+  document.getElementById("update-status-text").textContent = "正在检查 GitHub 最新版本…";
+  post("checkUpdates");
+};
 document.getElementById("btn-open-github").onclick = () => post("openUrl", { url: "https://github.com/krintcal/FlowIME/releases" });
 document.getElementById("btn-reload-all").onclick = () => post("init");
 
@@ -1921,6 +1914,27 @@ if (window.chrome && window.chrome.webview) {
     } else if (msg.type === "syncDirPicked") {
       state.paths.syncDir = msg.syncDir;
       renderAdvanced();
+    } else if (msg.type === "aiTestResult") {
+      const st = document.getElementById("ai-test-status");
+      if (msg.ok) {
+        st.textContent = "连接成功 ✓ (HTTP " + msg.status + ")";
+        showToast("AI 接口连接成功");
+      } else {
+        st.textContent = "连接失败：" + (msg.error || "未知错误");
+        showToast("AI 连接失败：" + (msg.error || ""), true);
+      }
+    } else if (msg.type === "updateResult") {
+      const el = document.getElementById("update-status-text");
+      if (!msg.ok) {
+        el.textContent = "检查更新失败：" + (msg.error || "网络不可达");
+        showToast("检查更新失败：" + (msg.error || ""), true);
+      } else if (msg.hasUpdate) {
+        el.textContent = "发现新版本 " + msg.latestTag + "（当前 " + msg.current + "）— 可点击右侧 GitHub Releases 下载";
+        showToast("发现新版本 " + msg.latestTag);
+      } else {
+        el.textContent = "当前已是最新版本（" + msg.current + "，线上最新 " + (msg.latestTag || msg.current) + "）";
+        showToast("当前已是最新版本");
+      }
     } else if (msg.type === "toast") {
       showToast(msg.message, !!msg.isError);
     }

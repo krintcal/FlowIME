@@ -72,10 +72,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure & Build C++20 Core + TSF DLL + Settings App (MSVC x64)
+      - name: Configure & Build C++20 Core + TSF DLL (x64 & x86 WoW64) + Settings App
         run: |
           cmake -B build-win -A x64
           cmake --build build-win --config Release --parallel
+          cmake -B build-win-x86 -A Win32 -DFLOWIME_BUILD_WIN_SETTINGS=OFF
+          cmake --build build-win-x86 --config Release --target flowime FlowIMETSF --parallel
 
       - name: Fetch 300k+ Rime-Ice lexicon & Fcitx 3-gram ARPA LM
         shell: bash
@@ -103,10 +105,12 @@ jobs:
           $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
           iscc platforms/windows/installer/FlowIME.iss
           $portable = "build-win/portable"
-          New-Item -ItemType Directory -Force -Path "$portable/data/packs" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$portable/data/packs", "$portable/data/skins", "$portable/x86" | Out-Null
           Copy-Item build-win/Release/flowime.dll, build-win/Release/FlowIMETSF.dll, build-win/Release/FlowIMESettings.exe, build-win/Release/dict_compiler.exe $portable
+          Copy-Item build-win-x86/Release/flowime.dll, build-win-x86/Release/FlowIMETSF.dll "$portable/x86/"
           Copy-Item build-win/data/base.fdict "$portable/data/"
           Copy-Item data/packs/*.txt "$portable/data/packs/"
+          Copy-Item data/skins/*.json "$portable/data/skins/"
           Set-Content -Path "$portable/portable.txt" -Value "FlowIME Portable Mode: user data is stored in ./user_data" -Encoding UTF8
           Compress-Archive -Path "$portable/*" -DestinationPath dist/FlowIME-Windows-x64-Portable.zip -Force
 

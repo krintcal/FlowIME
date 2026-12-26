@@ -10,9 +10,11 @@
 #include <shobjidl.h>
 #include <WebView2.h>
 #include <shlwapi.h>
+#include <winhttp.h>
 #include <wrl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <climits>
 #include <limits>
@@ -26,6 +28,8 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <vector>
 
 #include "flowime_c.h"
@@ -281,7 +285,133 @@ HWND g_hwnd = nullptr;
 NOTIFYICONDATAW g_nid{};
 bool g_trayAdded = false;
 UINT g_taskbar_created = 0;
+constexpr UINT WM_APP_ASYNC_JSON = WM_APP + 2;
+constexpr char kCurrentVersion[] = "0.20.0";
+std::atomic<bool> g_windowAlive{false};
 constexpr wchar_t kSettingsUrl[] = L"https://flowime-settings.invalid/index.html";
+
+struct WinHttpHandle {
+    HINTERNET h = nullptr;
+    WinHttpHandle() = default;
+    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
+    ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
+    WinHttpHandle(const WinHttpHandle&) = delete;
+    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+    explicit operator bool() const { return h != nullptr; }
+};
+
+bool winhttp_request(const std::wstring& method,
+                     const std::string& url_utf8,
+                     const std::wstring& extra_headers,
+                     const std::string& body,
+                     int& out_status,
+                     std::string& out_body,
+                     std::string& out_error) {
+    out_status = 0;
+    out_body.clear();
+    out_error.clear();
+
+    const std::wstring url_w = utf8_to_wide(url_utf8);
+    if (url_w.empty()) { out_error = "URL 为空"; return false; }
+
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {};
+    wchar_t path[2048] = {};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+    if (!WinHttpCrackUrl(url_w.c_str(), static_cast<DWORD>(url_w.size()), 0, &uc)) {
+        out_error = "URL 格式无效";
+        return false;
+    }
+    if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
+        out_error = "仅支持 http / https 协议";
+        return false;
+    }
+
+    WinHttpHandle session(WinHttpOpen(L"FlowIME-Windows/0.20.0",
+                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) { out_error = "无法初始化 WinHTTP"; return false; }
+    WinHttpSetTimeouts(session.h, 8000, 8000, 10000, 10000);
+
+    WinHttpHandle connect(WinHttpConnect(session.h, host, uc.nPort, 0));
+    if (!connect) { out_error = "无法连接目标主机"; return false; }
+
+    const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    const wchar_t* req_path = path[0] ? path : L"/";
+    WinHttpHandle request(WinHttpOpenRequest(connect.h, method.c_str(), req_path, nullptr,
+                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+    if (!request) { out_error = "创建请求失败"; return false; }
+
+    if (!extra_headers.empty()) {
+        WinHttpAddRequestHeaders(request.h, extra_headers.c_str(), static_cast<DWORD>(extra_headers.size()),
+                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    }
+
+    const BOOL sent = WinHttpSendRequest(
+        request.h,
+        WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+        body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data()),
+        static_cast<DWORD>(body.size()),
+        static_cast<DWORD>(body.size()),
+        0);
+    if (!sent || !WinHttpReceiveResponse(request.h, nullptr)) {
+        out_error = "网络请求失败 (err " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+
+    DWORD status = 0;
+    DWORD status_sz = sizeof(status);
+    WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_ORDER, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
+    out_status = static_cast<int>(status);
+
+    constexpr size_t kMaxResp = 512 * 1024;
+    for (;;) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &avail) || avail == 0) break;
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(avail, 8192));
+        std::string buf(chunk, '\0');
+        DWORD read = 0;
+        if (!WinHttpReadData(request.h, buf.data(), chunk, &read) || read == 0) break;
+        if (out_body.size() + read > kMaxResp) {
+            out_body.append(buf.data(), kMaxResp - out_body.size());
+            break;
+        }
+        out_body.append(buf.data(), read);
+    }
+    return true;
+}
+
+bool is_semver_newer(const std::string& latest_tag, const std::string& current_ver) {
+    auto parse = [](std::string s) {
+        if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.erase(0, 1);
+        int nums[3] = {0, 0, 0};
+        size_t pos = 0;
+        for (int i = 0; i < 3 && pos < s.size(); ++i) {
+            int val = 0;
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                val = val * 10 + (s[pos] - '0');
+                ++pos;
+            }
+            nums[i] = val;
+            if (pos < s.size() && s[pos] == '.') ++pos;
+        }
+        return std::tuple<int, int, int>(nums[0], nums[1], nums[2]);
+    };
+    return parse(latest_tag) > parse(current_ver);
+}
+
+void post_async_json(HWND target, std::string json) {
+    if (!target || !g_windowAlive.load()) return;
+    auto* heap_str = new std::string(std::move(json));
+    if (!PostMessageW(target, WM_APP_ASYNC_JSON, 0, reinterpret_cast<LPARAM>(heap_str))) {
+        delete heap_str;
+    }
+}
 FlowEngineHandle* g_engine = nullptr;
 ICoreWebView2Controller* g_webviewController = nullptr;
 ICoreWebView2* g_webview = nullptr;
@@ -998,6 +1128,111 @@ void handle_web_message(const std::string& raw_json) {
         return;
     }
 
+    if (action == "testAi") {
+        const std::string endpoint = root.str("endpoint");
+        const std::string model = root.str("model", "qwen2.5:7b");
+        const std::string provider = root.str("provider", "ollama");
+        const std::string apiKey = root.str("apiKey");
+        HWND target = g_hwnd;
+        std::thread([target, endpoint, model, provider, apiKey]() {
+            std::wstring headers = L"Content-Type: application/json\r\n";
+            if (provider == "openai" && !apiKey.empty()) {
+                headers += L"Authorization: Bearer " + utf8_to_wide(apiKey) + L"\r\n";
+            }
+            const std::string req_body = "{\"model\":\"" + json_escape(model) +
+                "\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Reply OK\"}]}";
+            int status = 0;
+            std::string resp_body, err;
+            const bool ok = winhttp_request(L"POST", endpoint, headers, req_body, status, resp_body, err) &&
+                            status >= 200 && status < 300;
+            if (!ok && err.empty()) err = "HTTP " + std::to_string(status);
+            std::ostringstream oss;
+            oss << "{\"type\":\"aiTestResult\",\"ok\":" << (ok ? "true" : "false")
+                << ",\"status\":" << status
+                << ",\"error\":\"" << json_escape(err) << "\"}";
+            post_async_json(target, oss.str());
+        }).detach();
+        return;
+    }
+
+    if (action == "checkUpdates") {
+        HWND target = g_hwnd;
+        std::thread([target]() {
+            int status = 0;
+            std::string resp_body, err;
+            const bool net_ok = winhttp_request(
+                L"GET",
+                "https://api.github.com/repos/krintcal/FlowIME/releases/latest",
+                L"Accept: application/vnd.github+json\r\n",
+                "", status, resp_body, err);
+            std::ostringstream oss;
+            if (!net_ok || status != 200) {
+                if (err.empty()) err = "HTTP " + std::to_string(status);
+                oss << "{\"type\":\"updateResult\",\"ok\":false,\"error\":\"" << json_escape(err) << "\"}";
+            } else {
+                JsonVal rel;
+                JsonParser rp(resp_body);
+                if (rp.parse(rel) && rel.type == JsonVal::Type::Obj) {
+                    const std::string tag = rel.str("tag_name");
+                    const std::string html_url = rel.str("html_url", "https://github.com/krintcal/FlowIME/releases");
+                    const bool newer = !tag.empty() && is_semver_newer(tag, kCurrentVersion);
+                    oss << "{\"type\":\"updateResult\",\"ok\":true,\"hasUpdate\":" << (newer ? "true" : "false")
+                        << ",\"latestTag\":\"" << json_escape(tag)
+                        << "\",\"current\":\"v" << kCurrentVersion
+                        << "\",\"url\":\"" << json_escape(html_url) << "\"}";
+                } else {
+                    oss << "{\"type\":\"updateResult\",\"ok\":false,\"error\":\"解析版本信息失败\"}";
+                }
+            }
+            post_async_json(target, oss.str());
+        }).detach();
+        return;
+    }
+
+    if (action == "syncAppearance") {
+        namespace fs = std::filesystem;
+        std::string dir = root.str("syncDir", g_syncDir);
+        if (dir.empty()) {
+            send_toast("请先绑定同步目录（如 iCloud Drive 或 OneDrive）", true);
+            return;
+        }
+        std::error_code ec;
+        const fs::path sync_root = utf8_to_fs_path(dir);
+        fs::create_directories(sync_root, ec);
+        const fs::path cloud_file = sync_root / L"flowime_appearance.json";
+        const std::string local_ini = g_userDir + "\\appearance.ini";
+        const uint64_t cloud_mtime = flowwin::get_file_mtime_u64(flowwin::fs_path_to_utf8(cloud_file));
+        const uint64_t local_mtime = flowwin::get_file_mtime_u64(local_ini);
+
+        if (cloud_mtime > local_mtime) {
+            std::ifstream ifs(cloud_file, std::ios::binary);
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            const std::string json = ss.str();
+            JsonVal skin;
+            JsonParser sp(json);
+            if (sp.parse(skin) && skin.type == JsonVal::Type::Obj) {
+                apply_appearance_from_json(skin);
+                push_full_state();
+                send_toast("已从同步目录拉取最新外观皮肤");
+                return;
+            }
+        }
+        const fs::path tmp_file = sync_root / L"flowime_appearance.json.tmp";
+        std::ofstream ofs(tmp_file, std::ios::binary | std::ios::trunc);
+        if (ofs.is_open()) {
+            ofs << flowwin::appearance_to_json(g_appearance);
+            ofs.close();
+            if (MoveFileExW(tmp_file.c_str(), cloud_file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                send_toast("已将当前外观皮肤推送至同步目录");
+                return;
+            }
+            fs::remove(tmp_file, ec);
+        }
+        send_toast("外观同步失败，请检查同步目录权限", true);
+        return;
+    }
+
     if (action == "bindICloud") {
         if (!g_engine) return;
         std::string ic = detect_icloud_sync_dir();
@@ -1321,7 +1556,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_APP_ASYNC_JSON: {
+            std::unique_ptr<std::string> payload(reinterpret_cast<std::string*>(lp));
+            if (payload && g_webview) post_json(*payload);
+            return 0;
+        }
         case WM_DESTROY:
+            g_windowAlive.store(false);
             g_hwnd = nullptr;
             if (g_trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_trayAdded = false; }
             if (g_webview) { g_webview->Release(); g_webview = nullptr; }
@@ -1379,6 +1620,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         CoUninitialize();
         return 1;
     }
+    g_windowAlive.store(true);
     if (wc.hIcon) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
     if (wc.hIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
 

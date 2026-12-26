@@ -77,14 +77,7 @@ endif()
 
 # Windows native platform targets: TSF COM IME DLL + Modern WebView2 Settings & Playground App
 if(WIN32)
-    include(FetchContent)
-    FetchContent_Declare(
-        webview2_sdk
-        URL https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg
-        DOWNLOAD_NAME webview2_sdk.zip
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(webview2_sdk)
+    option(FLOWIME_BUILD_WIN_SETTINGS "Build Windows WebView2 Settings App" ON)
 
     add_library(FlowIMETSF SHARED
         platforms/windows/tsf/FlowIMETSF.cpp
@@ -97,38 +90,55 @@ if(WIN32)
         target_compile_options(FlowIMETSF PRIVATE /W3 /utf-8)
     endif()
 
-    set(FLOWIME_WIN_UI_HTML "${CMAKE_CURRENT_SOURCE_DIR}/platforms/windows/settings/settings_ui.html")
-    set(FLOWIME_WIN_UI_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    set(FLOWIME_WIN_UI_HPP "${FLOWIME_WIN_UI_GEN_DIR}/settings_ui_embed.hpp")
-    add_custom_command(
-        OUTPUT "${FLOWIME_WIN_UI_HPP}"
-        COMMAND ${CMAKE_COMMAND}
-            "-DINPUT_HTML=${FLOWIME_WIN_UI_HTML}"
-            "-DOUTPUT_DIR=${FLOWIME_WIN_UI_GEN_DIR}"
-            "-DOUTPUT_HPP=${FLOWIME_WIN_UI_HPP}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/platforms/windows/settings/embed_html.cmake"
-        DEPENDS "${FLOWIME_WIN_UI_HTML}" "${CMAKE_CURRENT_SOURCE_DIR}/platforms/windows/settings/embed_html.cmake"
-        COMMENT "Embedding Windows Settings HTML UI"
-    )
+    if(FLOWIME_BUILD_WIN_SETTINGS)
+        include(FetchContent)
+        FetchContent_Declare(
+            webview2_sdk
+            URL https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg
+            DOWNLOAD_NAME webview2_sdk.zip
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_MakeAvailable(webview2_sdk)
 
-    add_executable(FlowIMESettings WIN32
-        platforms/windows/settings/FlowIMESettingsWin.cpp
-        platforms/windows/resources/FlowIME.rc
-        "${FLOWIME_WIN_UI_HPP}"
-    )
-    target_include_directories(FlowIMESettings PRIVATE
-        core/include
-        platforms/windows/common
-        "${FLOWIME_WIN_UI_GEN_DIR}"
-        "${webview2_sdk_SOURCE_DIR}/build/native/include"
-    )
-    target_compile_definitions(FlowIMESettings PRIVATE FLOWIME_USE_DLL UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(FlowIMESettings PRIVATE
-        flowime
-        "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-        user32 gdi32 dwmapi comdlg32 comctl32 shell32 shlwapi ole32 uuid advapi32 version
-    )
-    if(MSVC)
-        target_compile_options(FlowIMESettings PRIVATE /W3 /utf-8)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            set(FLOWIME_WV2_ARCH "x86")
+        else()
+            set(FLOWIME_WV2_ARCH "x64")
+        endif()
+
+        set(FLOWIME_WIN_UI_HTML "${CMAKE_CURRENT_SOURCE_DIR}/platforms/windows/settings/settings_ui.html")
+        set(FLOWIME_WIN_UI_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        set(FLOWIME_WIN_UI_HPP "${FLOWIME_WIN_UI_GEN_DIR}/settings_ui_embed.hpp")
+        add_custom_command(
+            OUTPUT "${FLOWIME_WIN_UI_HPP}"
+            COMMAND ${CMAKE_COMMAND}
+                "-DINPUT_HTML=${FLOWIME_WIN_UI_HTML}"
+                "-DOUTPUT_DIR=${FLOWIME_WIN_UI_GEN_DIR}"
+                "-DOUTPUT_HPP=${FLOWIME_WIN_UI_HPP}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/platforms/windows/settings/embed_html.cmake"
+            DEPENDS "${FLOWIME_WIN_UI_HTML}" "${CMAKE_CURRENT_SOURCE_DIR}/platforms/windows/settings/embed_html.cmake"
+            COMMENT "Embedding Windows Settings HTML UI"
+        )
+
+        add_executable(FlowIMESettings WIN32
+            platforms/windows/settings/FlowIMESettingsWin.cpp
+            platforms/windows/resources/FlowIME.rc
+            "${FLOWIME_WIN_UI_HPP}"
+        )
+        target_include_directories(FlowIMESettings PRIVATE
+            core/include
+            platforms/windows/common
+            "${FLOWIME_WIN_UI_GEN_DIR}"
+            "${webview2_sdk_SOURCE_DIR}/build/native/include"
+        )
+        target_compile_definitions(FlowIMESettings PRIVATE FLOWIME_USE_DLL UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(FlowIMESettings PRIVATE
+            flowime
+            "${webview2_sdk_SOURCE_DIR}/build/native/${FLOWIME_WV2_ARCH}/WebView2LoaderStatic.lib"
+            user32 gdi32 dwmapi comdlg32 comctl32 shell32 shlwapi ole32 uuid advapi32 version winhttp
+        )
+        if(MSVC)
+            target_compile_options(FlowIMESettings PRIVATE /W3 /utf-8)
+        endif()
     endif()
 endif()

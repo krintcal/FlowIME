@@ -122,15 +122,32 @@ inline bool set_custom_data_dir_reg(const std::string& utf8_dir) {
     return ok;
 }
 
-inline bool is_portable_mode(HMODULE mod = nullptr) {
+inline std::filesystem::path resolve_install_root_path(HMODULE mod = nullptr) {
     std::error_code ec;
     auto mod_dir = utf8_to_fs_path(get_module_dir(mod));
-    return std::filesystem::exists(mod_dir / L"portable.txt", ec) ||
-           std::filesystem::is_directory(mod_dir / L"user_data", ec);
+    if (mod_dir.filename() == L"x86" || mod_dir.filename() == L"X86") {
+        auto parent = mod_dir.parent_path();
+        if (!parent.empty() && std::filesystem::is_directory(parent / L"data", ec)) {
+            return parent;
+        }
+    }
+    return mod_dir;
+}
+
+inline std::string resolve_data_dir(HMODULE mod = nullptr) {
+    return fs_path_to_utf8(resolve_install_root_path(mod) / L"data");
+}
+
+inline bool is_portable_mode(HMODULE mod = nullptr) {
+    std::error_code ec;
+    auto root = resolve_install_root_path(mod);
+    return std::filesystem::exists(root / L"portable.txt", ec) ||
+           std::filesystem::is_directory(root / L"user_data", ec);
 }
 
 inline std::string get_default_user_data_dir(HMODULE mod = nullptr) {
-    return is_portable_mode(mod) ? get_module_dir(mod) + "\\user_data" : get_default_appdata_dir(mod);
+    return is_portable_mode(mod) ? fs_path_to_utf8(resolve_install_root_path(mod) / L"user_data")
+                                 : get_default_appdata_dir(mod);
 }
 
 inline std::string get_user_data_dir(HMODULE mod = nullptr) {
