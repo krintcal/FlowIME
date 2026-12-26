@@ -26,7 +26,6 @@ targets:
           - "$(SRCROOT)/../../core/include"
         OTHER_CPLUSPLUSFLAGS:
           - "-O2"
-          - "-fno-exceptions"
     dependencies:
       - sdk: libsqlite3.tbd
 
