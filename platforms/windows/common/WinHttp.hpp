@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 #include "WinShared.hpp"
@@ -24,6 +25,14 @@ struct WinHttpHandle {
     WinHttpHandle& operator=(const WinHttpHandle&) = delete;
     explicit operator bool() const { return h != nullptr; }
 };
+
+inline bool is_loopback_host(std::wstring_view host) {
+    std::wstring lower(host);
+    for (wchar_t& ch : lower) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return lower == L"localhost" || lower == L"127.0.0.1" || lower == L"::1" || lower == L"[::1]";
+}
 
 inline bool winhttp_request(const std::wstring& method,
                             const std::string& url_utf8,
@@ -57,8 +66,12 @@ inline bool winhttp_request(const std::wstring& method,
         out_error = "仅支持 http / https 协议";
         return false;
     }
+    if (uc.nScheme == INTERNET_SCHEME_HTTP && !is_loopback_host(host)) {
+        out_error = "远程地址必须使用 HTTPS（仅本机回环地址允许 HTTP）";
+        return false;
+    }
 
-    WinHttpHandle session(WinHttpOpen(L"FlowIME-Windows/0.20.0",
+    WinHttpHandle session(WinHttpOpen(L"FlowIME-Windows/0.22.0",
                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) { out_error = "无法初始化 WinHTTP"; return false; }
@@ -72,6 +85,13 @@ inline bool winhttp_request(const std::wstring& method,
     WinHttpHandle request(WinHttpOpenRequest(connect.h, method.c_str(), req_path, nullptr,
                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!request) { out_error = "创建请求失败"; return false; }
+
+    // Prevent Authorization / Bearer token leakage across cross-origin redirects or HTTPS->HTTP downgrades
+    const bool has_auth = extra_headers.find(L"Authorization:") != std::wstring::npos ||
+                          extra_headers.find(L"authorization:") != std::wstring::npos;
+    DWORD redirect_policy = has_auth ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+                                     : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
 
     if (!extra_headers.empty()) {
         WinHttpAddRequestHeaders(request.h, extra_headers.c_str(), static_cast<DWORD>(extra_headers.size()),

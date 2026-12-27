@@ -1,8 +1,8 @@
-; FlowIME v0.20.0 Windows x64 Inno Setup Installer Script
+; FlowIME v0.22.0 Windows x64 Inno Setup Installer Script
 ; Compiles into FlowIME-Windows-x64-Setup.exe (automated in GitHub Actions)
 
 #define MyAppName "FlowIME"
-#define MyAppVersion "0.20.0"
+#define MyAppVersion "0.22.0"
 #define MyAppPublisher "FlowIME"
 #define MyAppExeName "FlowIMESettings.exe"
 

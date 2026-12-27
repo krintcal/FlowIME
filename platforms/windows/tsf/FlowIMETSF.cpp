@@ -1462,13 +1462,9 @@ public:
             };
             cand_win_.on_pin_candidate = [this](size_t idx) { edit_candidate(idx, true); };
             cand_win_.on_block_candidate = [this](size_t idx) { edit_candidate(idx, false); };
-            ai_panel_.set_hinstance(g_hInst);
+            ai_panel_.set_hinstance(g_hInst, &g_dllRefCount);
             ai_panel_.on_accept = [this](const std::string& text) {
-                if (active_ctx_) {
-                    in_key_event_ = true;
-                    write_host_text(text.c_str(), false);
-                    in_key_event_ = false;
-                }
+                accept_ai_result(text);
             };
 
             HRESULT hr = engine_ ? thread_mgr_.As(&source_) : E_FAIL;
@@ -1587,11 +1583,23 @@ public:
             if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000) &&
                 !(GetKeyState(VK_SHIFT) & 0x8000) && vk == 'A' &&
                 flowtsf::load_ai_config(user_dir_).enabled) {
-                std::string src = read_selected_text(ctx);
-                if (src.empty()) src = flowtsf::read_clipboard_utf8();
+                bool truncated = false;
+                std::wstring sel_w;
+                std::string src = read_selected_text(ctx, sel_w, truncated);
+                if (truncated) {
+                    *eaten = TRUE;
+                    return S_OK;
+                }
+                const bool from_selection = !src.empty();
+                if (!from_selection) src = flowtsf::read_clipboard_utf8();
                 const RECT caret = resolve_caret_rect(ctx, nullptr);
                 last_caret_ = caret;
-                if (!src.empty()) ai_panel_.show(src, caret, appearance_, user_dir_);
+                if (!src.empty() && ai_panel_.show(src, caret, appearance_, user_dir_)) {
+                    ai_source_ctx_ = ctx;
+                    ai_source_gen_ = focus_generation_;
+                    ai_from_selection_ = from_selection;
+                    ai_expected_sel_w_ = std::move(sel_w);
+                }
                 *eaten = TRUE;
                 return S_OK;
             }
@@ -1637,6 +1645,10 @@ private:
     ComPtr<ITfThreadMgr> thread_mgr_;
     ComPtr<ITfSource> source_;
     ComPtr<ITfContext> active_ctx_;
+    ComPtr<ITfContext> ai_source_ctx_;
+    uint64_t ai_source_gen_ = 0;
+    bool ai_from_selection_ = false;
+    std::wstring ai_expected_sel_w_;
     DWORD thread_cookie_ = TF_INVALID_COOKIE, focus_cookie_ = TF_INVALID_COOKIE;
     TfClientId client_id_ = TF_CLIENTID_NULL;
     bool keys_advised_ = false, key_foreground_ = true, thread_foreground_ = true;
@@ -1670,9 +1682,10 @@ private:
         return name;
     }
 
-    std::string read_selected_text(ITfContext* ctx) {
+    std::string read_selected_text(ITfContext* ctx, std::wstring& out_wide, bool& truncated) {
+        out_wide.clear();
+        truncated = false;
         if (!ctx) return {};
-        std::wstring wide;
         ComPtr<ITfEditSession> session;
         session.Attach(new EditSession([&](TfEditCookie ec) -> HRESULT {
             TF_SELECTION sel{};
@@ -1684,21 +1697,74 @@ private:
             range.Attach(sel.range);
             BOOL empty = TRUE;
             if (FAILED(range->IsEmpty(ec, &empty)) || empty) return S_FALSE;
-            wchar_t buf[2048] = {};
+            constexpr ULONG kCap = 2048;
+            wchar_t buf[kCap + 1] = {};
             ULONG got = 0;
-            if (SUCCEEDED(range->GetText(ec, 0, buf, static_cast<ULONG>(std::size(buf) - 1), &got)) && got > 0) {
-                wide.assign(buf, got);
+            if (SUCCEEDED(range->GetText(ec, 0, buf, kCap, &got)) && got > 0) {
+                if (got >= kCap) {
+                    truncated = true;
+                    return S_FALSE;
+                }
+                out_wide.assign(buf, got);
                 return S_OK;
             }
             return S_FALSE;
         }));
         HRESULT result = E_FAIL;
         ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READ, &result);
-        return flowwin::wide_to_utf8(wide);
+        return truncated ? std::string{} : flowwin::wide_to_utf8(out_wide);
+    }
+
+    void accept_ai_result(const std::string& utf8) {
+        auto ctx = ai_source_ctx_;
+        const uint64_t expected_gen = ai_source_gen_;
+        const bool verify_sel = ai_from_selection_;
+        const std::wstring expected_sel = ai_expected_sel_w_;
+        ai_source_ctx_.Reset();
+        ai_from_selection_ = false;
+        ai_expected_sel_w_.clear();
+
+        if (!ctx || expected_gen != focus_generation_ || !same_com_object(active_ctx_.Get(), ctx.Get())) return;
+        const std::wstring replacement = utf8_to_wide(utf8);
+        if (!utf8.empty() && replacement.empty()) return;
+
+        ComPtr<ITfEditSession> session;
+        session.Attach(new EditSession(
+            [this, self = ComPtr<ITfTextInputProcessorEx>(this), ctx, expected_gen, verify_sel, expected_sel, replacement](TfEditCookie cookie) -> HRESULT {
+                if (expected_gen != focus_generation_ || !same_com_object(active_ctx_.Get(), ctx.Get())) {
+                    return TF_E_DISCONNECTED;
+                }
+                if (verify_sel) {
+                    TF_SELECTION sel{};
+                    ULONG fetched = 0;
+                    if (FAILED(ctx->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range) {
+                        return E_FAIL;
+                    }
+                    ComPtr<ITfRange> range;
+                    range.Attach(sel.range);
+                    std::wstring current(expected_sel.size() + 2, L'\0');
+                    ULONG got = 0;
+                    if (FAILED(range->GetText(cookie, 0, current.data(), static_cast<ULONG>(current.size()), &got)) ||
+                        got != expected_sel.size() ||
+                        std::wstring_view(current.data(), got) != expected_sel) {
+                        return E_ABORT;
+                    }
+                }
+                return edit_text(ctx.Get(), cookie, replacement, false);
+            }));
+        HRESULT result = E_FAIL;
+        HRESULT requested = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READWRITE, &result);
+        if ((FAILED(requested) || FAILED(result)) && result != TS_E_READONLY && result != E_ABORT) {
+            result = E_FAIL;
+            ctx->RequestEditSession(client_id_, session.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &result);
+        }
     }
 
     void clear_focus() {
         active_ctx_.Reset();
+        ai_source_ctx_.Reset();
+        ai_from_selection_ = false;
+        ai_expected_sel_w_.clear();
         ++focus_generation_;
         shift_pending_ = 0;
         composing_ = predicting_ = digit_in_preedit_ = false;

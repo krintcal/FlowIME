@@ -62,7 +62,7 @@ NOTIFYICONDATAW g_nid{};
 bool g_trayAdded = false;
 UINT g_taskbar_created = 0;
 constexpr UINT WM_APP_ASYNC_JSON = WM_APP + 2;
-constexpr char kCurrentVersion[] = "0.20.0";
+constexpr char kCurrentVersion[] = "0.22.0";
 std::atomic<bool> g_windowAlive{false};
 std::mutex g_asyncJsonMutex;
 std::deque<std::string> g_asyncJsonQueue;

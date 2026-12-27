@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -95,7 +96,10 @@ public:
 
     ~WinAIPanel() { destroy(); }
 
-    void set_hinstance(HINSTANCE inst) { hinst_ = inst; }
+    void set_hinstance(HINSTANCE inst, std::atomic<long>* dll_ref = nullptr) {
+        hinst_ = inst;
+        dll_ref_ = dll_ref;
+    }
 
     bool is_visible() const { return visible_ && hwnd_ != nullptr; }
 
@@ -114,8 +118,7 @@ public:
             ++lead;
         }
         if (lead > 0) trimmed.erase(0, lead);
-        if (trimmed.empty()) return false;
-        if (trimmed.size() > 6000) trimmed.resize(6000);
+        if (trimmed.empty() || trimmed.size() > 6000) return false;
 
         source_utf8_ = std::move(trimmed);
         result_utf8_.clear();
@@ -140,7 +143,11 @@ public:
     }
 
     void destroy() {
-        alive_.store(false);
+        if (shared_) {
+            std::lock_guard<std::mutex> lock(shared_->mu);
+            shared_->alive = false;
+            shared_->target = nullptr;
+        }
         hide();
         if (hwnd_) {
             DestroyWindow(hwnd_);
@@ -189,16 +196,24 @@ private:
         std::string error;
     };
 
+    struct SharedState {
+        std::mutex mu;
+        bool alive = false;
+        HWND target = nullptr;
+        PendingResult pending{};
+    };
+
     inline static std::mutex class_mu_;
     inline static unsigned class_users_ = 0;
 
     HINSTANCE hinst_ = nullptr;
+    std::atomic<long>* dll_ref_ = nullptr;
     HWND hwnd_ = nullptr;
     ID2D1Factory* d2d_ = nullptr;
     IDWriteFactory* dwrite_ = nullptr;
     ID2D1DCRenderTarget* dc_rt_ = nullptr;
 
-    std::atomic<bool> alive_{false};
+    std::shared_ptr<SharedState> shared_ = std::make_shared<SharedState>();
     bool visible_ = false;
     bool loading_ = false;
     uint64_t request_gen_ = 0;
@@ -210,9 +225,6 @@ private:
     std::string result_utf8_;
     std::wstring error_w_;
     std::wstring active_tpl_name_;
-
-    std::mutex pending_mu_;
-    PendingResult pending_{};
 
     static float query_monitor_scale(HMONITOR mon) {
         using GetDpiForMonitorFn = HRESULT (WINAPI*)(HMONITOR, int, UINT*, UINT*);
@@ -258,10 +270,16 @@ private:
         const WinAIConfig cfg = cfg_;
         const std::string input = source_utf8_;
         const std::string sys_prompt = tpl.system_prompt;
-        HWND target = hwnd_;
-        WinAIPanel* self = this;
+        auto state = shared_;
+        std::atomic<long>* dll_ref = dll_ref_;
+        if (dll_ref) ++(*dll_ref);
 
-        std::thread([self, target, gen, cfg, input, sys_prompt]() {
+        std::thread([state, dll_ref, gen, cfg, input, sys_prompt]() {
+            struct DllRefGuard {
+                std::atomic<long>* ref;
+                ~DllRefGuard() { if (ref) --(*ref); }
+            } guard{dll_ref};
+
             std::wstring headers = L"Content-Type: application/json\r\n";
             if (cfg.provider == "openai" && !cfg.api_key.empty()) {
                 headers += L"Authorization: Bearer " + flowwin::utf8_to_wide(cfg.api_key) + L"\r\n";
@@ -290,10 +308,12 @@ private:
                     pr.ok = true;
                 }
             }
-            if (!self->alive_.load()) return;
+            HWND target = nullptr;
             {
-                std::lock_guard<std::mutex> lock(self->pending_mu_);
-                self->pending_ = std::move(pr);
+                std::lock_guard<std::mutex> lock(state->mu);
+                if (!state->alive || !state->target) return;
+                state->pending = std::move(pr);
+                target = state->target;
             }
             PostMessageW(target, WM_APP_AI_DONE, 0, 0);
         }).detach();
@@ -323,7 +343,11 @@ private:
                 if (--class_users_ == 0) UnregisterClassW(kClassName, hinst_);
                 return false;
             }
-            alive_.store(true);
+            {
+                std::lock_guard<std::mutex> lock(shared_->mu);
+                shared_->alive = true;
+                shared_->target = hwnd_;
+            }
         }
         if (!d2d_ && (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d_)) || !d2d_)) return false;
         if (!dwrite_ && (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -514,11 +538,12 @@ private:
         if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         if (msg == WM_DPICHANGED) return 0;
         auto* self = reinterpret_cast<WinAIPanel*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_APP_AI_DONE && self) {
+        if (msg == WM_APP_AI_DONE && self && self->shared_) {
             PendingResult pr;
             {
-                std::lock_guard<std::mutex> lock(self->pending_mu_);
-                pr = std::move(self->pending_);
+                std::lock_guard<std::mutex> lock(self->shared_->mu);
+                if (!self->shared_->alive) return 0;
+                pr = std::move(self->shared_->pending);
             }
             if (self->visible_ && pr.gen == self->request_gen_) {
                 self->loading_ = false;

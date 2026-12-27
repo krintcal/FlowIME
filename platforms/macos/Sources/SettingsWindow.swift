@@ -688,7 +688,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("FlowIME/0.20.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("FlowIME/0.22.0", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -702,11 +702,11 @@ final class SettingsViewModel: ObservableObject {
                       let data = data,
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let tag = obj["tag_name"] as? String else {
-                    self.updateStatusText = "当前已是最新本地构建（v0.20.0）"
+                    self.updateStatusText = "当前已是最新本地构建（v0.22.0）"
                     return
                 }
                 let html = obj["html_url"] as? String
-                if tag == "v0.20.0" || tag == "0.20.0" {
+                if tag == "v0.22.0" || tag == "0.22.0" {
                     self.updateStatusText = "当前已是最新版本（\(tag)）"
                 } else {
                     self.updateStatusText = "发现新版本：\(tag)"
@@ -764,27 +764,35 @@ final class SettingsViewModel: ObservableObject {
         }
         let fm = FileManager.default
         try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let cloudURL = URL(fileURLWithPath: dir).appendingPathComponent("flowime_appearance.json")
-        let lastPushKey = "FlowIME.appearanceLastSyncTs"
-        let lastSyncTs = UserDefaults.standard.double(forKey: lastPushKey)
+        let dirURL = URL(fileURLWithPath: dir).standardizedFileURL
+        let dirKey = dirURL.path
+        let cloudURL = dirURL.appendingPathComponent("flowime_appearance.json")
+        let mapKey = "FlowIME.appearanceSyncTsByDir"
+        var tsMap = UserDefaults.standard.dictionary(forKey: mapKey) as? [String: Double] ?? [:]
+        let lastSyncTs = tsMap[dirKey] ?? 0.0
 
-        if fm.fileExists(atPath: cloudURL.path),
-           let attrs = try? fm.attributesOfItem(atPath: cloudURL.path),
-           let modDate = attrs[.modificationDate] as? Date,
-           modDate.timeIntervalSince1970 > lastSyncTs + 1.0 {
-            if let json = try? String(contentsOf: cloudURL, encoding: .utf8),
-               AppearanceSettings.shared.importSkinJSON(json) {
-                UserDefaults.standard.set(modDate.timeIntervalSince1970, forKey: lastPushKey)
-                reloadAll()
-                showStatus("已从同步目录拉取最新外观皮肤")
-            } else {
-                showStatus("云端外观皮肤较新但读取或解析失败，已中止以防覆盖", isError: true)
+        if fm.fileExists(atPath: cloudURL.path) {
+            guard let attrs = try? fm.attributesOfItem(atPath: cloudURL.path),
+                  let modDate = attrs[.modificationDate] as? Date else {
+                showStatus("无法读取云端外观文件属性，已中止同步以防覆盖", isError: true)
+                return
             }
-            return
+            if lastSyncTs == 0.0 || modDate.timeIntervalSince1970 > lastSyncTs + 1.0 {
+                if let json = try? String(contentsOf: cloudURL, encoding: .utf8),
+                   AppearanceSettings.shared.importSkinJSON(json) {
+                    tsMap[dirKey] = modDate.timeIntervalSince1970
+                    UserDefaults.standard.set(tsMap, forKey: mapKey)
+                    reloadAll()
+                    showStatus("已从同步目录拉取最新外观皮肤")
+                } else {
+                    showStatus("云端外观皮肤读取或解析失败，已中止以防覆盖", isError: true)
+                }
+                return
+            }
         }
 
         let json = AppearanceSettings.shared.exportSkinJSON()
-        let tmpURL = URL(fileURLWithPath: dir).appendingPathComponent("flowime_appearance.json.tmp")
+        let tmpURL = dirURL.appendingPathComponent("flowime_appearance.json.tmp")
         do {
             try json.write(to: tmpURL, atomically: true, encoding: .utf8)
             if fm.fileExists(atPath: cloudURL.path) {
@@ -793,7 +801,8 @@ final class SettingsViewModel: ObservableObject {
                 try fm.moveItem(at: tmpURL, to: cloudURL)
             }
             let nowTs = Date().timeIntervalSince1970
-            UserDefaults.standard.set(nowTs, forKey: lastPushKey)
+            tsMap[dirKey] = nowTs
+            UserDefaults.standard.set(tsMap, forKey: mapKey)
             showStatus("已将当前外观皮肤推送至同步目录")
         } catch {
             try? fm.removeItem(at: tmpURL)
@@ -908,7 +917,7 @@ struct SettingsRootView: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("FlowIME").font(.system(size: 13.5, weight: .semibold))
-                        Text("v0.20.0").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
+                        Text("v0.22.0").font(.system(size: 10.5, design: .monospaced)).foregroundColor(.secondary)
                     }
                     Spacer()
                 }
@@ -2162,7 +2171,7 @@ struct SettingsRootView: View {
             settingsSection(title: "软件更新与诊断", footer: "诊断包仅包含系统版本、配置与崩溃堆栈日志，绝不包含个人词库或任何输入文本。") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前版本 v0.20.0").font(.system(size: 13))
+                        Text("当前版本 v0.22.0").font(.system(size: 13))
                         if !vm.updateStatusText.isEmpty {
                             Text(vm.updateStatusText).font(.system(size: 11.5)).foregroundColor(.secondary)
                         }
