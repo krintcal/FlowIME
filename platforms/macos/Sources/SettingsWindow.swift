@@ -756,6 +756,51 @@ final class SettingsViewModel: ObservableObject {
         if rep.success { reloadAll() }
     }
 
+    func syncAppearanceWithCloud() {
+        let dir = syncDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dir.isEmpty else {
+            showStatus("请先绑定同步目录（如 iCloud Drive）", isError: true)
+            return
+        }
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let cloudURL = URL(fileURLWithPath: dir).appendingPathComponent("flowime_appearance.json")
+        let lastPushKey = "FlowIME.appearanceLastSyncTs"
+        let lastSyncTs = UserDefaults.standard.double(forKey: lastPushKey)
+
+        if fm.fileExists(atPath: cloudURL.path),
+           let attrs = try? fm.attributesOfItem(atPath: cloudURL.path),
+           let modDate = attrs[.modificationDate] as? Date,
+           modDate.timeIntervalSince1970 > lastSyncTs + 1.0 {
+            if let json = try? String(contentsOf: cloudURL, encoding: .utf8),
+               AppearanceSettings.shared.importSkinJSON(json) {
+                UserDefaults.standard.set(modDate.timeIntervalSince1970, forKey: lastPushKey)
+                reloadAll()
+                showStatus("已从同步目录拉取最新外观皮肤")
+            } else {
+                showStatus("云端外观皮肤较新但读取或解析失败，已中止以防覆盖", isError: true)
+            }
+            return
+        }
+
+        let json = AppearanceSettings.shared.exportSkinJSON()
+        let tmpURL = URL(fileURLWithPath: dir).appendingPathComponent("flowime_appearance.json.tmp")
+        do {
+            try json.write(to: tmpURL, atomically: true, encoding: .utf8)
+            if fm.fileExists(atPath: cloudURL.path) {
+                _ = try fm.replaceItemAt(cloudURL, withItemAt: tmpURL)
+            } else {
+                try fm.moveItem(at: tmpURL, to: cloudURL)
+            }
+            let nowTs = Date().timeIntervalSince1970
+            UserDefaults.standard.set(nowTs, forKey: lastPushKey)
+            showStatus("已将当前外观皮肤推送至同步目录")
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+            showStatus("外观同步失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
     func pickSyncDirectory() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -1997,6 +2042,7 @@ struct SettingsRootView: View {
                             .textFieldStyle(.roundedBorder)
                             .onSubmit { vm.pushSyncConfig() }
                         Button("选择...") { vm.pickSyncDirectory() }.buttonStyle(.bordered)
+                        Button("同步外观") { vm.syncAppearanceWithCloud() }.buttonStyle(.bordered)
                         Button("立即同步") { vm.runCrdtSync() }.buttonStyle(.borderedProminent).tint(accentSwiftUI)
                     }
                     HStack(spacing: 8) {

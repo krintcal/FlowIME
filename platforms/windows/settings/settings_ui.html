@@ -1066,16 +1066,20 @@
         </div>
 
         <div class="section">
-          <div class="section-title">分应用默认中英文</div>
+          <div class="section-title">
+            <span>分应用默认中英文</span>
+            <button class="btn btn-sm" id="btn-refresh-apps">扫描运行中应用</button>
+          </div>
           <div class="card">
             <div class="inline-form">
-              <input type="text" id="ar-app" placeholder="应用进程名（如 Code.exe / WindowsTerminal.exe）" />
+              <input type="text" id="ar-app" placeholder="应用进程名（如 code.exe / windowsterminal.exe）" />
               <select id="ar-mode" style="min-width:100px;">
                 <option value="false">默认英文</option>
                 <option value="true">默认中文</option>
               </select>
               <button class="btn btn-sm btn-primary" id="btn-add-ar">添加</button>
             </div>
+            <div id="running-apps-bar" style="display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 10px;"></div>
             <div class="scroll-list" id="ar-list"></div>
           </div>
         </div>
@@ -1110,6 +1114,13 @@
                 <button class="btn btn-sm" id="btn-open-userdata">打开数据目录</button>
                 <button class="btn btn-sm" id="btn-reset-datadir">恢复默认</button>
               </div>
+            </div>
+            <div class="row">
+              <div class="row-info">
+                <div class="row-label">32 位程序兼容（WoW64 TSF）</div>
+                <div class="row-sub" id="wow64-status-text">检测中…</div>
+              </div>
+              <button class="btn btn-sm" id="btn-register-wow64">注册 32 位支持</button>
             </div>
           </div>
         </div>
@@ -1168,8 +1179,8 @@
           <div class="card">
             <div class="row">
               <div class="row-info">
-                <div class="row-label">启用可选 AI 快捷增强</div>
-                <div class="row-sub">日常输入 100% 离线零上报；仅在主动触发时调用本地 Ollama 或自带 Key API</div>
+                <div class="row-label">启用可选 AI 快捷增强（全局快捷键 Ctrl + Alt + A）</div>
+                <div class="row-sub">日常输入 100% 离线零上报；仅在按 Ctrl+Alt+A 主动唤起浮窗时调用本地 Ollama 或自带 Key API</div>
               </div>
               <label class="switch"><input type="checkbox" id="ai-enabled"><span class="slider"></span></label>
             </div>
@@ -1209,6 +1220,7 @@
               </div>
               <div class="btn-group">
                 <button class="btn btn-sm" id="btn-check-updates">检查更新</button>
+                <button class="btn btn-sm btn-primary" id="btn-download-update" style="display:none;">下载安装包</button>
                 <button class="btn btn-sm" id="btn-open-github">GitHub Releases</button>
                 <button class="btn btn-sm" id="btn-reload-all">刷新</button>
               </div>
@@ -1267,6 +1279,9 @@ const state = {
   aiConfig: { enabled: false, provider: "ollama", endpoint: "http://127.0.0.1:11434/api/chat", model: "qwen2.5:7b", apiKey: "" },
   oneDriveSyncDir: "",
   stats: {}, typingStats: {}, packs: [], userWords: [], blockedWords: [], snippets: [], appRules: [],
+  runningApps: [],
+  wow64: { available: false, registered: false },
+  latestDownloadUrl: "",
   pgOutput: "",
 };
 
@@ -1859,6 +1874,39 @@ document.querySelectorAll("#sync-interval-seg .seg-btn").forEach(b => {
     });
   };
 });
+function renderRunningApps() {
+  const bar = document.getElementById("running-apps-bar");
+  if (!bar) return;
+  if (!state.runningApps || !state.runningApps.length) {
+    bar.innerHTML = `<span style="font-size:11.5px;color:var(--text-3);">点击右上角「扫描运行中应用」快速点选进程名</span>`;
+    return;
+  }
+  bar.innerHTML = state.runningApps.slice(0, 14).map(app =>
+    `<button class="btn btn-sm" style="padding:2px 8px;font-size:11px;" data-app="${esc(app)}" onclick="document.getElementById('ar-app').value=this.dataset.app">+ ${esc(app)}</button>`
+  ).join("");
+}
+
+function renderWow64() {
+  const txt = document.getElementById("wow64-status-text");
+  const btn = document.getElementById("btn-register-wow64");
+  if (!txt || !btn) return;
+  if (state.wow64 && state.wow64.registered) {
+    txt.textContent = "已注册 · 32 位与 64 位 Windows 程序均可调用 FlowIME";
+    btn.textContent = "重新注册";
+  } else if (state.wow64 && state.wow64.available) {
+    txt.textContent = "已部署 x86\\FlowIMETSF.dll，尚未注册 32 位 COM（点击右侧一键注册）";
+    btn.textContent = "注册 32 位支持";
+  } else {
+    txt.textContent = "当前仅部署 64 位 TSF（升级至最新完整包后支持 32 位）";
+    btn.textContent = "注册 32 位支持";
+  }
+}
+
+document.getElementById("btn-refresh-apps").onclick = () => post("refreshRunningApps");
+document.getElementById("btn-register-wow64").onclick = () => post("registerWow64");
+document.getElementById("btn-download-update").onclick = () => {
+  if (state.latestDownloadUrl) post("openUrl", { url: state.latestDownloadUrl });
+};
 document.getElementById("btn-reset-stats").onclick = () => post("resetTypingStats");
 document.getElementById("btn-check-updates").onclick = () => {
   document.getElementById("update-status-text").textContent = "正在检查 GitHub 最新版本…";
@@ -1886,9 +1934,15 @@ if (window.chrome && window.chrome.webview) {
       state.blockedWords = msg.blockedWords || [];
       state.snippets = msg.snippets || [];
       state.appRules = msg.appRules || [];
+      state.runningApps = msg.runningApps || [];
+      state.wow64 = msg.wow64 || { available: false, registered: false };
       document.getElementById("cfg-ctx-adaptive").checked = state.activeContext.enabled !== false;
       document.getElementById("ctx-adaptive-desc").textContent = "当前识别：" + (state.activeContext.label || "通用语境");
-      renderConfig(); renderAppearance(); renderLexicon(); renderRules(); renderAdvanced(); renderAiConfig();
+      renderConfig(); renderAppearance(); renderLexicon(); renderRules(); renderRunningApps(); renderAdvanced(); renderWow64(); renderAiConfig();
+    } else if (msg.type === "runningApps") {
+      state.runningApps = msg.items || [];
+      renderRunningApps();
+      showToast("已扫描 " + state.runningApps.length + " 个运行中应用");
     } else if (msg.type === "winState") {
       document.getElementById("win-max-svg").innerHTML = msg.maximized
         ? '<rect x="1.5" y="3" width="5.5" height="5.5" rx="0.8" stroke="currentColor" stroke-width="1.1"/><path d="M3.5 3V2a.8.8 0 0 1 .8-.8h4.2a.8.8 0 0 1 .8.8v4.2a.8.8 0 0 1-.8.8H7" stroke="currentColor" stroke-width="1.1"/>'
@@ -1925,13 +1979,18 @@ if (window.chrome && window.chrome.webview) {
       }
     } else if (msg.type === "updateResult") {
       const el = document.getElementById("update-status-text");
+      const dlBtn = document.getElementById("btn-download-update");
       if (!msg.ok) {
+        if (dlBtn) dlBtn.style.display = "none";
         el.textContent = "检查更新失败：" + (msg.error || "网络不可达");
         showToast("检查更新失败：" + (msg.error || ""), true);
       } else if (msg.hasUpdate) {
-        el.textContent = "发现新版本 " + msg.latestTag + "（当前 " + msg.current + "）— 可点击右侧 GitHub Releases 下载";
+        state.latestDownloadUrl = msg.downloadUrl || msg.url || "https://github.com/krintcal/FlowIME/releases";
+        if (dlBtn) dlBtn.style.display = "";
+        el.textContent = "发现新版本 " + msg.latestTag + "（当前 " + msg.current + "）";
         showToast("发现新版本 " + msg.latestTag);
       } else {
+        if (dlBtn) dlBtn.style.display = "none";
         el.textContent = "当前已是最新版本（" + msg.current + "，线上最新 " + (msg.latestTag || msg.current) + "）";
         showToast("当前已是最新版本");
       }

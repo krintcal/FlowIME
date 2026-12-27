@@ -98,6 +98,8 @@ jobs:
             --arpa data/external/lm/lm_sc.arpa `
             --out build-win/data/base.fdict
           ./build-win/Release/test_core.exe build-win/data data/sample_import_tech.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build-win/Release/bench_mega_stress.exe build-win/data
 
       - name: Build Windows Installer (Inno Setup) & Portable ZIP
         shell: pwsh

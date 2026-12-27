@@ -30,6 +30,7 @@
 #include <vector>
 #include "flowime_c.h"
 #include "../common/WinShared.hpp"
+#include "WinAIPanel.hpp"
 
 // {B8E5F412-9C7A-4D81-A342-61E9F4D8C101}
 static const CLSID CLSID_FlowIMETextService = {
@@ -1409,6 +1410,7 @@ public:
         cand_win_.owner = static_cast<ITfTextInputProcessorEx*>(this);
     }
     ~FlowTextService() {
+        ai_panel_.destroy();
         cand_win_.destroy();
         mode_win_.destroy();
         flow_engine_destroy(engine_);
@@ -1460,6 +1462,14 @@ public:
             };
             cand_win_.on_pin_candidate = [this](size_t idx) { edit_candidate(idx, true); };
             cand_win_.on_block_candidate = [this](size_t idx) { edit_candidate(idx, false); };
+            ai_panel_.set_hinstance(g_hInst);
+            ai_panel_.on_accept = [this](const std::string& text) {
+                if (active_ctx_) {
+                    in_key_event_ = true;
+                    write_host_text(text.c_str(), false);
+                    in_key_event_ = false;
+                }
+            };
 
             HRESULT hr = engine_ ? thread_mgr_.As(&source_) : E_FAIL;
             if (SUCCEEDED(hr)) {
@@ -1500,6 +1510,7 @@ public:
         source_.Reset();
         thread_mgr_.Reset();
         client_id_ = TF_CLIENTID_NULL;
+        ai_panel_.destroy();
         cand_win_.destroy();
         mode_win_.destroy();
         if (engine_busy_) retire_engine_ = true;
@@ -1543,6 +1554,16 @@ public:
         *eaten = FALSE;
         try {
             if (!prepare_key(ctx)) return S_OK;
+            if (ai_panel_.is_visible()) {
+                *eaten = ai_panel_.handle_key(vk, false) ? TRUE : FALSE;
+                return S_OK;
+            }
+            if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000) &&
+                !(GetKeyState(VK_SHIFT) & 0x8000) && vk == 'A' &&
+                flowtsf::load_ai_config(user_dir_).enabled) {
+                *eaten = TRUE;
+                return S_OK;
+            }
             const auto key = key_down(vk, lp);
             if (!key.handle && predicting_ && !composing_ &&
                 !is_shift(vk) && vk != VK_CONTROL && vk != VK_LCONTROL && vk != VK_RCONTROL &&
@@ -1559,6 +1580,21 @@ public:
         *eaten = FALSE;
         try {
             if (!prepare_key(ctx)) return S_OK;
+            if (ai_panel_.is_visible()) {
+                *eaten = ai_panel_.handle_key(vk, true) ? TRUE : FALSE;
+                return S_OK;
+            }
+            if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000) &&
+                !(GetKeyState(VK_SHIFT) & 0x8000) && vk == 'A' &&
+                flowtsf::load_ai_config(user_dir_).enabled) {
+                std::string src = read_selected_text(ctx);
+                if (src.empty()) src = flowtsf::read_clipboard_utf8();
+                const RECT caret = resolve_caret_rect(ctx, nullptr);
+                last_caret_ = caret;
+                if (!src.empty()) ai_panel_.show(src, caret, appearance_, user_dir_);
+                *eaten = TRUE;
+                return S_OK;
+            }
             const auto key = key_down(vk, lp);
             if (!key.handle) return S_OK;
             const char text[] = {key.text, '\0'};
@@ -1607,6 +1643,7 @@ private:
     FlowEngineHandle* engine_ = nullptr;
     WinCandidateWindow cand_win_;
     WinModeIndicator mode_win_;
+    flowtsf::WinAIPanel ai_panel_;
     WinAppearance appearance_{};
     std::string user_dir_;
     std::string host_app_id_;
@@ -1633,12 +1670,40 @@ private:
         return name;
     }
 
+    std::string read_selected_text(ITfContext* ctx) {
+        if (!ctx) return {};
+        std::wstring wide;
+        ComPtr<ITfEditSession> session;
+        session.Attach(new EditSession([&](TfEditCookie ec) -> HRESULT {
+            TF_SELECTION sel{};
+            ULONG fetched = 0;
+            if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range) {
+                return S_FALSE;
+            }
+            ComPtr<ITfRange> range;
+            range.Attach(sel.range);
+            BOOL empty = TRUE;
+            if (FAILED(range->IsEmpty(ec, &empty)) || empty) return S_FALSE;
+            wchar_t buf[2048] = {};
+            ULONG got = 0;
+            if (SUCCEEDED(range->GetText(ec, 0, buf, static_cast<ULONG>(std::size(buf) - 1), &got)) && got > 0) {
+                wide.assign(buf, got);
+                return S_OK;
+            }
+            return S_FALSE;
+        }));
+        HRESULT result = E_FAIL;
+        ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READ, &result);
+        return flowwin::wide_to_utf8(wide);
+    }
+
     void clear_focus() {
         active_ctx_.Reset();
         ++focus_generation_;
         shift_pending_ = 0;
         composing_ = predicting_ = digit_in_preedit_ = false;
         cand_count_ = 0;
+        ai_panel_.hide();
         cand_win_.hide();
         mode_win_.hide();
         last_caret_ = RECT{100, 100, 102, 120};

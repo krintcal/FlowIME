@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -165,6 +166,58 @@ std::string detect_icloud_sync_dir() {
     return "";
 }
 
+bool is_wow64_tsf_registered() {
+    DWORD bytes = 0;
+    return RegGetValueW(
+        HKEY_LOCAL_MACHINE,
+        L"SOFTWARE\\WOW6432Node\\Classes\\CLSID\\{B8E5F412-9C7A-4D81-A342-61E9F4D8C101}\\InprocServer32",
+        nullptr, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) == ERROR_SUCCESS && bytes > sizeof(wchar_t);
+}
+
+bool is_wow64_dll_present() {
+    std::error_code ec;
+    return std::filesystem::exists(utf8_to_fs_path(g_installDir + "\\x86\\FlowIMETSF.dll"), ec);
+}
+
+std::string list_running_apps_json() {
+    std::set<std::string> apps;
+    struct Ctx { std::set<std::string>* out; };
+    Ctx ctx{&apps};
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        if (!IsWindowVisible(hwnd) || GetWindowTextLengthW(hwnd) == 0) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (!pid) return TRUE;
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!proc) return TRUE;
+        wchar_t path[MAX_PATH] = {};
+        DWORD sz = MAX_PATH;
+        if (QueryFullProcessImageNameW(proc, 0, path, &sz) && sz > 0) {
+            std::string name = wide_to_utf8(std::filesystem::path(path).filename().wstring());
+            for (char& ch : name) {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            if (!name.empty() && name != "flowimesettings.exe" && name != "explorer.exe" &&
+                name != "applicationframehost.exe" && name != "textinputhost.exe") {
+                reinterpret_cast<Ctx*>(lp)->out->insert(std::move(name));
+            }
+        }
+        CloseHandle(proc);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+
+    std::ostringstream oss;
+    oss << "[";
+    bool first = true;
+    for (const auto& name : apps) {
+        if (!first) oss << ",";
+        first = false;
+        oss << "\"" << json_escape(name) << "\"";
+    }
+    oss << "]";
+    return oss.str();
+}
+
 void push_full_state(const std::string& user_word_query = "") {
     if (!g_engine) return;
     FlowConfigC cfg = flow_engine_get_config(g_engine);
@@ -203,6 +256,9 @@ void push_full_state(const std::string& user_word_query = "") {
         << ",\"aiConfig\":" << aiCfgJson
         << ",\"oneDriveSyncDir\":\"" << json_escape(oneDriveDir) << "\""
         << ",\"iCloudSyncDir\":\"" << json_escape(iCloudDir) << "\""
+        << ",\"wow64\":{\"available\":" << (is_wow64_dll_present() ? "true" : "false")
+        << ",\"registered\":" << (is_wow64_tsf_registered() ? "true" : "false") << "}"
+        << ",\"runningApps\":" << list_running_apps_json()
         << ",\"appearance\":" << flowwin::appearance_to_json(g_appearance)
         << ",\"paths\":{\"installDir\":\"" << json_escape(g_installDir)
         << "\",\"userDir\":\"" << json_escape(g_userDir)
@@ -819,6 +875,29 @@ void handle_web_message(const std::string& raw_json) {
         return;
     }
 
+    if (action == "refreshRunningApps") {
+        post_json("{\"type\":\"runningApps\",\"items\":" + list_running_apps_json() + "}");
+        return;
+    }
+
+    if (action == "registerWow64") {
+        const std::string x86_dll = g_installDir + "\\x86\\FlowIMETSF.dll";
+        std::error_code ec;
+        if (!std::filesystem::exists(utf8_to_fs_path(x86_dll), ec)) {
+            send_toast("未找到 x86\\FlowIMETSF.dll，请先更新到 v0.20+ 完整版", true);
+            return;
+        }
+        const std::wstring params = L"/s \"" + utf8_to_wide(x86_dll) + L"\"";
+        HINSTANCE res = ShellExecuteW(g_hwnd, L"runas", L"C:\\Windows\\SysWOW64\\regsvr32.exe",
+                                      params.c_str(), nullptr, SW_HIDE);
+        if (reinterpret_cast<INT_PTR>(res) > 32) {
+            send_toast("已请求管理员注册 32 位 WoW64 TSF 支持，请点击刷新确认状态");
+        } else {
+            send_toast("未完成 32 位注册（已取消或权限不足）", true);
+        }
+        return;
+    }
+
     if (action == "checkUpdates") {
         HWND target = g_hwnd;
         std::thread([target]() {
@@ -839,10 +918,21 @@ void handle_web_message(const std::string& raw_json) {
                 if (rp.parse(rel) && rel.type == JsonVal::Type::Obj) {
                     const std::string tag = rel.str("tag_name");
                     const std::string html_url = rel.str("html_url", "https://github.com/krintcal/FlowIME/releases");
+                    std::string setup_url = html_url;
+                    if (const auto* assets = rel.get("assets"); assets && assets->type == JsonVal::Type::Arr) {
+                        for (const auto& a : assets->arr) {
+                            const std::string aname = a.str("name");
+                            if (aname.find("Windows-x64-Setup.exe") != std::string::npos) {
+                                const std::string dl = a.str("browser_download_url");
+                                if (!dl.empty()) { setup_url = dl; break; }
+                            }
+                        }
+                    }
                     const bool newer = !tag.empty() && is_semver_newer(tag, kCurrentVersion);
                     oss << "{\"type\":\"updateResult\",\"ok\":true,\"hasUpdate\":" << (newer ? "true" : "false")
                         << ",\"latestTag\":\"" << json_escape(tag)
                         << "\",\"current\":\"v" << kCurrentVersion
+                        << "\",\"downloadUrl\":\"" << json_escape(setup_url)
                         << "\",\"url\":\"" << json_escape(html_url) << "\"}";
                 } else {
                     oss << "{\"type\":\"updateResult\",\"ok\":false,\"error\":\"解析版本信息失败\"}";

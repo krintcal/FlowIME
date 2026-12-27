@@ -397,6 +397,13 @@ void FlowEngine::recompute_candidates() {
     user_db_.lookup_snippets(raw_buffer_, snips);
     for (const auto& s : snips) {
         std::string expanded = s.is_dynamic ? extensions_.expand_snippet_template(s.expansion) : s.expansion;
+        if (s.is_dynamic && !clipboard_items_.empty()) {
+            size_t pos = 0;
+            while ((pos = expanded.find("$clipboard", pos)) != std::string::npos) {
+                expanded.replace(pos, 10, clipboard_items_.front());
+                pos += clipboard_items_.front().size();
+            }
+        }
         CandidateItem ci;
         ci.text = expanded;
         ci.commit_text = expanded;
@@ -408,6 +415,14 @@ void FlowEngine::recompute_candidates() {
     }
 
     for (auto& c : decoded) all_candidates_.push_back(std::move(c));
+
+    // Double Pinyin reverse-lookup full-pinyin hint when no higher-priority hint is active
+    if (active_aux_hint_.empty() && config_.schema != InputSchema::FullPinyin && !all_candidates_.empty()) {
+        const auto& top = all_candidates_[0];
+        if (!top.pinyin_key.empty() && top.source != CandidateSource::English && top.source != CandidateSource::Raw) {
+            active_aux_hint_ = "全拼: " + top.pinyin_key;
+        }
+    }
 
     // 5. Emoji semantic recall
     if (config_.emoji_suggestions && !has_aux_semi && !all_candidates_.empty()) {

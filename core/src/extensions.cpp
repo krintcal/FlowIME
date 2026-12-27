@@ -449,13 +449,16 @@ std::string ExtensionEngine::expand_snippet_template(std::string_view tmpl) cons
     localtime_r(&t, &local_tm);
 #endif
 
-    char buf_year[8], buf_month[8], buf_day[8], buf_date[32], buf_time[32], buf_dt[64];
+    char buf_year[8], buf_month[8], buf_day[8], buf_ym[16], buf_date[32], buf_date_cn[48], buf_time[32], buf_dt[64], buf_iso[64];
     std::snprintf(buf_year, sizeof(buf_year), "%04d", local_tm.tm_year + 1900);
     std::snprintf(buf_month, sizeof(buf_month), "%02d", local_tm.tm_mon + 1);
     std::snprintf(buf_day, sizeof(buf_day), "%02d", local_tm.tm_mday);
+    std::snprintf(buf_ym, sizeof(buf_ym), "%04d-%02d", local_tm.tm_year + 1900, local_tm.tm_mon + 1);
     std::snprintf(buf_date, sizeof(buf_date), "%04d-%02d-%02d", local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday);
+    std::snprintf(buf_date_cn, sizeof(buf_date_cn), "%04d年%d月%d日", local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday);
     std::snprintf(buf_time, sizeof(buf_time), "%02d:%02d:%02d", local_tm.tm_hour, local_tm.tm_min, local_tm.tm_sec);
     std::snprintf(buf_dt, sizeof(buf_dt), "%s %s", buf_date, buf_time);
+    std::snprintf(buf_iso, sizeof(buf_iso), "%sT%s", buf_date, buf_time);
 
     static const char* kWeekdays[] = {"星期日","星期一","星期二","星期三","星期四","星期五","星期六"};
     const char* weekday = kWeekdays[local_tm.tm_wday % 7];
@@ -469,9 +472,13 @@ std::string ExtensionEngine::expand_snippet_template(std::string_view tmpl) cons
         }
     };
 
+    replace_all("$timestamp", buf_dt);
     replace_all("$datetime", buf_dt);
+    replace_all("$iso", buf_iso);
+    replace_all("$date_cn", buf_date_cn);
     replace_all("$date", buf_date);
     replace_all("$time", buf_time);
+    replace_all("$ym", buf_ym);
     replace_all("$year", buf_year);
     replace_all("$month", buf_month);
     replace_all("$day", buf_day);
