@@ -35,251 +35,24 @@
 #include <vector>
 
 #include "flowime_c.h"
+#include "flowime/json_util.hpp"
 #include "flowime/utf8_path.hpp"
 #include "../common/WinShared.hpp"
+#include "../common/WinJson.hpp"
+#include "../common/WinHttp.hpp"
 #include "settings_ui_embed.hpp"
 
 namespace {
 
+using flowime::json_escape;
+using flowwin::JsonParser;
+using flowwin::JsonVal;
 using flowwin::WinAppearance;
+using flowwin::is_semver_newer;
 using flowwin::utf8_to_fs_path;
 using flowwin::utf8_to_wide;
 using flowwin::wide_to_utf8;
-
-// ---------- Minimal self-contained UTF-8 JSON parser ----------
-struct JsonVal {
-    enum class Type { Null, Bool, Num, Str, Arr, Obj };
-    Type type = Type::Null;
-    bool b = false;
-    double n = 0.0;
-    std::string s;
-    std::vector<JsonVal> arr;
-    std::map<std::string, JsonVal> obj;
-
-    const JsonVal* get(const std::string& k) const {
-        if (type != Type::Obj) return nullptr;
-        auto it = obj.find(k);
-        return it == obj.end() ? nullptr : &it->second;
-    }
-    std::string str(const std::string& k, const std::string& def = "") const {
-        auto* v = get(k);
-        return (v && v->type == Type::Str) ? v->s : def;
-    }
-    double num(const std::string& k, double def = 0.0) const {
-        auto* v = get(k);
-        return (v && v->type == Type::Num) ? v->n : def;
-    }
-    int integer(const std::string& k, int def = 0) const {
-        double v = num(k, static_cast<double>(def));
-        return static_cast<int>(std::round(std::clamp(v, static_cast<double>(INT_MIN), static_cast<double>(INT_MAX))));
-    }
-    uint32_t u32(const std::string& k, uint32_t def = 0) const {
-        double v = num(k, static_cast<double>(def));
-        return static_cast<uint32_t>(std::round(std::clamp(v, 0.0, static_cast<double>(UINT32_MAX))));
-    }
-    bool boolean(const std::string& k, bool def = false) const {
-        auto* v = get(k);
-        return (v && v->type == Type::Bool) ? v->b : def;
-    }
-};
-
-class JsonParser {
-public:
-    explicit JsonParser(std::string_view src) : src_(src) {}
-    bool parse(JsonVal& out) {
-        skip_ws();
-        if (!parse_val(out, 0)) return false;
-        skip_ws();
-        return pos_ == src_.size();
-    }
-
-private:
-    std::string_view src_;
-    size_t pos_ = 0;
-
-    void skip_ws() {
-        while (pos_ < src_.size() && (src_[pos_] == ' ' || src_[pos_] == '\t' || src_[pos_] == '\r' || src_[pos_] == '\n')) {
-            ++pos_;
-        }
-    }
-
-    static void append_utf8(std::string& out, uint32_t cp) {
-        if (cp <= 0x7F) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp <= 0x7FF) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp <= 0xFFFF) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
-    }
-
-    bool parse_hex4(uint32_t& out) {
-        if (pos_ + 4 > src_.size()) return false;
-        out = 0;
-        for (int i = 0; i < 4; ++i) {
-            char c = src_[pos_++];
-            out <<= 4;
-            if (c >= '0' && c <= '9') out |= static_cast<uint32_t>(c - '0');
-            else if (c >= 'a' && c <= 'f') out |= static_cast<uint32_t>(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') out |= static_cast<uint32_t>(c - 'A' + 10);
-            else return false;
-        }
-        return true;
-    }
-
-    bool parse_str(std::string& out) {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return false;
-        ++pos_;
-        out.clear();
-        while (pos_ < src_.size()) {
-            char c = src_[pos_++];
-            if (c == '"') return true;
-            if (c == '\\') {
-                if (pos_ >= src_.size()) return false;
-                char e = src_[pos_++];
-                switch (e) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    case 'u': {
-                        uint32_t cp = 0;
-                        if (!parse_hex4(cp)) return false;
-                        if (cp >= 0xD800 && cp <= 0xDBFF && pos_ + 2 <= src_.size() && src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
-                            pos_ += 2;
-                            uint32_t lo = 0;
-                            if (!parse_hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return false;
-                            cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
-                        }
-                        if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-                        append_utf8(out, cp);
-                        break;
-                    }
-                    default: return false;
-                }
-            } else {
-                if (static_cast<unsigned char>(c) < 0x20) return false;
-                out.push_back(c);
-            }
-        }
-        return false;
-    }
-
-    bool parse_val(JsonVal& out, unsigned depth) {
-        if (depth >= 64) return false;
-        skip_ws();
-        if (pos_ >= src_.size()) return false;
-        char c = src_[pos_];
-        if (c == '"') {
-            out.type = JsonVal::Type::Str;
-            return parse_str(out.s);
-        }
-        if (c == '{') {
-            out.type = JsonVal::Type::Obj;
-            ++pos_;
-            skip_ws();
-            if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
-            while (pos_ < src_.size()) {
-                skip_ws();
-                std::string k;
-                if (!parse_str(k)) return false;
-                skip_ws();
-                if (pos_ >= src_.size() || src_[pos_] != ':') return false;
-                ++pos_;
-                JsonVal v;
-                if (!parse_val(v, depth + 1)) return false;
-                if (!out.obj.emplace(std::move(k), std::move(v)).second) return false;
-                skip_ws();
-                if (pos_ < src_.size() && src_[pos_] == ',') { ++pos_; continue; }
-                if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
-                return false;
-            }
-            return false;
-        }
-        if (c == '[') {
-            out.type = JsonVal::Type::Arr;
-            ++pos_;
-            skip_ws();
-            if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
-            while (pos_ < src_.size()) {
-                JsonVal v;
-                if (!parse_val(v, depth + 1)) return false;
-                out.arr.push_back(std::move(v));
-                skip_ws();
-                if (pos_ < src_.size() && src_[pos_] == ',') { ++pos_; continue; }
-                if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
-                return false;
-            }
-            return false;
-        }
-        if (src_.substr(pos_, 4) == "true") { out.type = JsonVal::Type::Bool; out.b = true; pos_ += 4; return true; }
-        if (src_.substr(pos_, 5) == "false") { out.type = JsonVal::Type::Bool; out.b = false; pos_ += 5; return true; }
-        if (src_.substr(pos_, 4) == "null") { out.type = JsonVal::Type::Null; pos_ += 4; return true; }
-        if (c == '-' || (c >= '0' && c <= '9')) {
-            const size_t start = pos_;
-            auto digit = [&] { return pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9'; };
-            if (c == '-') ++pos_;
-            if (!digit()) return false;
-            if (src_[pos_] == '0') ++pos_;
-            else while (digit()) ++pos_;
-            if (pos_ < src_.size() && src_[pos_] == '.') {
-                ++pos_;
-                if (!digit()) return false;
-                while (digit()) ++pos_;
-            }
-            if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
-                ++pos_;
-                if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
-                if (!digit()) return false;
-                while (digit()) ++pos_;
-            }
-            const auto end = src_.data() + pos_;
-            const auto result = std::from_chars(src_.data() + start, end, out.n);
-            if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(out.n)) return false;
-            out.type = JsonVal::Type::Num;
-            return true;
-        }
-        return false;
-    }
-};
-
-std::string json_escape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-                break;
-        }
-    }
-    return out;
-}
+using flowwin::winhttp_request;
 
 // ---------- App State ----------
 constexpr UINT WM_TRAYICON = WM_APP + 10;
@@ -293,121 +66,6 @@ std::atomic<bool> g_windowAlive{false};
 std::mutex g_asyncJsonMutex;
 std::deque<std::string> g_asyncJsonQueue;
 constexpr wchar_t kSettingsUrl[] = L"https://flowime-settings.invalid/index.html";
-
-struct WinHttpHandle {
-    HINTERNET h = nullptr;
-    WinHttpHandle() = default;
-    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
-    ~WinHttpHandle() { if (h) WinHttpCloseHandle(h); }
-    WinHttpHandle(const WinHttpHandle&) = delete;
-    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
-    explicit operator bool() const { return h != nullptr; }
-};
-
-bool winhttp_request(const std::wstring& method,
-                     const std::string& url_utf8,
-                     const std::wstring& extra_headers,
-                     const std::string& body,
-                     int& out_status,
-                     std::string& out_body,
-                     std::string& out_error) {
-    out_status = 0;
-    out_body.clear();
-    out_error.clear();
-
-    const std::wstring url_w = utf8_to_wide(url_utf8);
-    if (url_w.empty()) { out_error = "URL 为空"; return false; }
-
-    URL_COMPONENTS uc{};
-    uc.dwStructSize = sizeof(uc);
-    wchar_t host[256] = {};
-    wchar_t path[2048] = {};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = static_cast<DWORD>(std::size(host));
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = static_cast<DWORD>(std::size(path));
-    if (!WinHttpCrackUrl(url_w.c_str(), static_cast<DWORD>(url_w.size()), 0, &uc)) {
-        out_error = "URL 格式无效";
-        return false;
-    }
-    if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
-        out_error = "仅支持 http / https 协议";
-        return false;
-    }
-
-    WinHttpHandle session(WinHttpOpen(L"FlowIME-Windows/0.20.0",
-                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session) { out_error = "无法初始化 WinHTTP"; return false; }
-    WinHttpSetTimeouts(session.h, 8000, 8000, 10000, 10000);
-
-    WinHttpHandle connect(WinHttpConnect(session.h, host, uc.nPort, 0));
-    if (!connect) { out_error = "无法连接目标主机"; return false; }
-
-    const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    const wchar_t* req_path = path[0] ? path : L"/";
-    WinHttpHandle request(WinHttpOpenRequest(connect.h, method.c_str(), req_path, nullptr,
-                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-    if (!request) { out_error = "创建请求失败"; return false; }
-
-    if (!extra_headers.empty()) {
-        WinHttpAddRequestHeaders(request.h, extra_headers.c_str(), static_cast<DWORD>(extra_headers.size()),
-                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    }
-
-    const BOOL sent = WinHttpSendRequest(
-        request.h,
-        WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-        body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data()),
-        static_cast<DWORD>(body.size()),
-        static_cast<DWORD>(body.size()),
-        0);
-    if (!sent || !WinHttpReceiveResponse(request.h, nullptr)) {
-        out_error = "网络请求失败 (err " + std::to_string(GetLastError()) + ")";
-        return false;
-    }
-
-    DWORD status = 0;
-    DWORD status_sz = sizeof(status);
-    WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz, WINHTTP_NO_HEADER_INDEX);
-    out_status = static_cast<int>(status);
-
-    constexpr size_t kMaxResp = 512 * 1024;
-    for (;;) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(request.h, &avail) || avail == 0) break;
-        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(avail, 8192));
-        std::string buf(chunk, '\0');
-        DWORD read = 0;
-        if (!WinHttpReadData(request.h, buf.data(), chunk, &read) || read == 0) break;
-        if (out_body.size() + read > kMaxResp) {
-            out_body.append(buf.data(), kMaxResp - out_body.size());
-            break;
-        }
-        out_body.append(buf.data(), read);
-    }
-    return true;
-}
-
-bool is_semver_newer(const std::string& latest_tag, const std::string& current_ver) {
-    auto parse = [](std::string s) {
-        if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.erase(0, 1);
-        int nums[3] = {0, 0, 0};
-        size_t pos = 0;
-        for (int i = 0; i < 3 && pos < s.size(); ++i) {
-            int val = 0;
-            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
-                val = val * 10 + (s[pos] - '0');
-                ++pos;
-            }
-            nums[i] = val;
-            if (pos < s.size() && s[pos] == '.') ++pos;
-        }
-        return std::tuple<int, int, int>(nums[0], nums[1], nums[2]);
-    };
-    return parse(latest_tag) > parse(current_ver);
-}
 
 void post_async_json(HWND target, std::string json) {
     if (!target || !g_windowAlive.load()) return;
@@ -1487,7 +1145,14 @@ void start_webview(HWND owner) {
             if (!completed || FAILED(env->CreateCoreWebView2Controller(owner, completed.Get()))) failure();
             return S_OK;
         });
-    const std::wstring cache = utf8_to_wide(g_userDir + "\\webview2_cache");
+    // Keep throwaway WebView2 browser cache outside user_data so backups/migrations stay tiny (~1-5 MB)
+    std::wstring cache;
+    wchar_t tmp_buf[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, tmp_buf) > 0) {
+        cache = std::wstring(tmp_buf) + L"FlowIME_WebView2";
+    } else {
+        cache = utf8_to_wide(g_userDir + "\\webview2_cache");
+    }
     if (!environment || FAILED(CreateCoreWebView2EnvironmentWithOptions(
             nullptr, cache.c_str(), nullptr, environment.Get()))) failure();
 }

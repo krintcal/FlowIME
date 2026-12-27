@@ -1,4 +1,5 @@
 #include "flowime/user_db.hpp"
+#include "flowime/json_util.hpp"
 #include "flowime/lexicon.hpp"
 #include "flowime/pinyin.hpp"
 #include "flowime/utf8_path.hpp"
@@ -41,31 +42,6 @@ std::string today_ymd_string() {
     std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
                   tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday);
     return std::string(buf);
-}
-
-std::string json_esc(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    constexpr char hex[] = "0123456789abcdef";
-                    out += "\\u00";
-                    out.push_back(hex[(static_cast<unsigned char>(c) >> 4) & 0xf]);
-                    out.push_back(hex[static_cast<unsigned char>(c) & 0xf]);
-                } else {
-                    out.push_back(c);
-                }
-                break;
-        }
-    }
-    return out;
 }
 
 using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
@@ -261,6 +237,7 @@ void UserDatabase::close() {
     }
     std::lock_guard db_lock(db_mu_);
     if (db_) {
+        sqlite3_wal_checkpoint_v2(db_, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
         sqlite3_close(db_);
         db_ = nullptr;
     }
@@ -832,13 +809,13 @@ std::vector<BlockedWordEntry> UserDatabase::list_blocked_words() const {
 std::string UserDatabase::export_backup_json() const {
     std::shared_lock lk(cache_mu_);
     std::ostringstream oss;
-    oss << "{\"version\":2,\"deviceId\":\"" << json_esc(device_id_) << "\",\"userWords\":[";
+    oss << "{\"version\":2,\"deviceId\":\"" << json_escape(device_id_) << "\",\"userWords\":[";
     bool first = true;
     for (const auto& [py, list] : by_pinyin_) {
         for (const auto& e : list) {
             if (!first) oss << ",";
             first = false;
-            oss << "{\"pinyin\":\"" << json_esc(e.pinyin) << "\",\"word\":\"" << json_esc(e.word)
+            oss << "{\"pinyin\":\"" << json_escape(e.pinyin) << "\",\"word\":\"" << json_escape(e.word)
                 << "\",\"freq\":" << e.freq << ",\"lastUsed\":" << e.last_used
                 << ",\"pinned\":" << (e.pinned ? "true" : "false") << "}";
         }
@@ -848,7 +825,7 @@ std::string UserDatabase::export_backup_json() const {
     for (const auto& [k, b] : user_bigrams_) {
         if (!first) oss << ",";
         first = false;
-        oss << "{\"prev\":\"" << json_esc(b.prev_word) << "\",\"curr\":\"" << json_esc(b.curr_word)
+        oss << "{\"prev\":\"" << json_escape(b.prev_word) << "\",\"curr\":\"" << json_escape(b.curr_word)
             << "\",\"freq\":" << b.freq << ",\"lastUsed\":" << b.last_used << "}";
     }
     oss << "],\"snippets\":[";
@@ -857,7 +834,7 @@ std::string UserDatabase::export_backup_json() const {
         for (const auto& s : list) {
             if (!first) oss << ",";
             first = false;
-            oss << "{\"code\":\"" << json_esc(s.code) << "\",\"expansion\":\"" << json_esc(s.expansion)
+            oss << "{\"code\":\"" << json_escape(s.code) << "\",\"expansion\":\"" << json_escape(s.expansion)
                 << "\",\"isDynamic\":" << (s.is_dynamic ? "true" : "false") << "}";
         }
     }

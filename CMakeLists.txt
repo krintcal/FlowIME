@@ -16,12 +16,21 @@ if(NOT SQLite3_FOUND)
     FetchContent_MakeAvailable(sqlite3_amalgamation)
     add_library(sqlite3_static STATIC "${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c")
     target_include_directories(sqlite3_static PUBLIC "${sqlite3_amalgamation_SOURCE_DIR}")
+    target_compile_definitions(sqlite3_static PRIVATE
+        SQLITE_OMIT_DEPRECATED
+        SQLITE_OMIT_LOAD_EXTENSION
+        SQLITE_OMIT_PROGRESS_CALLBACK
+        SQLITE_OMIT_TCL_VARIABLE
+        SQLITE_OMIT_UTF16
+        SQLITE_OMIT_SHARED_CACHE
+        SQLITE_DQS=0
+    )
     set(FLOWIME_SQLITE_TARGET sqlite3_static)
 else()
     set(FLOWIME_SQLITE_TARGET SQLite::SQLite3)
 endif()
 
-set(FLOWIME_CORE_SOURCES
+set(FLOWIME_CORE_SHARED_SOURCES
     core/src/pinyin.cpp
     core/src/context_router.cpp
     core/src/aux_code.cpp
@@ -33,11 +42,20 @@ set(FLOWIME_CORE_SOURCES
     core/src/decoder.cpp
     core/src/extensions.cpp
     core/src/engine.cpp
-    core/src/flowime_c.cpp
 )
 
+# Compile core C++20 translation units ONCE and reuse for both static and shared targets
+add_library(flowime_core_objs OBJECT ${FLOWIME_CORE_SHARED_SOURCES})
+set_target_properties(flowime_core_objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(flowime_core_objs PUBLIC core/include)
+target_link_libraries(flowime_core_objs PRIVATE ${FLOWIME_SQLITE_TARGET})
+if(MSVC)
+    target_compile_options(flowime_core_objs PRIVATE /W3 /utf-8)
+    target_compile_definitions(flowime_core_objs PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Static core library (for tools & tests)
-add_library(flowime_core STATIC ${FLOWIME_CORE_SOURCES})
+add_library(flowime_core STATIC $<TARGET_OBJECTS:flowime_core_objs> core/src/flowime_c.cpp)
 target_include_directories(flowime_core PUBLIC core/include)
 target_link_libraries(flowime_core PUBLIC ${FLOWIME_SQLITE_TARGET})
 if(MSVC)
@@ -46,13 +64,14 @@ if(MSVC)
 endif()
 
 # Shared C-ABI DLL (for Windows TSF & Settings GUI)
-add_library(flowime SHARED ${FLOWIME_CORE_SOURCES})
+add_library(flowime SHARED $<TARGET_OBJECTS:flowime_core_objs> core/src/flowime_c.cpp)
 target_include_directories(flowime PUBLIC core/include)
 target_link_libraries(flowime PRIVATE ${FLOWIME_SQLITE_TARGET})
 target_compile_definitions(flowime PRIVATE FLOWIME_BUILD_DLL)
 if(MSVC)
     target_compile_options(flowime PRIVATE /W3 /utf-8)
     target_compile_definitions(flowime PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_link_options(flowime PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
 endif()
 
 # Lexicon & 3-gram ARPA compiler CLI
@@ -60,6 +79,7 @@ add_executable(dict_compiler core/tools/dict_compiler.cpp)
 target_link_libraries(dict_compiler PRIVATE flowime_core)
 if(MSVC)
     target_compile_options(dict_compiler PRIVATE /W3 /utf-8)
+    target_link_options(dict_compiler PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
 endif()
 
 # Core unit tests & latency benchmark
@@ -67,6 +87,13 @@ add_executable(test_core core/tests/test_core.cpp)
 target_link_libraries(test_core PRIVATE flowime_core)
 if(MSVC)
     target_compile_options(test_core PRIVATE /W3 /utf-8)
+endif()
+
+# 1,114-case mega accuracy & warm-DB stress benchmark
+add_executable(bench_mega_stress core/tests/bench_mega_stress.cpp)
+target_link_libraries(bench_mega_stress PRIVATE flowime_core)
+if(MSVC)
+    target_compile_options(bench_mega_stress PRIVATE /W3 /utf-8)
 endif()
 
 include(CTest)
@@ -88,6 +115,7 @@ if(WIN32)
     target_link_libraries(FlowIMETSF PRIVATE flowime ole32 oleaut32 uuid user32 gdi32 d2d1 dwrite dwmapi advapi32 shell32)
     if(MSVC)
         target_compile_options(FlowIMETSF PRIVATE /W3 /utf-8)
+        target_link_options(FlowIMETSF PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
     endif()
 
     if(FLOWIME_BUILD_WIN_SETTINGS)
@@ -139,6 +167,7 @@ if(WIN32)
         )
         if(MSVC)
             target_compile_options(FlowIMESettings PRIVATE /W3 /utf-8)
+            target_link_options(FlowIMESettings PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
         endif()
     endif()
 endif()

@@ -1,5 +1,6 @@
 #include "flowime_c.h"
 #include "flowime/engine.hpp"
+#include "flowime/json_util.hpp"
 #include <cstdlib>
 #include <memory>
 #include <cstring>
@@ -41,31 +42,6 @@ char* dup_str(const std::string& s) {
         p[s.size()] = '\0';
     }
     return p;
-}
-
-std::string json_escape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    constexpr char hex[] = "0123456789abcdef";
-                    out += "\\u00";
-                    out.push_back(hex[(static_cast<unsigned char>(c) >> 4) & 0xf]);
-                    out.push_back(hex[static_cast<unsigned char>(c) & 0xf]);
-                } else {
-                    out.push_back(c);
-                }
-                break;
-        }
-    }
-    return out;
 }
 
 FlowResponseC* to_c_response(const EngineResponse& r) {

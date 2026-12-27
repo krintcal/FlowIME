@@ -1,4 +1,5 @@
 #include "flowime_c.h"
+#include "flowime/json_util.hpp"
 #include <jni.h>
 #include <sstream>
 #include <string>
@@ -6,28 +7,14 @@
 
 namespace {
 
+using flowime::json_escape;
+
 std::string jstr_to_utf8(JNIEnv* env, jstring s) {
     if (!s) return "";
     const char* chars = env->GetStringUTFChars(s, nullptr);
     if (!chars) return "";
     std::string out(chars);
     env->ReleaseStringUTFChars(s, chars);
-    return out;
-}
-
-std::string json_escape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
-        }
-    }
     return out;
 }
 
