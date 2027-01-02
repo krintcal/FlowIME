@@ -156,21 +156,43 @@ void FlowEngine::clear_session() {
 void FlowEngine::set_context(const std::string& app_bundle_id, const std::string& surrounding_before) {
     // Only refresh surrounding_before_ when NOT mid-composition so browser/Electron marked pinyin
     // can never pollute surrounding_before_ and trigger a phantom leading auto-space!
-    if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
-        surrounding_before_ = surrounding_before;
-    }
-    if (!app_bundle_id.empty() && app_bundle_id != current_app_id_) {
+    const bool idle = raw_buffer_.empty() && committed_prefix_text_.empty();
+    const bool app_changed = !app_bundle_id.empty() && app_bundle_id != current_app_id_;
+    if (app_changed) {
         current_app_id_ = app_bundle_id;
         sentence_context_.clear();
         last_committed_prev2_word_.clear();
         last_committed_prev2_pinyin_.clear();
         last_committed_word_.clear();
         last_committed_pinyin_.clear();
-        if (raw_buffer_.empty() && committed_prefix_text_.empty()) {
-            surrounding_before_ = surrounding_before;
-        }
+        if (decoder_) decoder_->invalidate_cache();
         auto saved_mode = user_db_.get_app_chinese_mode(app_bundle_id);
         if (saved_mode.has_value()) config_.chinese_mode = *saved_mode;
+    }
+    if (idle) {
+        if (!surrounding_before.empty()) {
+            auto ends_with = [](std::string_view hay, std::string_view needle) -> bool {
+                return !needle.empty() && hay.size() >= needle.size() &&
+                       hay.compare(hay.size() - needle.size(), needle.size(), needle) == 0;
+            };
+            const bool still_continuous =
+                (!last_committed_word_.empty() && ends_with(surrounding_before, last_committed_word_)) ||
+                (!last_commit_text_.empty() && ends_with(surrounding_before, last_commit_text_));
+            if (!still_continuous && (!last_committed_word_.empty() || !sentence_context_.empty())) {
+                // Caret moved to existing text, pasted, backspaced, or switched input box inside the same app:
+                // discard stale commit history so live surrounding_before_ drives context association!
+                sentence_context_.clear();
+                last_committed_prev2_word_.clear();
+                last_committed_prev2_pinyin_.clear();
+                last_committed_word_.clear();
+                last_committed_pinyin_.clear();
+                if (decoder_) decoder_->invalidate_cache();
+            }
+        }
+        if (surrounding_before != surrounding_before_) {
+            surrounding_before_ = surrounding_before;
+            if (decoder_) decoder_->invalidate_cache();
+        }
     }
     update_active_context();
 }
@@ -310,7 +332,7 @@ void FlowEngine::recompute_candidates() {
         auto is_clause_break = [](const std::string& ch) -> bool {
             if (ch.size() == 1) {
                 unsigned char c = static_cast<unsigned char>(ch[0]);
-                return std::ispunct(c) || c == '\n' || c == '\r' || c == '\t';
+                return std::ispunct(c) || std::isspace(c);
             }
             static const char* kBreaks[] = {"，","。","！","？","；","：","、","（","）","「","」","“","”","《","》","…"};
             for (const char* b : kBreaks) if (ch == b) return true;
@@ -345,9 +367,10 @@ void FlowEngine::recompute_candidates() {
         prev_ctx = last_segment_word_;
         prev2_ctx = last_committed_word_;
     } else {
-        // Combine unbroken sentence_context_ (or existing document text before caret) so split commits
-        // like "粉红" + "色" or cursor placement after "患者出现粉红色" still resolve full tail word "粉红色"!
-        const std::string& active_clause = !sentence_context_.empty() ? sentence_context_ : surrounding_before_;
+        // Prefer live surrounding_before_ from the host input box when available so existing text
+        // before the caret always participates in context association; fall back to sentence_context_
+        // for hosts that do not expose surrounding text.
+        const std::string& active_clause = !surrounding_before_.empty() ? surrounding_before_ : sentence_context_;
         std::string tail_p1, tail_p2;
         extract_unbroken_tail_words(active_clause, tail_p1, tail_p2);
         if (!last_committed_word_.empty()) {

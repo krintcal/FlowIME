@@ -11,8 +11,8 @@ android {
         applicationId = "com.flowime.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "0.22.0"
+        versionCode = 23
+        versionName = "0.22.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

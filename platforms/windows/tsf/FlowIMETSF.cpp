@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <msctf.h>
 #include <olectl.h>
+#include <richedit.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -1605,6 +1606,21 @@ public:
             }
             const auto key = key_down(vk, lp);
             if (!key.handle) return S_OK;
+            if (!composing_) {
+                const bool pred_nav_key = predicting_ && (
+                    key.code == FLOW_KEY_ESCAPE || key.code == FLOW_KEY_TAB ||
+                    key.code == FLOW_KEY_LEFT || key.code == FLOW_KEY_RIGHT ||
+                    key.code == FLOW_KEY_PAGE_UP || key.code == FLOW_KEY_PAGE_DOWN ||
+                    (key.code == FLOW_KEY_CHAR && ((key.text >= '1' && key.text <= '9') || key.text == '-' || key.text == '=')));
+                if (!pred_nav_key && key.code != FLOW_KEY_UNDO_COMMIT &&
+                    key.code != FLOW_KEY_TOGGLE_PUNCTUATION && key.code != FLOW_KEY_TOGGLE_TRADITIONAL) {
+                    const uint64_t gen_before = focus_generation_;
+                    sync_surrounding_context(ctx);
+                    if (gen_before != focus_generation_ || !same_com_object(active_ctx_.Get(), ctx)) {
+                        return S_OK;
+                    }
+                }
+            }
             const char text[] = {key.text, '\0'};
             in_key_event_ = true;
             const bool consumed = run_engine(ctx, [&] {
@@ -1668,6 +1684,7 @@ private:
     std::string auto_sync_dir_;
     UINT shift_pending_ = 0;
     bool composing_ = false, predicting_ = false, digit_in_preedit_ = false;
+    bool ctx_reported_surrounding_ = false;
     size_t cand_count_ = 0;
     bool engine_busy_ = false, retire_engine_ = false, in_key_event_ = false;
     const TfEditCookie* current_cookie_ = nullptr;
@@ -1760,6 +1777,133 @@ private:
         }
     }
 
+    static void sanitize_surrounding_wide(std::wstring& text_w) {
+        if (!text_w.empty() && text_w[0] >= 0xDC00 && text_w[0] <= 0xDFFF) {
+            text_w.erase(0, 1);
+        }
+        // Treat TSF/RichEdit embedded object placeholders as clause breaks
+        for (wchar_t& ch : text_w) {
+            if (ch == L'\uFFFC') ch = L'\n';
+        }
+    }
+
+    bool read_surrounding_before_tsf(ITfContext* ctx, std::string& out_utf8) {
+        out_utf8.clear();
+        if (!ctx) return false;
+        bool ok = false;
+        std::wstring text_w;
+        ComPtr<ITfEditSession> session;
+        session.Attach(new EditSession([&](TfEditCookie ec) -> HRESULT {
+            TF_SELECTION sel{};
+            ULONG fetched = 0;
+            if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) ||
+                fetched != 1 || !sel.range) {
+                return S_FALSE;
+            }
+            ComPtr<ITfRange> range;
+            range.Attach(sel.range);
+            ComPtr<ITfRange> before;
+            if (FAILED(range->Clone(before.GetAddressOf())) || !before) return S_FALSE;
+            if (FAILED(before->Collapse(ec, TF_ANCHOR_START))) return S_FALSE;
+            constexpr LONG kLookback = 32;
+            LONG moved = 0;
+            if (FAILED(before->ShiftStart(ec, -kLookback, &moved, nullptr))) return S_FALSE;
+            if (moved == 0) {
+                ok = true;
+                return S_OK;
+            }
+            wchar_t buf[kLookback + 2] = {};
+            ULONG got = 0;
+            if (SUCCEEDED(before->GetText(ec, 0, buf, static_cast<ULONG>(kLookback), &got))) {
+                if (got > 0) text_w.assign(buf, got);
+                ok = true;
+                return S_OK;
+            }
+            return S_FALSE;
+        }));
+        HRESULT result = E_FAIL;
+        const HRESULT req = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READ, &result);
+        if (FAILED(req) || FAILED(result) || !ok) return false;
+        sanitize_surrounding_wide(text_w);
+        out_utf8 = flowwin::wide_to_utf8(text_w);
+        return true;
+    }
+
+    static bool read_surrounding_before_win32(std::string& out_utf8) {
+        out_utf8.clear();
+        GUITHREADINFO gti{sizeof(gti)};
+        if (!GetGUIThreadInfo(0, &gti) || !gti.hwndFocus) return false;
+        HWND hwnd = gti.hwndFocus;
+        if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_PASSWORD) != 0) return false;
+
+        wchar_t cls_buf[64] = {};
+        const int cls_len = GetClassNameW(hwnd, cls_buf, static_cast<int>(std::size(cls_buf)));
+        if (cls_len <= 0) return false;
+        std::wstring cls(cls_buf, static_cast<size_t>(cls_len));
+        for (wchar_t& ch : cls) {
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+        const bool is_edit = (cls == L"edit");
+        const bool is_richedit = (cls.find(L"richedit") != std::wstring::npos);
+        if (!is_edit && !is_richedit) return false;
+        if (SendMessageW(hwnd, EM_GETPASSWORDCHAR, 0, 0) != 0) return false;
+
+        constexpr LONG kLookback = 32;
+        if (is_richedit) {
+            CHARRANGE cr{};
+            SendMessageW(hwnd, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
+            if (cr.cpMin <= 0) return true;
+            const LONG start = std::max<LONG>(0, cr.cpMin - kLookback);
+            wchar_t buf[kLookback + 2] = {};
+            TEXTRANGEW tr{};
+            tr.chrg.cpMin = start;
+            tr.chrg.cpMax = cr.cpMin;
+            tr.lpstrText = buf;
+            const LRESULT got = SendMessageW(hwnd, EM_GETTEXTRANGE, 0, reinterpret_cast<LPARAM>(&tr));
+            if (got < 0 || got > kLookback) return false;
+            std::wstring text_w(buf, static_cast<size_t>(got));
+            sanitize_surrounding_wide(text_w);
+            out_utf8 = flowwin::wide_to_utf8(text_w);
+            return true;
+        }
+
+        DWORD sel_start = 0, sel_end = 0;
+        SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&sel_start), reinterpret_cast<LPARAM>(&sel_end));
+        if (sel_start == 0) return true;
+        const int total_len = GetWindowTextLengthW(hwnd);
+        if (total_len <= 0 || total_len > 16384 || sel_start > static_cast<DWORD>(total_len)) return false;
+        std::wstring full(static_cast<size_t>(total_len) + 1, L'\0');
+        const int got = GetWindowTextW(hwnd, full.data(), total_len + 1);
+        if (got <= 0) return false;
+        const size_t end_pos = std::min<size_t>(static_cast<size_t>(sel_start), static_cast<size_t>(got));
+        const size_t start_pos = (end_pos > static_cast<size_t>(kLookback)) ? (end_pos - static_cast<size_t>(kLookback)) : 0;
+        std::wstring text_w = full.substr(start_pos, end_pos - start_pos);
+        sanitize_surrounding_wide(text_w);
+        out_utf8 = flowwin::wide_to_utf8(text_w);
+        return true;
+    }
+
+    void sync_surrounding_context(ITfContext* ctx) {
+        if (!engine_ || !ctx || composing_ || engine_busy_) return;
+        std::string surrounding;
+        bool ok = read_surrounding_before_tsf(ctx, surrounding);
+        if (!ok || surrounding.empty()) {
+            std::string win32_surr;
+            if (read_surrounding_before_win32(win32_surr) && (!ok || !win32_surr.empty())) {
+                surrounding = std::move(win32_surr);
+                ok = true;
+            }
+        }
+        if (!ok) return;
+        if (!surrounding.empty()) {
+            ctx_reported_surrounding_ = true;
+            flow_engine_set_context(engine_, host_app_id_.c_str(), surrounding.c_str());
+        } else if (ctx_reported_surrounding_) {
+            flow_engine_reset_host_context(engine_);
+            flow_engine_set_context(engine_, host_app_id_.c_str(), "");
+        }
+    }
+
     void clear_focus() {
         active_ctx_.Reset();
         ai_source_ctx_.Reset();
@@ -1768,6 +1912,7 @@ private:
         ++focus_generation_;
         shift_pending_ = 0;
         composing_ = predicting_ = digit_in_preedit_ = false;
+        ctx_reported_surrounding_ = false;
         cand_count_ = 0;
         ai_panel_.hide();
         cand_win_.hide();

@@ -13,6 +13,7 @@
 #include <iostream>
 #include <limits>
 #include <sqlite3.h>
+#include <tuple>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -683,6 +684,41 @@ int main(int argc, char** argv) {
             assert(r_doc_ctx.candidates.has_value() && !r_doc_ctx.candidates->items.empty());
             std::cout << "    [doc-ctx] 光标前「患者出现粉红色」+ paomotan -> #1 " << r_doc_ctx.candidates->items[0].text << "\n";
             assert(r_doc_ctx.candidates->items[0].text == "泡沫痰");
+            engine.reset();
+
+            // Same-app caret move / paste / backspace override: commit unrelated text first in the SAME app,
+            // then move caret after existing text -> stale sentence_context_ MUST NOT block surrounding_before_!
+            engine.set_context("notepad.exe", "");
+            type_string(engine, "jintiantianqi");
+            engine.select_candidate(0);
+            engine.set_context("notepad.exe", "患者出现粉红色");
+            auto r_same_app = type_string(engine, "paomotan");
+            assert(r_same_app.candidates.has_value() && !r_same_app.candidates->items.empty());
+            std::cout << "    [same-app-doc-ctx] 同应用移动光标到「患者出现粉红色」+ paomotan -> #1 " << r_same_app.candidates->items[0].text << "\n";
+            assert(r_same_app.candidates->items[0].text == "泡沫痰");
+            engine.reset();
+
+            // Single-char completion of existing partial word before caret (e.g. after Backspace or cursor move)
+            for (const auto& [before_txt, py, exp_ch] : std::vector<std::tuple<std::string, std::string, std::string>>{
+                     {"人工智", "neng", "能"},
+                     {"心肺复", "su", "苏"},
+                     {"中华人民共和", "guo", "国"}}) {
+                engine.set_context("notepad.exe", before_txt);
+                auto r_part = type_string(engine, py);
+                assert(r_part.candidates.has_value() && !r_part.candidates->items.empty());
+                std::cout << "    [partial-ctx] 光标前「" << before_txt << "」+ " << py << " -> #1 " << r_part.candidates->items[0].text << "\n";
+                assert(r_part.candidates->items[0].text == exp_ch);
+                engine.reset();
+            }
+
+            // Existing English auto-space & existing digit smart punctuation in the SAME app
+            engine.set_context("notepad.exe", "Hello");
+            type_string(engine, "shijie");
+            auto r_as = engine.select_candidate(0);
+            assert(r_as.commit_text.has_value() && *r_as.commit_text == " 世界");
+            engine.set_context("notepad.exe", "123");
+            auto r_dot = engine.handle_key(KeyEvent{KeyCode::Char, 0, "."});
+            assert(r_dot.consumed && r_dot.commit_text.has_value() && *r_dot.commit_text == ".");
             engine.reset();
 
             // Split-commit unbroken clause: "粉红" + "色" -> tail resolves "粉红色" + "paomotan" -> #1 "泡沫痰"

@@ -71,7 +71,7 @@ inline bool winhttp_request(const std::wstring& method,
         return false;
     }
 
-    WinHttpHandle session(WinHttpOpen(L"FlowIME-Windows/0.22.0",
+    WinHttpHandle session(WinHttpOpen(L"FlowIME-Windows/0.22.1",
                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) { out_error = "无法初始化 WinHTTP"; return false; }

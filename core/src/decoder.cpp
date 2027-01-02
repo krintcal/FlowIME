@@ -388,22 +388,25 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 // heavily penalize 3-6 char initial-letter abbreviation matches so 2-syllable words never jump to 4-5 char phrases!
                 extra -= 2.8;
             }
-            // Context-compound boost ONLY for complete 2+ char words spanning the full input (e.g. 粉红色 + 泡沫痰 = 粉红色泡沫痰).
-            // NEVER boost 1-char partial prefixes (e.g. 保存+下=保存下, 详+细=详细) or they will hijack full words like 下载!
-            if (sk.start == 0 && sk.end == n && de.word.size() >= 6 && init_ctx != "<s>") {
+            // Context-compound boost ONLY for full-span candidates (sk.start == 0 && sk.end == n) so partial prefixes
+            // (e.g. 保存+下=保存下, 详+细=详细) can NEVER hijack multi-syllable words like 下载!
+            // Also supports 1-char full-span completion when it completes a 3+ char lexicon word (>= 9 UTF-8 bytes,
+            // e.g. 粉红+色=粉红色, 心肺复+苏=心肺复苏, 人工智+能=人工智能, 中华人民共和+国=中华人民共和国).
+            if (sk.start == 0 && sk.end == n && de.word.size() >= 3 && init_ctx != "<s>") {
+                const bool is_multi_char = (de.word.size() >= 6);
                 bool from_pack = false;
                 std::string compound;
                 compound.reserve(init_ctx.size() + de.word.size());
                 compound.append(init_ctx);
                 compound.append(de.word);
-                if (lexicon_.has_word(compound, &from_pack)) {
+                if ((is_multi_char || compound.size() >= 9) && lexicon_.has_word(compound, &from_pack)) {
                     extra += from_pack ? 3.4 : 2.4;
                 } else if (!init_prev2_ctx.empty()) {
                     std::string compound3;
                     compound3.reserve(init_prev2_ctx.size() + compound.size());
                     compound3.append(init_prev2_ctx);
                     compound3.append(compound);
-                    if (lexicon_.has_word(compound3, &from_pack)) {
+                    if ((is_multi_char || compound3.size() >= 9) && lexicon_.has_word(compound3, &from_pack)) {
                         extra += from_pack ? 3.2 : 2.2;
                     }
                 }
