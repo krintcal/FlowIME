@@ -125,6 +125,8 @@ private:
     std::string current_app_id_;
     std::string surrounding_before_;
     std::string sentence_context_;
+    std::string session_doc_text_;          // Ephemeral in-memory input-box text (never persisted)
+    std::vector<std::string> session_en_tokens_; // Ephemeral rare/mixed ASCII tokens seen in current input box
     std::string last_committed_prev2_word_;
     std::string last_committed_prev2_pinyin_;
     std::string last_committed_word_;
@@ -132,6 +134,8 @@ private:
     std::unordered_map<std::string, uint8_t> trigram_phrase_counts_;
     bool double_quote_open_ = false;
     bool single_quote_open_ = false;
+
+    void update_session_doc_memory(std::string_view text, bool replace_window);
 
     // Undo commit snapshot
     std::string last_commit_text_;

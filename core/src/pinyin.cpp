@@ -542,8 +542,15 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 auto is_ascii_vowel = [](char ch) -> bool {
                     return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'v';
                 };
-                bool allow_len2_typo = (len == 2 && dag.length >= 4 && (is_ascii_vowel(sub[0]) || is_ascii_vowel(sub[1])));
-                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || allow_len2_typo)) {
+                bool sub_has_vowel = false;
+                for (char ch : sub) {
+                    if (is_ascii_vowel(ch)) { sub_has_vowel = true; break; }
+                }
+                bool allow_len2_typo = (len == 2 && dag.length >= 4 && sub_has_vowel);
+                // 3-letter all-consonant sequences (e.g. "gzn" in rgzn, "bgs", "zgc", "dsj") are intentional
+                // initial-letter abbreviations, NOT misspelled single syllables — never mutate them into fake typos!
+                bool allow_len3_plus_typo = (len >= 3 && len <= 6 && (sub_has_vowel || len >= 4));
+                if (!whole_is_pure && len >= longest_valid_len && (allow_len3_plus_typo || allow_len2_typo)) {
                     static constexpr const char kInsertChars[] = "hiuoaeng";
                     size_t added_ins = 0;
                     char probe[8];
@@ -561,8 +568,8 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                 }
 
                 // 3) QWERTY physical neighbor single-key typo tolerance (len 3..6 including pos 0 for invalid syllables like fong->dong, zhuanf->zhuang!)
-                // For len == 2, NEVER mutate two-consonant pairs (e.g. mk in haomk, bc in zhenbc, bj/dx in bjdx) since those are intentional abbreviations!
-                if (!whole_is_pure && len >= longest_valid_len && ((len >= 3 && len <= 6) || allow_len2_typo)) {
+                // Skip all-consonant len 2..3 sequences (e.g. mk in haomk, bc in zhenbc, gzn in rgzn) since those are intentional abbreviations!
+                if (!whole_is_pure && len >= longest_valid_len && (allow_len3_plus_typo || allow_len2_typo)) {
                     static constexpr const char* kNeighbors[26] = {
                         "qwsz",   // a
                         "vghn",   // b
@@ -618,7 +625,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     for (size_t pos_c = start_pos; pos_c < len && added_typos < 3; ++pos_c) {
                         char orig = probe[pos_c];
                         if (orig < 'a' || orig > 'z') continue;
-                        double nb_pen = (trailing_abbrev_like && pos_c == len - 1) ? 3.6 : 2.25;
+                        double nb_pen = (trailing_abbrev_like && pos_c == len - 1) ? 5.4 : 2.25;
                         const char* nb = kNeighbors[orig - 'a'];
                         for (const char* np = nb; *np && added_typos < 3; ++np) {
                             probe[pos_c] = *np;

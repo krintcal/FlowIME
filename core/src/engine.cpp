@@ -153,6 +153,90 @@ void FlowEngine::clear_session() {
     edit_seg_end_ = 0;
 }
 
+void FlowEngine::update_session_doc_memory(std::string_view text, bool replace_window) {
+    auto trim_utf8_tail = [](std::string& s, size_t max_bytes) {
+        if (s.size() <= max_bytes) return;
+        size_t start = s.size() - max_bytes;
+        while (start < s.size() && (static_cast<unsigned char>(s[start]) & 0xC0) == 0x80) ++start;
+        s.erase(0, start);
+    };
+    if (text.empty()) {
+        if (replace_window) {
+            session_doc_text_.clear();
+            session_en_tokens_.clear();
+        }
+        return;
+    }
+    if (replace_window) {
+        // Keep ephemeral memory strictly scoped to the current input box (no cross-chat leakage).
+        // If live surrounding text overlaps our buffer, keep growing up to 512B; otherwise replace cleanly.
+        bool overlaps = false;
+        if (!session_doc_text_.empty()) {
+            const size_t probe_len = std::min<size_t>(text.size(), 18);
+            std::string_view head = text.substr(0, probe_len);
+            if (session_doc_text_.find(head) != std::string::npos) overlaps = true;
+        }
+        if (overlaps) {
+            if (session_doc_text_.find(text) == std::string::npos) {
+                session_doc_text_.push_back('\n');
+                session_doc_text_.append(text);
+                trim_utf8_tail(session_doc_text_, 512);
+            }
+        } else {
+            session_doc_text_.assign(text);
+            trim_utf8_tail(session_doc_text_, 512);
+            session_en_tokens_.clear();
+        }
+    } else {
+        session_doc_text_.append(text);
+        trim_utf8_tail(session_doc_text_, 512);
+    }
+
+    // Extract rare/mixed ASCII identifiers (e.g. FlowIME, Antigravity, FastAPI, RTX4090, C++) from text
+    auto to_lower = [](std::string_view sv) {
+        std::string out;
+        out.reserve(sv.size());
+        for (char ch : sv) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        return out;
+    };
+    size_t i = 0;
+    while (i < text.size()) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (std::isalnum(c) || c == '_' || c == '+' || c == '#') {
+            size_t j = i;
+            bool has_alpha = false;
+            size_t special_cnt = 0;
+            while (j < text.size()) {
+                unsigned char cj = static_cast<unsigned char>(text[j]);
+                if (std::isalnum(cj) || cj == '_' || cj == '+' || cj == '#') {
+                    if (std::isalpha(cj)) has_alpha = true;
+                    if (std::isupper(cj) || std::isdigit(cj) || cj == '_' || cj == '+' || cj == '#') {
+                        ++special_cnt;
+                    }
+                    ++j;
+                } else {
+                    break;
+                }
+            }
+            const size_t len = j - i;
+            const bool qualifies = (len >= 4 && special_cnt >= 1) || (len == 3 && special_cnt >= 2);
+            if (has_alpha && qualifies && len <= 28) {
+                std::string tok(text.substr(i, len));
+                std::string tok_low = to_lower(tok);
+                session_en_tokens_.erase(
+                    std::remove_if(session_en_tokens_.begin(), session_en_tokens_.end(),
+                                   [&](const std::string& e) { return to_lower(e) == tok_low; }),
+                    session_en_tokens_.end());
+                session_en_tokens_.insert(session_en_tokens_.begin(), std::move(tok));
+                if (session_en_tokens_.size() > 24) session_en_tokens_.resize(24);
+            }
+            i = j;
+        } else {
+            ++i;
+        }
+    }
+}
+
 void FlowEngine::set_context(const std::string& app_bundle_id, const std::string& surrounding_before) {
     // Only refresh surrounding_before_ when NOT mid-composition so browser/Electron marked pinyin
     // can never pollute surrounding_before_ and trigger a phantom leading auto-space!
@@ -161,6 +245,8 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
     if (app_changed) {
         current_app_id_ = app_bundle_id;
         sentence_context_.clear();
+        session_doc_text_.clear();
+        session_en_tokens_.clear();
         last_committed_prev2_word_.clear();
         last_committed_prev2_pinyin_.clear();
         last_committed_word_.clear();
@@ -188,6 +274,9 @@ void FlowEngine::set_context(const std::string& app_bundle_id, const std::string
                 last_committed_pinyin_.clear();
                 if (decoder_) decoder_->invalidate_cache();
             }
+            update_session_doc_memory(surrounding_before, true);
+        } else {
+            update_session_doc_memory("", true);
         }
         if (surrounding_before != surrounding_before_) {
             surrounding_before_ = surrounding_before;
@@ -438,6 +527,78 @@ void FlowEngine::recompute_candidates() {
     }
 
     for (auto& c : decoded) all_candidates_.push_back(std::move(c));
+
+    // 4b. Ephemeral in-box document recurrence boost (boosts 2+ char words already appearing in current input box)
+    if (!has_aux_semi && !session_doc_text_.empty() && !all_candidates_.empty()) {
+        size_t full_begin = 0;
+        while (full_begin < all_candidates_.size() &&
+               all_candidates_[full_begin].source == CandidateSource::Snippet) {
+            ++full_begin;
+        }
+        size_t full_end = full_begin;
+        while (full_end < all_candidates_.size() &&
+               all_candidates_[full_end].consumed_chars == raw_buffer_.size() &&
+               all_candidates_[full_end].source != CandidateSource::Raw) {
+            ++full_end;
+        }
+        bool boosted_any = false;
+        for (size_t i = full_begin; i < full_end; ++i) {
+            auto& c = all_candidates_[i];
+            if (c.text.size() >= 6 &&
+                c.source != CandidateSource::English &&
+                session_doc_text_.find(c.text) != std::string::npos) {
+                c.score += 1.45;
+                boosted_any = true;
+            }
+        }
+        if (boosted_any && full_end > full_begin + 1) {
+            std::stable_sort(all_candidates_.begin() + static_cast<ptrdiff_t>(full_begin),
+                             all_candidates_.begin() + static_cast<ptrdiff_t>(full_end),
+                             [](const CandidateItem& a, const CandidateItem& b) { return a.score > b.score; });
+        }
+    }
+
+    // 4c. Ephemeral in-box rare/mixed ASCII identifier recall (e.g. FlowIME, Antigravity, FastAPI)
+    if (!has_aux_semi && !session_en_tokens_.empty() && raw_buffer_.size() >= 3) {
+        bool pure_ascii_q = true;
+        std::string q_low;
+        q_low.reserve(raw_buffer_.size());
+        for (char ch : raw_buffer_) {
+            unsigned char uc = static_cast<unsigned char>(ch);
+            if (!std::isalnum(uc) && ch != '_') { pure_ascii_q = false; break; }
+            q_low.push_back(static_cast<char>(std::tolower(uc)));
+        }
+        if (pure_ascii_q) {
+            for (const auto& tok : session_en_tokens_) {
+                if (tok.size() < q_low.size()) continue;
+                bool match = true;
+                for (size_t k = 0; k < q_low.size(); ++k) {
+                    if (std::tolower(static_cast<unsigned char>(tok[k])) != q_low[k]) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (!match) continue;
+                bool dup = false;
+                for (const auto& existing : all_candidates_) {
+                    if (existing.text == tok) { dup = true; break; }
+                }
+                if (dup) continue;
+                CandidateItem ci;
+                ci.text = tok;
+                ci.commit_text = tok;
+                ci.comment = "上文词";
+                ci.score = 10.0;
+                ci.consumed_chars = raw_buffer_.size();
+                ci.source = CandidateSource::English;
+                const bool exact_tok = (tok.size() == q_low.size());
+                const bool non_syl = !pinyin_.is_valid_syllable(q_low);
+                size_t pos = (exact_tok && non_syl) ? 0 : std::min<size_t>(all_candidates_.size(), 2);
+                all_candidates_.insert(all_candidates_.begin() + static_cast<ptrdiff_t>(pos), std::move(ci));
+                break;
+            }
+        }
+    }
 
     // Double Pinyin reverse-lookup full-pinyin hint when no higher-priority hint is active
     if (active_aux_hint_.empty() && config_.schema != InputSchema::FullPinyin && !all_candidates_.empty()) {
@@ -727,9 +888,15 @@ EngineResponse FlowEngine::finalize_commit(
     last_commit_ts_ms_ = now_epoch_ms();
 
     surrounding_before_ += final_text;
-    if (surrounding_before_.size() > 64) {
-        surrounding_before_ = surrounding_before_.substr(surrounding_before_.size() - 64);
+    if (surrounding_before_.size() > 128) {
+        size_t start = surrounding_before_.size() - 128;
+        while (start < surrounding_before_.size() &&
+               (static_cast<unsigned char>(surrounding_before_[start]) & 0xC0) == 0x80) {
+            ++start;
+        }
+        surrounding_before_.erase(0, start);
     }
+    update_session_doc_memory(final_text, false);
     // Accumulate unbroken clause context (up to 16 chars) until punctuation / app switch
     sentence_context_ += final_text;
     {
@@ -955,6 +1122,8 @@ void FlowEngine::reset_host_context() {
     clear_session();
     surrounding_before_.clear();
     sentence_context_.clear();
+    session_doc_text_.clear();
+    session_en_tokens_.clear();
     last_committed_word_.clear();
     last_committed_pinyin_.clear();
     last_committed_prev2_word_.clear();

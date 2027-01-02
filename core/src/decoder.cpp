@@ -271,6 +271,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
     };
 
     const bool input_is_pure_pinyin = (n >= 2) && can_segment_as_pure_pinyin(dag, 0, n);
+    auto sys_dict_for_span = lexicon_.get_system_dict();
 
     auto add_nodes_for_span = [&](const SpanKey& sk) {
         // Critical anti-split guard: when input >= 3 chars cleanly segments as valid full pinyin
@@ -296,7 +297,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             if (has_mixed_full) {
                 dict_limit = (sk.start == 0 || sk.end == n) ? 128 : 48;
             } else {
-                dict_limit = (sk.start == 0) ? 16 : 6;
+                dict_limit = (sk.start == 0) ? 48 : 8;
             }
         }
 
@@ -349,22 +350,67 @@ std::vector<CandidateItem> LatticeDecoder::decode(
             }
         }
 
+        auto effective_abbrev_weight = [&](const LexiconEntry& de) -> double {
+            double w = static_cast<double>(de.weight);
+            if (!sk.is_initials) return w;
+            if (de.source == CandidateSource::SystemDict) {
+                // Normalize occasional Rime-Ice news-corpus outliers (> -2.40, e.g. 制度 -1.97, 改革 -2.05, 监督 -2.17)
+                // on abbreviation/mixed queries so they compete fairly with everyday words at -2.999.
+                if (w > -2.40) w = -3.000;
+                // Break Rime-Ice's flat [-3.005, -2.996] frequency plateau using a bounded ARPA unigram tie-breaker
+                // (resolves 办公室>本公司, 不断>不得, 宝宝>并不, 知道>制度 while preserving modern Rime-Ice ordering).
+                if (sys_dict_for_span && w >= -3.005 && w <= -2.996) {
+                    float uni_lp = 0.0f, uni_bow = 0.0f;
+                    double u = sys_dict_for_span->lookup_unigram_lm(de.word, uni_lp, uni_bow)
+                                   ? static_cast<double>(uni_lp)
+                                   : -6.0;
+                    w += 0.003 * (u + 4.5);
+                }
+            } else if (de.source == CandidateSource::UserPack) {
+                if (de.word.size() < 9) w -= 1.50;
+                else if (de.word.size() < 12) w -= 0.95;
+            }
+            return w;
+        };
+
         if (sk.is_initials && dict_buf.size() > 1) {
-            bool protect_2char_sys = (!has_mixed_full && sk.part_count <= 2);
-            std::sort(dict_buf.begin(), dict_buf.end(), [protect_2char_sys](const LexiconEntry& a, const LexiconEntry& b) {
-                if (protect_2char_sys && a.source != b.source) return a.source == CandidateSource::SystemDict;
-                return a.weight > b.weight;
+            // Merge duplicate words across SystemDict and UserPack for 3+ char entries by keeping the
+            // higher effective weight (so high-freq medical pack terms like 心肌梗死/冠心病/肺栓塞
+            // aren't shadowed by lower-weight SystemDict duplicates, while obscure 12000-weight pack
+            // entries stay cleanly below everyday SystemDict words).
+            std::unordered_map<std::string_view, size_t> best_idx;
+            best_idx.reserve(dict_buf.size());
+            std::vector<LexiconEntry> merged;
+            merged.reserve(dict_buf.size());
+            for (const auto& de : dict_buf) {
+                if (user_db_.is_blocked(de.pinyin, de.word)) continue;
+                if (!matches_span_parts(de.pinyin, sk.parts, sk.part_count)) continue;
+                auto it = best_idx.find(de.word);
+                if (it == best_idx.end()) {
+                    best_idx[de.word] = merged.size();
+                    merged.push_back(de);
+                } else {
+                    auto& prev = merged[it->second];
+                    if (effective_abbrev_weight(de) > effective_abbrev_weight(prev)) {
+                        prev = de;
+                    }
+                }
+            }
+            dict_buf = std::move(merged);
+            std::sort(dict_buf.begin(), dict_buf.end(), [&](const LexiconEntry& a, const LexiconEntry& b) {
+                return effective_abbrev_weight(a) > effective_abbrev_weight(b);
             });
         }
 
         // Emit SystemDict / UserPack FIRST so real calibrated dictionary unigram scores are NEVER shadowed
         // by a hardcoded UserLearned weight; merge bounded user_boost directly onto the real dictionary node!
         size_t kept_dict = 0;
-        size_t max_keep = (sk.start == 0) ? 16 : 8;
+        size_t max_keep = (sk.start == 0) ? (sk.is_initials ? 24 : 16) : 8;
         for (const auto& de : dict_buf) {
             if (user_db_.is_blocked(de.pinyin, de.word)) continue;
             if (sk.is_initials && !matches_span_parts(de.pinyin, sk.parts, sk.part_count)) continue;
             if (!emitted_hashes.insert(hash_word_sv(de.word)).second) continue;
+            double base_w = sk.is_initials ? effective_abbrev_weight(de) : static_cast<double>(de.weight);
             double extra = -sk.penalty;
             bool is_pinned = false;
             if (has_user_hits) {
@@ -374,14 +420,17 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     is_pinned = (user_pinned_map.find(de.word) != user_pinned_map.end());
                 }
             }
-            if (de.source == CandidateSource::UserPack && (!sk.is_initials || has_mixed_full)) {
-                // Tiered specialty-pack domain boost ONLY for 3+ char specialty terms!
-                // Also active on mixed full+abbrev spans (e.g. chaoshengxindtu -> 超声心动图) so users don't have to type every syllable in full!
-                // 2-char pack words get a slight dampening (-1.10) so rare medical 2-char words
-                // (胆石/憩室/趾疣/跗跖/涎石/吴萸/骁悉) NEVER hijack top-500 everyday words (但是/其实/只有/复制/显示/无语/消息)!
-                if (de.word.size() >= 12) extra += 2.35;
-                else if (de.word.size() >= 9) extra += 1.05;
-                else if (!sk.is_initials) extra -= 1.10;
+            if (de.source == CandidateSource::UserPack) {
+                if (!sk.is_initials) {
+                    // Full-pinyin specialty-pack domain boost for 3+ char terms; dampen 2-char pack words
+                    // so rare medical 2-char words never hijack everyday words.
+                    if (de.word.size() >= 12) extra += 2.35;
+                    else if (de.word.size() >= 9) extra += 1.05;
+                    else extra -= 1.10;
+                } else if (has_mixed_full && de.word.size() >= 12) {
+                    // Mixed full+abbrev 4+ char specialty terms (e.g. chaoshengxdt -> 超声心动图)
+                    extra += 2.35;
+                }
             }
             if (sk.is_initials && input_is_pure_pinyin && sk.part_count >= 3) {
                 // When input cleanly segments as valid full pinyin (e.g. huxi, paomo, fashao, beijing),
@@ -412,11 +461,11 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                 }
             }
             // Hard non-positive log-prob clamp for sub-word nodes (prevents positive-score word-splitting!)
-            if (!is_full_exact_span && !is_pinned && (static_cast<double>(de.weight) + extra > -0.35)) {
-                extra = -0.35 - static_cast<double>(de.weight);
+            if (!is_full_exact_span && !is_pinned && (base_w + extra > -0.35)) {
+                extra = -0.35 - base_w;
             }
             lattice_from[sk.start].push_back(LatticeNode{
-                sk.start, sk.end, de.word, de.pinyin, static_cast<double>(de.weight), extra, de.source
+                sk.start, sk.end, de.word, de.pinyin, base_w, extra, de.source
             });
             if (++kept_dict >= max_keep && sk.is_initials) break;
         }
@@ -593,7 +642,7 @@ std::vector<CandidateItem> LatticeDecoder::decode(
                     bool is_full_span = (start == 0 && elen == n);
                     bool typed_upper = (start < raw_input.size() && std::isupper(static_cast<unsigned char>(raw_input[start])));
                     if (is_allowed_inline_english(sub, en_entry, is_full_span, typed_upper, dag, start, start + elen)) {
-                        std::string disp = en_entry.word;
+                        std::string disp = (sub == "cpp" && en_entry.word == "CPP") ? "C++" : en_entry.word;
                         if (typed_upper && !disp.empty()) {
                             disp[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(disp[0])));
                         }

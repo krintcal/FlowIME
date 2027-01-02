@@ -788,8 +788,40 @@ int main(int argc, char** argv) {
             std::cout << "    [abbrev-aeo] eq -> #1 " << r_eq.candidates->items[0].text << "\n";
             engine.reset();
             auto r_aq = type_string(engine, "aq");
-            assert(r_aq.candidates.has_value() && has_candidate(r_aq, "安全"));
+            assert(r_aq.candidates.has_value() && r_aq.candidates->items[0].text == "安全");
             engine.reset();
+
+            // v0.23.0 Regression: Abbreviation & mixed-pinyin Top-1 calibration (with medical packs loaded!)
+            for (const auto& [inp, exp] : std::vector<std::pair<std::string, std::string>>{
+                     {"rgzn", "人工智能"}, {"jint", "今天"}, {"zhenbc", "真不错"},
+                     {"shenm", "什么"}, {"weishenm", "为什么"}, {"wsm", "为什么"},
+                     {"zfb", "支付宝"}, {"dsj", "电视剧"}, {"bgs", "办公室"},
+                     {"zgc", "中关村"}, {"bb", "宝宝"}, {"zhid", "知道"},
+                     {"xjgs", "心肌梗死"}, {"gxb", "冠心病"}, {"gxy", "高血压"}, {"fss", "肺栓塞"}}) {
+                auto rab = type_string(engine, inp);
+                assert(rab.candidates.has_value() && !rab.candidates->items.empty());
+                if (rab.candidates->items[0].text != exp) {
+                    std::cerr << "    [v0.23-abbrev FAIL] " << inp << " -> got #1 "
+                              << rab.candidates->items[0].text << ", expected " << exp << "\n";
+                }
+                assert(rab.candidates->items[0].text == exp);
+                engine.reset();
+            }
+            std::cout << "    [v0.23-abbrev] rgzn->人工智能, jint->今天, zhenbc->真不错, zfb->支付宝, bgs->办公室, xjgs->心肌梗死 ALL #1\n";
+
+            // v0.23.0 Ephemeral in-box document recurrence boost & rare ASCII token recall
+            engine.set_context("notepad.exe", "正在使用 Antigravity 调试安装流程，准备检查心脏");
+            auto r_doc_en = type_string(engine, "antig");
+            assert(r_doc_en.candidates.has_value() && has_candidate(r_doc_en, "Antigravity"));
+            engine.reset();
+            auto r_doc_cn = type_string(engine, "az");
+            assert(r_doc_cn.candidates.has_value() && !r_doc_cn.candidates->items.empty() && r_doc_cn.candidates->items[0].text == "安装");
+            engine.reset();
+            engine.reset_host_context();
+            auto r_after_reset = type_string(engine, "antig");
+            assert(!has_candidate(r_after_reset, "Antigravity"));
+            engine.reset();
+            std::cout << "    [v0.23-session-doc] in-box CJK recurrence (az->安装) & ASCII recall (antig->Antigravity) verified\n";
 
             // Regression: 8-char medical stem + 6-letter syllable missing-'h' & neighbor typo recovery
             auto r_cad = type_string(engine, "guanzhuangdongmaizhouyangyinghua");

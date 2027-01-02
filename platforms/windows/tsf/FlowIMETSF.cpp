@@ -1805,7 +1805,7 @@ private:
             ComPtr<ITfRange> before;
             if (FAILED(range->Clone(before.GetAddressOf())) || !before) return S_FALSE;
             if (FAILED(before->Collapse(ec, TF_ANCHOR_START))) return S_FALSE;
-            constexpr LONG kLookback = 32;
+            constexpr LONG kLookback = 128;
             LONG moved = 0;
             if (FAILED(before->ShiftStart(ec, -kLookback, &moved, nullptr))) return S_FALSE;
             if (moved == 0) {
@@ -1848,7 +1848,7 @@ private:
         if (!is_edit && !is_richedit) return false;
         if (SendMessageW(hwnd, EM_GETPASSWORDCHAR, 0, 0) != 0) return false;
 
-        constexpr LONG kLookback = 32;
+        constexpr LONG kLookback = 128;
         if (is_richedit) {
             CHARRANGE cr{};
             SendMessageW(hwnd, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
