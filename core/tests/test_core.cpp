@@ -810,18 +810,28 @@ int main(int argc, char** argv) {
             std::cout << "    [v0.23-abbrev] rgzn->人工智能, jint->今天, zhenbc->真不错, zfb->支付宝, bgs->办公室, xjgs->心肌梗死 ALL #1\n";
 
             // v0.23.0 Ephemeral in-box document recurrence boost & rare ASCII token recall
-            engine.set_context("notepad.exe", "正在使用 Antigravity 调试安装流程，准备检查心脏");
+            engine.set_context("notepad.exe", "正在使用 Antigravity 调试安装流程，准备检查心脏 NiHao");
             auto r_doc_en = type_string(engine, "antig");
             assert(r_doc_en.candidates.has_value() && has_candidate(r_doc_en, "Antigravity"));
             engine.reset();
+            // P1 regression: context ASCII token "NiHao" must NEVER hijack valid Chinese pinyin "nihao" -> 你好!
+            auto r_doc_nh = type_string(engine, "nihao");
+            assert(r_doc_nh.candidates.has_value() && !r_doc_nh.candidates->items.empty() && r_doc_nh.candidates->items[0].text == "你好");
+            engine.reset();
             auto r_doc_cn = type_string(engine, "az");
             assert(r_doc_cn.candidates.has_value() && !r_doc_cn.candidates->items.empty() && r_doc_cn.candidates->items[0].text == "安装");
+            engine.reset();
+            // P1 regression: switching fields with shared prefix must NOT leak old identifiers (Project SecretKey42 -> Project )
+            engine.set_context("notepad.exe", "Project SecretKey42");
+            engine.set_context("notepad.exe", "Project ");
+            auto r_leak = type_string(engine, "sec");
+            assert(!has_candidate(r_leak, "SecretKey42"));
             engine.reset();
             engine.reset_host_context();
             auto r_after_reset = type_string(engine, "antig");
             assert(!has_candidate(r_after_reset, "Antigravity"));
             engine.reset();
-            std::cout << "    [v0.23-session-doc] in-box CJK recurrence (az->安装) & ASCII recall (antig->Antigravity) verified\n";
+            std::cout << "    [v0.23-session-doc] in-box CJK recurrence (az->安装), ASCII recall & isolation verified\n";
 
             // Regression: 8-char medical stem + 6-letter syllable missing-'h' & neighbor typo recovery
             auto r_cad = type_string(engine, "guanzhuangdongmaizhouyangyinghua");

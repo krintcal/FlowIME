@@ -11,6 +11,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <inputscope.h>
 #include <msctf.h>
 #include <olectl.h>
 #include <richedit.h>
@@ -1787,8 +1788,73 @@ private:
         }
     }
 
-    bool read_surrounding_before_tsf(ITfContext* ctx, std::string& out_utf8) {
+    static bool is_sensitive_input_scope(ITfContext* ctx, TfEditCookie ec, ITfRange* range) {
+        static const GUID kGuidPropInputScope = {
+            0x1713dd5a, 0x68e7, 0x4a5b, {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}
+        };
+        if (!ctx || !range) return false;
+        ComPtr<ITfReadOnlyProperty> prop;
+        if (FAILED(ctx->GetProperty(kGuidPropInputScope, prop.GetAddressOf())) || !prop) return false;
+        VARIANT var;
+        VariantInit(&var);
+        bool sensitive = false;
+        if (SUCCEEDED(prop->GetValue(ec, range, &var)) && var.vt == VT_UNKNOWN && var.punkVal) {
+            ComPtr<ITfInputScope> iscope;
+            if (SUCCEEDED(var.punkVal->QueryInterface(IID_PPV_ARGS(iscope.GetAddressOf()))) && iscope) {
+                InputScope* scopes = nullptr;
+                UINT count = 0;
+                if (SUCCEEDED(iscope->GetInputScopes(&scopes, &count)) && scopes) {
+                    for (UINT i = 0; i < count; ++i) {
+                        if (scopes[i] == IS_PASSWORD || scopes[i] == IS_ALPHANUMERIC_PIN ||
+                            scopes[i] == IS_NUMERIC_PIN || scopes[i] == IS_PRIVATE) {
+                            sensitive = true;
+                            break;
+                        }
+                    }
+                    CoTaskMemFree(scopes);
+                }
+            }
+        }
+        VariantClear(&var);
+        return sensitive;
+    }
+
+    static HWND get_current_thread_context_focus(ITfContext* ctx) {
+        GUITHREADINFO gti{sizeof(gti)};
+        const DWORD tid = GetCurrentThreadId();
+        if (!GetGUIThreadInfo(tid, &gti) || !gti.hwndFocus) return nullptr;
+        HWND hwnd = gti.hwndFocus;
+        if (GetWindowThreadProcessId(hwnd, nullptr) != tid) return nullptr;
+        if (ctx) {
+            ComPtr<ITfContextView> view;
+            HWND ctx_hwnd = nullptr;
+            if (SUCCEEDED(ctx->GetActiveView(view.GetAddressOf())) && view &&
+                SUCCEEDED(view->GetWnd(&ctx_hwnd)) && ctx_hwnd) {
+                if (hwnd != ctx_hwnd && !IsChild(ctx_hwnd, hwnd)) return nullptr;
+            }
+        }
+        return hwnd;
+    }
+
+    static bool is_win32_password_hwnd(HWND hwnd) {
+        if (!hwnd) return false;
+        if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_PASSWORD) != 0) return true;
+        wchar_t cls_buf[64] = {};
+        const int cls_len = GetClassNameW(hwnd, cls_buf, static_cast<int>(std::size(cls_buf)));
+        if (cls_len <= 0) return false;
+        std::wstring cls(cls_buf, static_cast<size_t>(cls_len));
+        for (wchar_t& ch : cls) {
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+        if (cls == L"edit" || cls.find(L"richedit") != std::wstring::npos) {
+            if (SendMessageW(hwnd, EM_GETPASSWORDCHAR, 0, 0) != 0) return true;
+        }
+        return false;
+    }
+
+    bool read_surrounding_before_tsf(ITfContext* ctx, std::string& out_utf8, bool& out_sensitive) {
         out_utf8.clear();
+        out_sensitive = false;
         if (!ctx) return false;
         bool ok = false;
         std::wstring text_w;
@@ -1802,6 +1868,10 @@ private:
             }
             ComPtr<ITfRange> range;
             range.Attach(sel.range);
+            if (is_sensitive_input_scope(ctx, ec, range.Get())) {
+                out_sensitive = true;
+                return S_OK;
+            }
             ComPtr<ITfRange> before;
             if (FAILED(range->Clone(before.GetAddressOf())) || !before) return S_FALSE;
             if (FAILED(before->Collapse(ec, TF_ANCHOR_START))) return S_FALSE;
@@ -1823,18 +1893,16 @@ private:
         }));
         HRESULT result = E_FAIL;
         const HRESULT req = ctx->RequestEditSession(client_id_, session.Get(), TF_ES_SYNC | TF_ES_READ, &result);
+        if (out_sensitive) return false;
         if (FAILED(req) || FAILED(result) || !ok) return false;
         sanitize_surrounding_wide(text_w);
         out_utf8 = flowwin::wide_to_utf8(text_w);
         return true;
     }
 
-    static bool read_surrounding_before_win32(std::string& out_utf8) {
+    static bool read_surrounding_before_win32(HWND hwnd, std::string& out_utf8) {
         out_utf8.clear();
-        GUITHREADINFO gti{sizeof(gti)};
-        if (!GetGUIThreadInfo(0, &gti) || !gti.hwndFocus) return false;
-        HWND hwnd = gti.hwndFocus;
-        if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_PASSWORD) != 0) return false;
+        if (!hwnd || is_win32_password_hwnd(hwnd)) return false;
 
         wchar_t cls_buf[64] = {};
         const int cls_len = GetClassNameW(hwnd, cls_buf, static_cast<int>(std::size(cls_buf)));
@@ -1846,7 +1914,6 @@ private:
         const bool is_edit = (cls == L"edit");
         const bool is_richedit = (cls.find(L"richedit") != std::wstring::npos);
         if (!is_edit && !is_richedit) return false;
-        if (SendMessageW(hwnd, EM_GETPASSWORDCHAR, 0, 0) != 0) return false;
 
         constexpr LONG kLookback = 128;
         if (is_richedit) {
@@ -1885,14 +1952,39 @@ private:
 
     void sync_surrounding_context(ITfContext* ctx) {
         if (!engine_ || !ctx || composing_ || engine_busy_) return;
+        const uint64_t gen = focus_generation_;
+        HWND focus_hwnd = get_current_thread_context_focus(ctx);
+        if (is_win32_password_hwnd(focus_hwnd)) {
+            if (gen == focus_generation_ && same_com_object(active_ctx_.Get(), ctx) && engine_ && !composing_ && !engine_busy_) {
+                ctx_reported_surrounding_ = false;
+                flow_engine_reset_host_context(engine_);
+                flow_engine_set_context(engine_, host_app_id_.c_str(), "");
+            }
+            return;
+        }
         std::string surrounding;
-        bool ok = read_surrounding_before_tsf(ctx, surrounding);
+        bool sensitive = false;
+        bool ok = read_surrounding_before_tsf(ctx, surrounding, sensitive);
+        if (gen != focus_generation_ || !same_com_object(active_ctx_.Get(), ctx) ||
+            !engine_ || composing_ || engine_busy_) {
+            return;
+        }
+        if (sensitive) {
+            ctx_reported_surrounding_ = false;
+            flow_engine_reset_host_context(engine_);
+            flow_engine_set_context(engine_, host_app_id_.c_str(), "");
+            return;
+        }
         if (!ok || surrounding.empty()) {
             std::string win32_surr;
-            if (read_surrounding_before_win32(win32_surr) && (!ok || !win32_surr.empty())) {
+            if (read_surrounding_before_win32(focus_hwnd, win32_surr) && (!ok || !win32_surr.empty())) {
                 surrounding = std::move(win32_surr);
                 ok = true;
             }
+        }
+        if (gen != focus_generation_ || !same_com_object(active_ctx_.Get(), ctx) ||
+            !engine_ || composing_ || engine_busy_) {
+            return;
         }
         if (!ok) return;
         if (!surrounding.empty()) {

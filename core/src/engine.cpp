@@ -168,31 +168,19 @@ void FlowEngine::update_session_doc_memory(std::string_view text, bool replace_w
         return;
     }
     if (replace_window) {
-        // Keep ephemeral memory strictly scoped to the current input box (no cross-chat leakage).
-        // If live surrounding text overlaps our buffer, keep growing up to 512B; otherwise replace cleanly.
-        bool overlaps = false;
-        if (!session_doc_text_.empty()) {
-            const size_t probe_len = std::min<size_t>(text.size(), 18);
-            std::string_view head = text.substr(0, probe_len);
-            if (session_doc_text_.find(head) != std::string::npos) overlaps = true;
-        }
-        if (overlaps) {
-            if (session_doc_text_.find(text) == std::string::npos) {
-                session_doc_text_.push_back('\n');
-                session_doc_text_.append(text);
-                trim_utf8_tail(session_doc_text_, 512);
-            }
-        } else {
-            session_doc_text_.assign(text);
-            trim_utf8_tail(session_doc_text_, 512);
-            session_en_tokens_.clear();
-        }
+        // Strictly scope ephemeral memory to the live surrounding window of the current field
+        // so switching between same-app fields with shared prefixes (e.g. "Project SecretKey42" -> "Project ")
+        // can never leak identifiers from the previous field.
+        session_doc_text_.assign(text);
+        trim_utf8_tail(session_doc_text_, 512);
+        session_en_tokens_.clear();
     } else {
         session_doc_text_.append(text);
         trim_utf8_tail(session_doc_text_, 512);
     }
 
-    // Extract rare/mixed ASCII identifiers (e.g. FlowIME, Antigravity, FastAPI, RTX4090, C++) from text
+    const std::string_view scan_src = replace_window ? std::string_view(session_doc_text_) : text;
+    // Extract rare/mixed ASCII identifiers (e.g. FlowIME, Antigravity, FastAPI, RTX4090, C++) from scan_src
     auto to_lower = [](std::string_view sv) {
         std::string out;
         out.reserve(sv.size());
@@ -200,14 +188,14 @@ void FlowEngine::update_session_doc_memory(std::string_view text, bool replace_w
         return out;
     };
     size_t i = 0;
-    while (i < text.size()) {
-        unsigned char c = static_cast<unsigned char>(text[i]);
+    while (i < scan_src.size()) {
+        unsigned char c = static_cast<unsigned char>(scan_src[i]);
         if (std::isalnum(c) || c == '_' || c == '+' || c == '#') {
             size_t j = i;
             bool has_alpha = false;
             size_t special_cnt = 0;
-            while (j < text.size()) {
-                unsigned char cj = static_cast<unsigned char>(text[j]);
+            while (j < scan_src.size()) {
+                unsigned char cj = static_cast<unsigned char>(scan_src[j]);
                 if (std::isalnum(cj) || cj == '_' || cj == '+' || cj == '#') {
                     if (std::isalpha(cj)) has_alpha = true;
                     if (std::isupper(cj) || std::isdigit(cj) || cj == '_' || cj == '+' || cj == '#') {
@@ -221,7 +209,7 @@ void FlowEngine::update_session_doc_memory(std::string_view text, bool replace_w
             const size_t len = j - i;
             const bool qualifies = (len >= 4 && special_cnt >= 1) || (len == 3 && special_cnt >= 2);
             if (has_alpha && qualifies && len <= 28) {
-                std::string tok(text.substr(i, len));
+                std::string tok(scan_src.substr(i, len));
                 std::string tok_low = to_lower(tok);
                 session_en_tokens_.erase(
                     std::remove_if(session_en_tokens_.begin(), session_en_tokens_.end(),
@@ -559,16 +547,40 @@ void FlowEngine::recompute_candidates() {
     }
 
     // 4c. Ephemeral in-box rare/mixed ASCII identifier recall (e.g. FlowIME, Antigravity, FastAPI)
+    // Preserve custom Snippet priority and never let a context ASCII token hijack valid Chinese pinyin (e.g. NiHao vs 你好)!
     if (!has_aux_semi && !session_en_tokens_.empty() && raw_buffer_.size() >= 3) {
         bool pure_ascii_q = true;
+        bool has_explicit_upper = false;
         std::string q_low;
         q_low.reserve(raw_buffer_.size());
         for (char ch : raw_buffer_) {
             unsigned char uc = static_cast<unsigned char>(ch);
             if (!std::isalnum(uc) && ch != '_') { pure_ascii_q = false; break; }
+            if (std::isupper(uc)) has_explicit_upper = true;
             q_low.push_back(static_cast<char>(std::tolower(uc)));
         }
-        if (pure_ascii_q) {
+        // Check if query cleanly segments as full zero-penalty Mandarin pinyin (e.g. "nihao" = ni+hao)
+        bool is_pure_pinyin = false;
+        if (pure_ascii_q && dag.length > 0) {
+            std::vector<uint8_t> reach(dag.length + 1, 0);
+            reach[0] = 1;
+            for (size_t p = 0; p < dag.length; ++p) {
+                if (!reach[p]) continue;
+                for (const auto& e : dag.edges_from[p]) {
+                    if (!e.is_abbrev && e.penalty == 0.0 && !e.syllable.empty() && e.end <= dag.length) {
+                        reach[e.end] = 1;
+                    }
+                }
+            }
+            is_pure_pinyin = (reach[dag.length] != 0);
+        }
+        const bool allow_en_recall = decode_cfg.english_mixed || has_explicit_upper || !is_pure_pinyin;
+        if (pure_ascii_q && allow_en_recall) {
+            size_t snip_end = 0;
+            while (snip_end < all_candidates_.size() &&
+                   all_candidates_[snip_end].source == CandidateSource::Snippet) {
+                ++snip_end;
+            }
             for (const auto& tok : session_en_tokens_) {
                 if (tok.size() < q_low.size()) continue;
                 bool match = true;
@@ -592,8 +604,8 @@ void FlowEngine::recompute_candidates() {
                 ci.consumed_chars = raw_buffer_.size();
                 ci.source = CandidateSource::English;
                 const bool exact_tok = (tok.size() == q_low.size());
-                const bool non_syl = !pinyin_.is_valid_syllable(q_low);
-                size_t pos = (exact_tok && non_syl) ? 0 : std::min<size_t>(all_candidates_.size(), 2);
+                const bool promote_top = exact_tok && (has_explicit_upper || !is_pure_pinyin);
+                size_t pos = promote_top ? snip_end : std::min<size_t>(all_candidates_.size(), snip_end + 2);
                 all_candidates_.insert(all_candidates_.begin() + static_cast<ptrdiff_t>(pos), std::move(ci));
                 break;
             }

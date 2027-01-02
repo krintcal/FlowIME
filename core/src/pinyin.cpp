@@ -625,7 +625,7 @@ SyllableDAG PinyinProcessor::build_full_pinyin_dag(std::string_view raw_input, c
                     for (size_t pos_c = start_pos; pos_c < len && added_typos < 3; ++pos_c) {
                         char orig = probe[pos_c];
                         if (orig < 'a' || orig > 'z') continue;
-                        double nb_pen = (trailing_abbrev_like && pos_c == len - 1) ? 5.4 : 2.25;
+                        double nb_pen = (trailing_abbrev_like && pos_c == len - 1) ? 4.2 : 2.25;
                         const char* nb = kNeighbors[orig - 'a'];
                         for (const char* np = nb; *np && added_typos < 3; ++np) {
                             probe[pos_c] = *np;
